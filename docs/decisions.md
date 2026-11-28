@@ -123,6 +123,81 @@ merge where some cells publish and others fail admits nothing (#1829). The diges
 is a run snapshot, not a pin for either build (#1823) or dependency-closure target
 (#1824).
 
+## #2386 — Grace period for superseded digests
+
+A rebuild moves a tag to a new digest. The previous digest becomes an untagged
+version that no other version references, and consumers that pin
+`tag@sha256:<digest>` still name it. `cleanup-outdated-tags.sh` keeps such a
+*superseded root* for `SUPERSEDED_GRACE_DAYS` (30, set in
+`cleanup-registry.yaml`) after it first finds it, then deletes it and its
+children.
+
+### Design
+
+- **State lives on the version.** On the first run that finds an untagged
+  version referenced by no kept manifest, no other untagged candidate and no
+  obsolete version, the cleanup tags it `superseded-<YYYYMMDD>-<digest hex>`
+  (UTC day of that run) by re-uploading its exact manifest bytes under the new
+  tag. GHCR records no time for a tag move: on 2026-11-28 every one of the 89
+  `github-runner` versions had `updated_at` equal to `created_at`.
+- **Holding reuses the existing protection.** A marker whose date is younger
+  than the grace and whose hex equals the version's own digest counts as a
+  valid tag of that version, so the version is kept and its children are
+  protected like any published image's. Afterwards the marker is an obsolete
+  tag: the version goes through the obsolete path (re-read before DELETE) and
+  its children are deleted in the orphan phase that follows.
+- **Children follow their root.** A candidate that another candidate or an
+  obsolete version references is a child. Children of a root are held with it.
+  Children of an obsolete version are deleted after it, so an expiring marker
+  does not hand its children a grace of their own.
+- **Same guards as a deletion.** The marker write passes the deletion authority
+  gate (`DRY_RUN` exactly `false`), follows a re-read of the version (no marker
+  when it gained a tag or is gone), checks that the uploaded bytes hash to the
+  digest and that the registry answers 201 with that digest. A failed write
+  leaves the root and its children in place and counts as a delete failure,
+  which fails the run. A manifest that cannot be read or classified stops the
+  package before its first DELETE.
+- **The age pruner defers.** `cleanup-old-versions.sh` keeps a version whose
+  only tags are markers, as it keeps untagged versions, whatever its
+  `created_at`.
+- **Per-architecture tags are roots too.** Tags such as `2.338.2-amd64` name
+  their own manifests, not children of the multi-architecture index (measured
+  on `github-runner` on 2026-11-28), so a root may be a plain image manifest.
+  A platform manifest left without its index (by the age pruner, or by a
+  failed orphan deletion) is held as a root as well: the error is retention,
+  never an early deletion.
+
+### Cost
+
+Measured on 2026-11-28: the last three scheduled runs deleted 0, 722 and 292
+orphans (about 340 a day, about 2.5 versions per rebuilt tag), and a run that
+kept 800 versions took 4 m 35 s. Each held root is read again on every run to
+protect its children. A 30-day grace holds roughly 4,000 roots (about 10,000
+versions with children) and adds roughly 15 minutes to a run, within the job's
+75-minute timeout; 90 days would hold roughly 12,000 roots and about 44 minutes.
+
+### Rejected alternatives
+
+- **A floor on `created_at`.** Stateless, but a digest built more than the
+  floor before its tag moves is deleted on the next run, which is the defect
+  itself for any tag left unrebuilt that long.
+- **First-seen state outside the registry** (git refs, workflow artifacts):
+  needs `contents: write` or artifact retention on a destructive workflow, and
+  the state can drift from the versions it describes.
+
+### Tag consumers
+
+A marker exists only on GHCR packages listed by `./make list`. Nothing that
+publishes, mirrors, renders or rebuilds reads a package's GHCR tag list: the
+Docker Hub mirror (`dockerhub-reconcile.yaml`, `helpers/mirror-dockerhub.sh`),
+`recreate-manifests.yaml`, `sync-dockerhub-readme.yaml`, the dashboard
+(`update-dashboard.yaml`), `cascade-resolver.yaml`, `version-drift.yaml` and
+`upstream-monitor.yaml` work from declared versions and named references. The
+only GHCR tag-list readers are the two cleanup scripts and
+`helpers/ghcr-package-utils.sh`, which reads `ext-*` extension packages that
+never carry markers. In the Docker Hub pass of `cleanup-outdated-tags.sh`, a
+marker is never a valid tag.
+
 ## Runtime user baseline
 
 A Linux image's effective user (`.Config.User` of the built image) is non-root.

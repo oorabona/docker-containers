@@ -1347,3 +1347,31 @@ EOF
     [[ "$output" == *"reread_failures=1"* ]]
     [[ "$output" == *"not deleted: re-read failed"* ]]
 }
+
+@test "a version tagged only with a superseded marker is deferred to cleanup-outdated-tags.sh whatever its age" {
+    local hex other
+    hex=$(printf 'a%.0s' {1..64})
+    other=$(printf 'b%.0s' {1..64})
+    cat > "$STUB_DIR/gh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\$*" == *"--method DELETE"* ]]; then printf 'DELETE %s\n' "\$*" >> "$GH_LOG"; exit 0; fi
+if [[ "\$*" != *"/versions"* ]]; then printf '%s\n' '{"version_count":2}'; exit 0; fi
+printf '%s\n' '[{"id":101,"name":"sha256:$hex","metadata":{"container":{"tags":["superseded-20000101-$hex"]}},"created_at":"2000-01-01T00:00:00Z"},{"id":102,"name":"sha256:$other","metadata":{"container":{"tags":["old-1.0","superseded-20000101-$other"]}},"created_at":"2000-01-01T00:00:00Z"}]'
+EOF
+    chmod +x "$STUB_DIR/gh"
+
+    run env \
+        PATH="$STUB_DIR:$PATH" \
+        GH_TOKEN="test-token" \
+        OWNER="test-owner" \
+        DRY_RUN="true" \
+        KEEP_LATEST_COUNT="0" \
+        KEEP_MONTHS="1" \
+        bash "$PROJECT_ROOT/scripts/cleanup-old-versions.sh" stale
+
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"Keep #1 (version 101; tags: superseded-20000101-$hex) - superseded marker; deferred to cleanup-outdated-tags.sh"* ]]
+    [[ "$output" != *"Would delete version 101"* ]]
+    [[ "$output" == *"Would delete version 102"* ]]
+}
