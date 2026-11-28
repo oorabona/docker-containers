@@ -6,7 +6,9 @@
 # the whole listing. It closes the tag-attachment window only.
 # Required env vars: GH_TOKEN, OWNER
 # Optional env vars: DRY_RUN (default: false; exactly true or false);
-# DOCKERHUB_DRY_RUN (default: plan-only when unset; deletes only when exactly
+# SUPERSEDED_GRACE_DAYS (default: 30; 1 through 36500) is how long a superseded
+# digest stays pullable after this cleanup first finds it untagged and
+# unreferenced; DOCKERHUB_DRY_RUN (default: plan-only when unset; deletes only when exactly
 # false). Docker Hub deletion follows workflow dry_run; candidates are tags not
 # declared and whose digest GHCR no longer publishes. DOCKERHUB_KEEP_CONTAINERS
 # is a space-separated list of exact container names whose Docker Hub pass is
@@ -51,6 +53,88 @@ DOCKERHUB_REQUESTS_REMAINING=140
 # Base delay in seconds for retrying a GHCR version DELETE after an HTTP 5xx
 # (2s, then 4s; three attempts in total).
 GHCR_DELETE_RETRY_DELAY="${GHCR_DELETE_RETRY_DELAY:-2}"
+
+# A superseded digest is an untagged version that no other version references:
+# a published tag moved away from it (a rebuild), so consumers pinning
+# tag@digest still name it. Instead of deleting it on first sight, the cleanup
+# tags it superseded-<YYYYMMDD>-<digest hex>, the UTC day it was first seen.
+# While that marker is younger than SUPERSEDED_GRACE_DAYS it counts as a valid
+# tag of that exact digest, so the version and its children are kept by the
+# same protection as any published image; afterwards it is an obsolete tag and
+# the version is deleted, then its children. The registry carries no other
+# record of when a tag moved: a version's updated_at stays equal to its
+# created_at.
+SUPERSEDED_MARKER_PATTERN='^superseded-([0-9]{8})-([0-9a-f]{64})$'
+
+superseded_today() {
+  date -u +%Y%m%d
+}
+
+validate_superseded_grace() {
+  local grace="${SUPERSEDED_GRACE_DAYS-30}"
+  if ! is_canonical_decimal "$grace" || [[ "$grace" == 0 ]] || decimal_string_greater_than "$grace" 36500; then
+    printf '%s\n' 'cleanup configuration rejected: SUPERSEDED_GRACE_DAYS must be between 1 and 36500' >&2
+    return 64
+  fi
+  SUPERSEDED_GRACE_DAYS="$grace"
+}
+
+# Print YYYY-MM-DD, the first UTC day a marker dated YYYYMMDD no longer holds.
+superseded_marker_expiry() {
+  local marker_date="$1"
+  date -u -d "${marker_date:0:4}-${marker_date:4:2}-${marker_date:6:2} + ${SUPERSEDED_GRACE_DAYS} days" +%Y-%m-%d
+}
+
+# Return 0 when tag is the superseded marker of digest and its grace has not
+# ended on today (YYYYMMDD), 1 when it is not, 2 when its date cannot be read
+# or its expiry computed: the caller then stops rather than delete. A marker
+# naming another digest, or dated after today, is not one this cleanup wrote,
+# and holds nothing.
+superseded_marker_holds() {
+  local tag="$1" digest="$2" today="$3" marker_date normalized expiry
+  [[ "$tag" =~ $SUPERSEDED_MARKER_PATTERN ]] || return 1
+  [[ "sha256:${BASH_REMATCH[2]}" == "$digest" ]] || return 1
+  marker_date="${BASH_REMATCH[1]}"
+  normalized=$(date -u -d "${marker_date:0:4}-${marker_date:4:2}-${marker_date:6:2}" +%Y%m%d 2>/dev/null) || return 2
+  [[ "$normalized" == "$marker_date" ]] || return 2
+  [[ ! "$marker_date" > "$today" ]] || return 1
+  expiry=$(superseded_marker_expiry "$marker_date") || return 2
+  [[ "$today" < "${expiry//-/}" ]]
+}
+
+# A version is kept by a tag when the tag is declared (is_valid_tag) or is its
+# unexpired superseded marker. Statuses follow is_valid_tag: 0 keep, 1 not,
+# anything else is a classification failure the caller must fail closed on.
+tag_keeps_version() {
+  local tag="$1" digest="$2" valid_tags="$3" bare_majors="$4" today="$5" status
+  if is_valid_tag "$tag" "$valid_tags" "$bare_majors"; then return 0; else status=$?; fi
+  [[ "$status" -eq 1 ]] || return "$status"
+  superseded_marker_holds "$tag" "$digest" "$today"
+}
+
+# Print the direct children of one GHCR manifest, one digest per line, under
+# the one-level manifest protection contract. Reports and returns non-zero
+# when the manifest cannot be fetched or classified.
+ghcr_manifest_children() {
+  local ghcr_token="$1" container="$2" digest="$3" manifest protection_result
+
+  if ! manifest=$(curl -sf -H "Authorization: Bearer $ghcr_token" -H "Accept: $REGISTRY_MANIFEST_ACCEPT" \
+      "https://ghcr.io/v2/${OWNER}/${container}/manifests/${digest}"); then
+    echo "  ✗ Failed to fetch manifest for ${digest:0:19}; skipping $container" >&2
+    return 1
+  fi
+  if ! protection_result=$(jq -ce -s "$VERSION_RECORD_VALIDATION_JQ
+    if length == 1 then .[0] | manifest_protection_contract
+    else error(\"GHCR manifest response must contain exactly one JSON value\")
+    end" <<< "$manifest" 2>&1); then
+    echo "  ✗ Refused manifest protection for ${digest:0:19}: $protection_result; skipping $container" >&2
+    return 1
+  fi
+  if ! jq -r '.children[]' <<< "$protection_result"; then
+    echo "  ✗ Failed to read protected manifest children for ${digest:0:19}; skipping $container" >&2
+    return 1
+  fi
+}
 
 script_root() {
   local script_dir
@@ -190,6 +274,46 @@ _cleanup_outdated_tags_delete() {
         attempt=$((attempt + 1))
       done
       rm -f "$err_file"
+      ;;
+    ghcr-superseded-marker)
+      # Tagging is a registry write on the deletion path: it decides when a
+      # version will be deleted, so it passes the same authority gate.
+      local container="$2" digest="$3" marker="$4"
+      local push_token work_dir http_status content_type pushed_digest
+      [[ "$marker" =~ $SUPERSEDED_MARKER_PATTERN && "sha256:${BASH_REMATCH[2]}" == "$digest" ]] \
+        || { echo "cleanup marker refused: marker does not name digest" >&2; return 64; }
+      work_dir=$(mktemp -d) || return 1
+      if ! push_token=$(curl -sf -u "_:${GH_TOKEN}" \
+          "https://ghcr.io/token?service=ghcr.io&scope=repository:${OWNER}/${container}:pull,push" | jq -er '.token'); then
+        rm -rf "$work_dir"
+        return 1
+      fi
+      # Re-upload the exact stored bytes: any other encoding would be a
+      # different manifest, and the tag would not name this digest.
+      if ! http_status=$(curl --globoff -sS -o "$work_dir/manifest" -D "$work_dir/get-headers" -w '%{http_code}' \
+          -H "Authorization: Bearer $push_token" -H "Accept: $REGISTRY_MANIFEST_ACCEPT" \
+          "https://ghcr.io/v2/${OWNER}/${container}/manifests/${digest}") \
+        || [[ "$http_status" != 200 ]] \
+        || [[ "sha256:$(sha256sum "$work_dir/manifest" | cut -d' ' -f1)" != "$digest" ]]; then
+        rm -rf "$work_dir"
+        return 1
+      fi
+      content_type=$(awk 'tolower($0) ~ /^content-type:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); value = $0 } END { print value }' "$work_dir/get-headers")
+      case "$content_type" in
+        application/vnd.oci.image.index.v1+json|application/vnd.docker.distribution.manifest.list.v2+json|application/vnd.oci.image.manifest.v1+json|application/vnd.docker.distribution.manifest.v2+json) ;;
+        *) rm -rf "$work_dir"; return 1 ;;
+      esac
+      if ! http_status=$(curl --globoff -sS -o /dev/null -D "$work_dir/put-headers" -w '%{http_code}' -X PUT \
+          -H "Authorization: Bearer $push_token" -H "Content-Type: $content_type" \
+          --data-binary "@$work_dir/manifest" \
+          "https://ghcr.io/v2/${OWNER}/${container}/manifests/${marker}") \
+        || [[ "$http_status" != 201 ]]; then
+        rm -rf "$work_dir"
+        return 1
+      fi
+      pushed_digest=$(awk 'tolower($0) ~ /^docker-content-digest:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); value = $0 } END { print value }' "$work_dir/put-headers")
+      rm -rf "$work_dir"
+      [[ "$pushed_digest" == "$digest" ]] || return 1
       ;;
     dockerhub-tag)
       local dh_jwt="$2" container="$3" tag="$4"
@@ -363,12 +487,19 @@ purge_ghcr() {
   local versions package_metadata version_count reported_version_count versions_file="" obsolete_file="" protected_file=""
   local version_id digest tags tag tag_list has_valid kept=0 obsolete=0 orphans=0 delete_failures=0 reread_failures=0 validation_error validation_status index
   local record_b64 record_json
-  local protected_digests="" ghcr_token manifest children protection_result current_tags_json current_tag_list current_tag current_has_valid parent_not_deleted=0 read_status
+  local protected_digests="" ghcr_token="" children child current_tags_json current_tag_list current_tag current_has_valid parent_not_deleted=0 read_status
+  local today held held_count=0 marked_count=0 marker marker_expiry
   local -a kept_digests=() version_records=() obsolete_source_ids=() obsolete_source_digests=() obsolete_source_tags=()
   local -a untagged_ids=() untagged_digests=() orphan_ids=() orphan_digests=() obsolete_replay=()
   local -a parent_ids=() parent_digests=() parent_tags=() obsolete_ids=() obsolete_digests=() obsolete_tags=()
+  local -A referenced_digests=() superseded_roots=() superseded_children=()
 
   validate_cleanup_authority || return 64
+  validate_superseded_grace || return 64
+  if ! today=$(superseded_today) || [[ ! "$today" =~ ^[0-9]{8}$ ]]; then
+    echo "  ✗ Failed to read today's UTC date; skipping $container" >&2
+    return "$PROCESSING_FAILURE"
+  fi
 
   cleanup_files() { rm -f "$versions_file" "$obsolete_file" "$protected_file"; }
 
@@ -468,6 +599,7 @@ purge_ghcr() {
       continue
     fi
     has_valid=false
+    held=""
     if ! tag_list=$(jq -r '.tags[]' <<< "$record_json"); then
       cleanup_files
       echo "  ✗ Failed to read GHCR version tags; skipping $container" >&2
@@ -479,14 +611,31 @@ purge_ghcr() {
         break
       else
         validation_status=$?
-        if [[ "$validation_status" -ne 1 ]]; then
-          cleanup_files
-          echo "  ✗ Failed to classify GHCR version tags; skipping $container" >&2
-          return "$PROCESSING_FAILURE"
+      fi
+      if [[ "$validation_status" -eq 1 ]]; then
+        if superseded_marker_holds "$tag" "$digest" "$today"; then
+          held="${tag:11:8}"
+          continue
+        else
+          validation_status=$?
         fi
       fi
+      if [[ "$validation_status" -ne 1 ]]; then
+        cleanup_files
+        echo "  ✗ Failed to classify GHCR version tags; skipping $container" >&2
+        return "$PROCESSING_FAILURE"
+      fi
     done <<< "$tag_list"
-    if [[ "$has_valid" == true ]]; then
+    if [[ "$has_valid" != true && -n "$held" ]]; then
+      if ! marker_expiry=$(superseded_marker_expiry "$held"); then
+        cleanup_files
+        echo "  ✗ Failed to compute a superseded marker expiry; skipping $container" >&2
+        return "$PROCESSING_FAILURE"
+      fi
+      echo "  ⏸ Superseded (digest: ${digest:0:19}...) held until $marker_expiry" >&2
+      held_count=$((held_count + 1))
+      kept=$((kept + 1)); kept_digests+=("$digest")
+    elif [[ "$has_valid" == true ]]; then
       echo "  ✓ Keep (tags: $tags)" >&2
       kept=$((kept + 1)); kept_digests+=("$digest")
     else
@@ -511,24 +660,8 @@ purge_ghcr() {
       return "$PROTECTION_FAILURE"
     fi
     for digest in "${kept_digests[@]}"; do
-      if ! manifest=$(curl -sf -H "Authorization: Bearer $ghcr_token" \
-        -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json" \
-        "https://ghcr.io/v2/${OWNER}/${container}/manifests/${digest}"); then
+      if ! children=$(ghcr_manifest_children "$ghcr_token" "$container" "$digest"); then
         cleanup_files
-        echo "  ✗ Failed to fetch manifest for ${digest:0:19}; skipping $container" >&2
-        return "$PROTECTION_FAILURE"
-      fi
-      if ! protection_result=$(jq -ce -s "$VERSION_RECORD_VALIDATION_JQ
-        if length == 1 then .[0] | manifest_protection_contract
-        else error(\"GHCR manifest response must contain exactly one JSON value\")
-        end" <<< "$manifest" 2>&1); then
-        cleanup_files
-        echo "  ✗ Refused manifest protection for ${digest:0:19}: $protection_result; skipping $container" >&2
-        return "$PROTECTION_FAILURE"
-      fi
-      if ! children=$(jq -r '.children[]' <<< "$protection_result"); then
-        cleanup_files
-        echo "  ✗ Failed to read protected manifest children for ${digest:0:19}; skipping $container" >&2
         return "$PROTECTION_FAILURE"
       fi
       if [[ -n "$children" ]] && ! printf '%s\n' "$children" >> "$protected_file"; then
@@ -571,6 +704,54 @@ purge_ghcr() {
       obsolete=$((obsolete + 1))
     fi
   done
+
+  # Split the untagged candidates before the first DELETE. A candidate that
+  # another candidate or an obsolete parent references is a child: it follows
+  # that referrer. Every other candidate is a superseded root, held for the
+  # grace period together with its children. A manifest that cannot be read
+  # or classified leaves the split unknown, so nothing is deleted.
+  if [[ ${#orphan_ids[@]} -gt 0 ]]; then
+    if [[ -z "$ghcr_token" ]] && ! ghcr_token=$(ghcr_manifest_token "$container"); then
+      cleanup_files
+      echo "  ✗ Failed to get GHCR token; skipping $container" >&2
+      return "$PROTECTION_FAILURE"
+    fi
+    local -A candidate_children=()
+    for digest in "${orphan_digests[@]}" "${parent_digests[@]}"; do
+      if ! children=$(ghcr_manifest_children "$ghcr_token" "$container" "$digest"); then
+        cleanup_files
+        return "$PROTECTION_FAILURE"
+      fi
+      candidate_children["$digest"]="$children"
+      while IFS= read -r child; do
+        [[ -z "$child" ]] || referenced_digests["$child"]=1
+      done <<< "$children"
+    done
+    for digest in "${orphan_digests[@]}"; do
+      [[ -v "referenced_digests[$digest]" ]] && continue
+      superseded_roots["$digest"]=1
+      while IFS= read -r child; do
+        [[ -z "$child" ]] || superseded_children["$child"]=1
+      done <<< "${candidate_children[$digest]}"
+    done
+    # A child of a held root is kept whatever its own tags say: an obsolete
+    # tag or an expired marker on it must not break its root during the grace.
+    local -a remaining_parent_ids=() remaining_parent_digests=() remaining_parent_tags=()
+    for index in "${!parent_ids[@]}"; do
+      digest="${parent_digests[$index]}"
+      if [[ -v "superseded_children[$digest]" ]]; then
+        echo "  ⏸ Held with its superseded index (digest: ${digest:0:19}..., tags: ${parent_tags[$index]})" >&2
+        kept=$((kept + 1)); obsolete=$((obsolete - 1))
+        continue
+      fi
+      remaining_parent_ids+=("${parent_ids[$index]}")
+      remaining_parent_digests+=("$digest")
+      remaining_parent_tags+=("${parent_tags[$index]}")
+    done
+    parent_ids=("${remaining_parent_ids[@]}")
+    parent_digests=("${remaining_parent_digests[@]}")
+    parent_tags=("${remaining_parent_tags[@]}")
+  fi
 
   if ! {
       printf 'work-list|expected|%s\n' "${#parent_ids[@]}" \
@@ -632,7 +813,7 @@ purge_ghcr() {
     else
       current_has_valid=false
       while IFS= read -r current_tag; do
-        if is_valid_tag "$current_tag" "$valid_tags" "$bare_majors"; then
+        if tag_keeps_version "$current_tag" "$digest" "$valid_tags" "$bare_majors" "$today"; then
           current_has_valid=true
           break
         else
@@ -673,6 +854,50 @@ purge_ghcr() {
     for index in "${!orphan_ids[@]}"; do
       version_id="${orphan_ids[$index]}"
       digest="${orphan_digests[$index]}"
+      if [[ -v "superseded_roots[$digest]" ]]; then
+        kept=$((kept + 1))
+        held_count=$((held_count + 1))
+        marker="superseded-${today}-${digest#sha256:}"
+        if ! marker_expiry=$(superseded_marker_expiry "$today"); then
+          echo "    ✗ version $version_id not marked: marker expiry could not be computed" >&2
+          delete_failures=$((delete_failures + 1))
+          continue
+        fi
+        echo "  ⏸ Superseded (digest: ${digest:0:19}...) first seen untagged and unreferenced" >&2
+        if [[ "$DRY_RUN" == true ]]; then
+          echo "    [DRY RUN] Would mark version $version_id $marker; held until $marker_expiry" >&2
+          continue
+        fi
+        # The same re-read as before a DELETE: a concurrent build may have
+        # tagged this digest after the listing snapshot.
+        read_status=0
+        current_tags_json=$(_get_ghcr_version_tags "$container" "$version_id") || read_status=$?
+        if [[ "$read_status" -eq 44 ]]; then
+          echo "    ✓ version $version_id already gone (404); nothing to mark" >&2
+        elif [[ "$read_status" -ne 0 ]]; then
+          echo "    ✗ version $version_id not marked: re-read failed" >&2
+          reread_failures=$((reread_failures + 1))
+        elif ! current_tag_list=$(jq -r '.[]' <<< "$current_tags_json"); then
+          echo "    ✗ version $version_id not marked: re-read tags could not be read" >&2
+          reread_failures=$((reread_failures + 1))
+        elif [[ -n "$current_tag_list" ]]; then
+          echo "    ✓ version $version_id not marked: re-read has tags" >&2
+        elif _cleanup_outdated_tags_delete ghcr-superseded-marker "$container" "$digest" "$marker"; then
+          echo "    ⏸ Marked version $version_id $marker; held until $marker_expiry" >&2
+          marked_count=$((marked_count + 1))
+        else
+          # A failed marker write is a failed registry write on the deletion
+          # path: counted with delete failures, so the run fails.
+          echo "    ✗ version $version_id not marked: marker write failed" >&2
+          delete_failures=$((delete_failures + 1))
+        fi
+        continue
+      fi
+      if [[ -v "superseded_children[$digest]" ]]; then
+        echo "  ⏸ Held with its superseded index (digest: ${digest:0:19}...)" >&2
+        kept=$((kept + 1))
+        continue
+      fi
       # The candidate becomes an orphan only after every parent DELETE has
       # succeeded.  Count and execute from the pre-parsed values.
       orphans=$((orphans + 1))
@@ -703,6 +928,7 @@ purge_ghcr() {
       fi
     done
   fi
+  echo "  Superseded digests held: $held_count (marked this run: $marked_count; grace: $SUPERSEDED_GRACE_DAYS days)" >&2
   if ! printf '%s\n' "$kept|$obsolete|$orphans|$delete_failures|$reread_failures"; then
     return "$PROCESSING_FAILURE"
   fi
@@ -1073,7 +1299,7 @@ main() {
   fi
 
   if [[ ! -v DRY_RUN ]]; then DRY_RUN=false; fi
-  if ! validate_cleanup_authority; then
+  if ! validate_cleanup_authority || ! validate_superseded_grace; then
     return 64
   fi
   : "${GH_TOKEN:?GH_TOKEN is required}"

@@ -81,6 +81,11 @@ jobs:
           # skipped, failing the run (same flake as #831).
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          # An untagged version no other version references (a digest a rebuild
+          # moved its tag away from) is tagged superseded-<YYYYMMDD>-<digest hex>
+          # on first sight and kept, with its children, for this many days, so
+          # tag@digest pins keep pulling while consumers roll forward.
+          SUPERSEDED_GRACE_DAYS: 30
           # Docker Hub deletion follows dry_run; candidates are tags not declared and whose digest GHCR no longer publishes.
           DOCKERHUB_DRY_RUN: ${{ inputs.dry_run || 'false' }}
           OWNER: ${{ github.repository_owner }}

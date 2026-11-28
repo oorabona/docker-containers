@@ -107,6 +107,28 @@ Every container build is driven by shell scripts with no opaque CI steps. To rep
 
 BuildKit must be enabled (`DOCKER_BUILDKIT=1` or Docker 23+). The `./make` entry point accepts the same arguments as the CI pipeline. See each container's `README.md` and the top-level `docs/` directory for full build documentation, including multi-variant matrix builds, extension layers, and SBOM generation.
 
+<a id="pinning"></a>
+
+## Pinning by digest
+
+A tag is rebuilt when its upstream release, its base image or one of its dependencies changes, and the rebuild points the tag at a new digest. To run exactly the image you verified, pin the tag together with its digest. The `Digest:` line of this command is the digest the tag names today:
+
+<div class="code-block" data-copy="docker buildx imagetools inspect ghcr.io/oorabona/&lt;container&gt;:&lt;tag&gt;">
+  <div class="code-block__header">
+    <span class="code-block__lang">bash</span>
+    <button class="code-block__copy" type="button" data-copy-button aria-label="Copy command"><i class="ti ti-copy" aria-hidden="true"></i><span class="copy-label">Copy</span></button>
+  </div>
+  <pre><code><span class="prompt">$</span> docker buildx imagetools inspect ghcr.io/oorabona/&lt;container&gt;:&lt;tag&gt;</code></pre>
+</div>
+
+Then reference the image as `ghcr.io/oorabona/<container>:<tag>@sha256:<digest>`. The tag keeps the reference readable; the digest decides what is pulled.
+
+When a tag that is still published is rebuilt, the digest it named before stays pullable on ghcr.io for **30 days**, together with its per-platform images and attestations. The 30 days start at the daily registry cleanup that first finds the digest without any tag. During that time the package lists the digest under a tag `superseded-<YYYYMMDD>-<digest>`, where the date is that first cleanup run: it records when the retention period started and is not a release to pull. When the 30 days are over, the digest is deleted and a reference to it no longer pulls.
+
+Two cases get no new 30 days. A tag that is no longer published at all, such as a version dropped from the build matrix, is removed with its digest by the next cleanup: move pins to a published tag before that version is dropped. And a digest's 30 days count from the first time it was replaced, even if the same digest is published again later.
+
+Let a dependency update tool refresh your digest pins at least weekly. Renovate, for example, updates the digest of a `tag@sha256` reference when the tag moves. A weekly update leaves four update cycles before a replaced digest is deleted.
+
 ## Frequently asked questions
 
 ### Why does the dashboard show "Trivy scan results are advisory"?

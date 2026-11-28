@@ -225,6 +225,11 @@ purge_container() {
     # in the run summary below.
     if [[ -z "$tags" ]]; then
       keep_reason="untagged; deferred to cleanup-outdated-tags.sh"
+    # A superseded marker is cleanup-outdated-tags.sh's record of when the
+    # digest lost its published tag; that script alone decides when its grace
+    # ends. created_at says nothing about it.
+    elif [[ ",$tags," =~ ^(,superseded-[0-9]{8}-[0-9a-f]{64})+,$ ]]; then
+      keep_reason="superseded marker; deferred to cleanup-outdated-tags.sh"
     elif grep -q ",latest," <<< ",$tags,"; then
       keep_reason="has 'latest' tag"
     elif [[ "$position" -le "$KEEP_LATEST_COUNT" ]]; then

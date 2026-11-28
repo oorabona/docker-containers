@@ -1238,6 +1238,7 @@ run_outdated_tags_safety_case() {
                 else echo "unexpected curl: $*" >&2; return 1
                 fi
             }
+            [[ "$MANIFEST_BODY" != topology ]] || source "$PROJECT_ROOT/tests/fixtures/ghcr-manifest-topology.bash"
             main stale
         '
 }
@@ -1262,6 +1263,7 @@ run_orphan_phase_completion_case() {
         bash -c '
             set -euo pipefail
             source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+            source "$PROJECT_ROOT/tests/fixtures/ghcr-manifest-topology.bash"
             build_valid_tags() { printf -v "$2" '%s' latest; printf -v "$3" '%s' ''; }
             purge_dockerhub() { printf "%s\\n" "$1" >> "$DOCKERHUB_CALLS"; printf "%s\\n" "1|0|0|0"; }
             gh() {
@@ -1321,6 +1323,7 @@ run_orphan_phase_completion_case() {
         bash -c '
             set -euo pipefail
             source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+            source "$PROJECT_ROOT/tests/fixtures/ghcr-manifest-topology.bash"
             LISTING_FAILURE=10 PROCESSING_FAILURE=11 DELETE_FAILURE=12 POST_DELETE_PROCESSING_FAILURE=13 UNINTERPRETABLE_RECORD_FAILURE=14 PROTECTION_FAILURE=15 INCOMPLETE_DELETION_FAILURE=16
             gh() {
                 if [[ "$*" == *"--method DELETE"* ]]; then
@@ -1380,6 +1383,7 @@ run_orphan_phase_completion_case() {
         bash -c '
             set -euo pipefail
             source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+            source "$PROJECT_ROOT/tests/fixtures/ghcr-manifest-topology.bash"
             build_valid_tags() { printf -v "$2" '%s' latest; printf -v "$3" '%s' ''; }
             gh() {
                 if [[ "$*" == *"--method DELETE"* ]]; then
@@ -1438,7 +1442,7 @@ run_orphan_phase_completion_case() {
     local listing='[{"id":101,"name":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","metadata":{"container":{"tags":["stale"]}}},{"id":102,"name":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","metadata":{"container":{"tags":[]}}}]'
     local gh_log="$_STUB_DIR/outdated-tags-safety-gh.log"
 
-    run_outdated_tags_safety_case "$listing" '{"version_count":2}' '' 101
+    run_outdated_tags_safety_case "$listing" '{"version_count":2}' topology 101
 
     [[ "$status" -eq 1 ]]
     [[ "$(<"$gh_log")" == *"/versions/101"* ]]
@@ -1492,6 +1496,7 @@ run_orphan_phase_completion_case() {
         bash -c '
             set -euo pipefail
             source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+            source "$PROJECT_ROOT/tests/fixtures/ghcr-manifest-topology.bash"
             build_valid_tags() { printf -v "$2" '%s' latest; printf -v "$3" '%s' ''; }
             purge_dockerhub() { printf "%s\\n" "$1" >> "$DOCKERHUB_CALLS"; printf "%s\\n" "1|0|0|0"; }
             eval "$(declare -f load_framed_work_list | sed "1s/^load_framed_work_list /original_load_framed_work_list /")"
@@ -1522,7 +1527,7 @@ run_orphan_phase_completion_case() {
     local listing='[{"id":101,"name":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","metadata":{"container":{"tags":["stale"]}}},{"id":102,"name":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","metadata":{"container":{"tags":[]}}}]'
     local gh_log="$_STUB_DIR/outdated-tags-safety-gh.log"
 
-    run_outdated_tags_safety_case "$listing" '{"version_count":2}' '' ''
+    run_outdated_tags_safety_case "$listing" '{"version_count":2}' topology ''
 
     [[ "$status" -eq 0 ]]
     [[ "$(<"$gh_log")" == *"/versions/101"* ]]
@@ -1544,7 +1549,7 @@ run_orphan_phase_completion_case() {
     local listing='[{"id":101,"name":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","metadata":{"container":{"tags":["stale"]}}},{"id":102,"name":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","metadata":{"container":{"tags":[]}}}]'
     local gh_log="$_STUB_DIR/outdated-tags-safety-gh.log"
 
-    run_outdated_tags_safety_case "$listing" '{"version_count":2}' '' ''
+    run_outdated_tags_safety_case "$listing" '{"version_count":2}' topology ''
 
     [[ "$status" -eq 0 ]]
     [[ "$(<"$gh_log")" == *"/versions/101"* ]]
@@ -1684,75 +1689,65 @@ run_orphan_phase_completion_case() {
         "top-level manifest has an unresolved subject"
 }
 
-@test "purge_ghcr protects plain-manifest children and deletes only a genuinely unreferenced orphan" {
-    local gh_log="$_STUB_DIR/manifest-protection-gh.log"
+@test "purge_ghcr protects plain-manifest children and holds a genuinely unreferenced root" {
+    export REG_STATE="$BATS_TEST_TMPDIR/registry.json" REG_LOG="$BATS_TEST_TMPDIR/registry.log"
+    printf '%s\n' '[]' > "$REG_STATE"
+    : > "$REG_LOG"
+    # shellcheck source=../fixtures/ghcr-registry-simulator.bash
+    source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+    local oci_child docker_child kept unreferenced
+    oci_child=$(registry_add_version 102 '[]' "$(registry_image_body oci-child)")
+    docker_child=$(registry_add_version 103 '[]' '{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json","config":{"mediaType":"application/vnd.docker.container.image.v1+json","digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000","size":1},"layers":[]}')
+    kept=$(registry_add_version 101 '["latest"]' "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"$oci_child\",\"size\":1},{\"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\",\"digest\":\"$docker_child\",\"size\":1}]}")
+    unreferenced=$(registry_add_version 104 '[]' "$(registry_image_body unreferenced)")
+    unset -f gh curl
 
-    run env \
-        PROJECT_ROOT="$PROJECT_ROOT" \
-        GH_LOG="$gh_log" \
-        GH_TOKEN="$GH_TOKEN" \
-        OWNER="$OWNER" \
-        DOCKERHUB_USERNAME="" \
-        DOCKERHUB_TOKEN="" \
-        DRY_RUN="false" \
+    run env PROJECT_ROOT="$PROJECT_ROOT" REG_STATE="$REG_STATE" REG_LOG="$REG_LOG" \
+        GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" DOCKERHUB_USERNAME="" DOCKERHUB_TOKEN="" DRY_RUN="false" \
         bash -c '
             set -euo pipefail
             source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
-            build_valid_tags() { printf -v "$2" '%s' latest; printf -v "$3" '%s' ''; }
-            gh() {
-                if [[ "$*" == *"--method DELETE"* ]]; then printf "DELETE:%s\\n" "$*" >> "$GH_LOG"; return 0; fi
-                if [[ "$*" == *"/versions/104"* ]]; then printf "%s\\n" "{\"id\":104,\"metadata\":{\"container\":{\"tags\":[]}}}"; return 0; fi
-                if [[ "$*" != *"/versions"* ]]; then printf "%s\\n" "{\"version_count\":4}"; return 0; fi
-                printf "%s\\n" "[{\"id\":101,\"name\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"metadata\":{\"container\":{\"tags\":[\"latest\"]}}},{\"id\":102,\"name\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"metadata\":{\"container\":{\"tags\":[]}}},{\"id\":103,\"name\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"metadata\":{\"container\":{\"tags\":[]}}},{\"id\":104,\"name\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"metadata\":{\"container\":{\"tags\":[]}}}]"
-            }
-            curl() {
-                if [[ "$*" == *"/token?"* ]]; then printf "%s\\n" "{\"token\":\"registry-token\"}"
-                elif [[ "$*" == *"/manifests/"* ]]; then printf "%s\\n" "{\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},{\"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\",\"digest\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}]}"
-                else echo "unexpected curl: $*" >&2; return 1
-                fi
-            }
+            source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+            build_valid_tags() { printf -v "$2" "%s" latest; printf -v "$3" "%s" ""; }
+            superseded_today() { printf "%s\n" 20261128; }
             main protected
         '
 
     [[ "$status" -eq 0 ]]
-    [[ "$(<"$gh_log")" == *"/versions/104"* ]]
-    [[ "$(<"$gh_log")" != *"/versions/102"* ]]
-    [[ "$(<"$gh_log")" != *"/versions/103"* ]]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    registry_has_digest "$kept"
+    [ "$(registry_tags_of "$oci_child")" = "[]" ]
+    [ "$(registry_tags_of "$docker_child")" = "[]" ]
+    [ "$(registry_tags_of "$unreferenced")" = "[\"superseded-20261128-${unreferenced#sha256:}\"]" ]
+    [[ "$output" == *"GHCR summary: kept=4, obsolete=0, orphans=0, delete_failures=0"* ]]
 }
 
-@test "purge_ghcr accepts a leaf manifest without subject and deletes a genuinely unreferenced orphan" {
-    local gh_log="$_STUB_DIR/manifest-protection-gh.log"
+@test "purge_ghcr accepts a kept leaf manifest without subject and holds an unreferenced root" {
+    export REG_STATE="$BATS_TEST_TMPDIR/registry.json" REG_LOG="$BATS_TEST_TMPDIR/registry.log"
+    printf '%s\n' '[]' > "$REG_STATE"
+    : > "$REG_LOG"
+    # shellcheck source=../fixtures/ghcr-registry-simulator.bash
+    source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+    local unreferenced
+    registry_add_version 101 '["latest"]' "$(registry_image_body kept-leaf)" >/dev/null
+    unreferenced=$(registry_add_version 102 '[]' "$(registry_image_body unreferenced)")
+    unset -f gh curl
 
-    run env \
-        PROJECT_ROOT="$PROJECT_ROOT" \
-        GH_LOG="$gh_log" \
-        GH_TOKEN="$GH_TOKEN" \
-        OWNER="$OWNER" \
-        DOCKERHUB_USERNAME="" \
-        DOCKERHUB_TOKEN="" \
-        DRY_RUN="false" \
+    run env PROJECT_ROOT="$PROJECT_ROOT" REG_STATE="$REG_STATE" REG_LOG="$REG_LOG" \
+        GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" DOCKERHUB_USERNAME="" DOCKERHUB_TOKEN="" DRY_RUN="false" \
         bash -c '
             set -euo pipefail
             source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
-            build_valid_tags() { printf -v "$2" '%s' latest; printf -v "$3" '%s' ''; }
-            gh() {
-                if [[ "$*" == *"--method DELETE"* ]]; then printf "DELETE:%s\\n" "$*" >> "$GH_LOG"; return 0; fi
-                if [[ "$*" == *"/versions/102"* ]]; then printf "%s\\n" "{\"id\":102,\"metadata\":{\"container\":{\"tags\":[]}}}"; return 0; fi
-                if [[ "$*" != *"/versions"* ]]; then printf "%s\\n" "{\"version_count\":2}"; return 0; fi
-                printf "%s\\n" "[{\"id\":101,\"name\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"metadata\":{\"container\":{\"tags\":[\"latest\"]}}},{\"id\":102,\"name\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"metadata\":{\"container\":{\"tags\":[]}}}]"
-            }
-            curl() {
-                if [[ "$*" == *"/token?"* ]]; then printf "%s\\n" "{\"token\":\"registry-token\"}"
-                elif [[ "$*" == *"/manifests/"* ]]; then printf "%s\\n" "{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\"}"
-                else echo "unexpected curl: $*" >&2; return 1
-                fi
-            }
+            source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+            build_valid_tags() { printf -v "$2" "%s" latest; printf -v "$3" "%s" ""; }
+            superseded_today() { printf "%s\n" 20261128; }
             main protected
         '
 
     [[ "$status" -eq 0 ]]
-    [[ "$(<"$gh_log")" == *"/versions/102"* ]]
-    [[ "$output" == *"GHCR summary: kept=1, obsolete=0, orphans=1, delete_failures=0"* ]]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [ "$(registry_tags_of "$unreferenced")" = "[\"superseded-20261128-${unreferenced#sha256:}\"]" ]
+    [[ "$output" == *"GHCR summary: kept=2, obsolete=0, orphans=0, delete_failures=0"* ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -2846,6 +2841,7 @@ EOF
         bash -c '
             set -euo pipefail
             source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+            source "$PROJECT_ROOT/tests/fixtures/ghcr-manifest-topology.bash"
             build_valid_tags() { printf -v "$2" '%s' latest; printf -v "$3" '%s' ''; }
             gh() {
                 [[ "$*" == *"--method DELETE"* ]] && return 1
@@ -3092,17 +3088,20 @@ run_invalid_build_case() {
 
     run env PROJECT_ROOT="$PROJECT_ROOT" GH_LOG="$gh_log" GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" DRY_RUN=false bash -c '
         source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+        source "$PROJECT_ROOT/tests/fixtures/ghcr-manifest-topology.bash"
         build_valid_tags() { printf -v "$2" '%s' latest; printf -v "$3" '%s' ''; }
         gh() {
-            [[ "$*" == *"--method DELETE"* ]] && { printf "DELETE\n" >> "$GH_LOG"; return 0; }
+            [[ "$*" == *"--method DELETE"* ]] && { printf "DELETE %s\n" "${*: -1}" >> "$GH_LOG"; return 0; }
+            [[ "$*" == *"/versions/101"* ]] && { printf "%s\n" "{\"id\":101,\"metadata\":{\"container\":{\"tags\":[\"stale\"]}}}"; return 0; }
             [[ "$*" == *"/versions/102"* ]] && { printf "%s\n" "{\"id\":102,\"metadata\":{\"container\":{\"tags\":[\"latest\"]}}}"; return 0; }
-            [[ "$*" == *"/versions"* ]] && printf "%s\n" "[{\"id\":102,\"name\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"metadata\":{\"container\":{\"tags\":[]}}}]" || printf "%s\n" "{\"version_count\":1}"
+            [[ "$*" == *"/versions"* ]] && printf "%s\n" "[{\"id\":101,\"name\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"metadata\":{\"container\":{\"tags\":[\"stale\"]}}},{\"id\":102,\"name\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"metadata\":{\"container\":{\"tags\":[]}}}]" || printf "%s\n" "{\"version_count\":2}"
         }
         main stale
     '
 
     [[ "$status" -eq 0 ]]
-    [[ ! -s "$gh_log" ]]
+    [[ "$(<"$gh_log")" == *"/versions/101"* ]]
+    [[ "$(<"$gh_log")" != *"/versions/102"* ]]
     [[ "$output" == *"version 102 not deleted: re-read has tags"* ]]
 }
 
@@ -3111,17 +3110,20 @@ run_invalid_build_case() {
 
     run env PROJECT_ROOT="$PROJECT_ROOT" GH_LOG="$gh_log" GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" DRY_RUN=false bash -c '
         source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+        source "$PROJECT_ROOT/tests/fixtures/ghcr-manifest-topology.bash"
         build_valid_tags() { printf -v "$2" '%s' latest; printf -v "$3" '%s' ''; }
         gh() {
-            [[ "$*" == *"--method DELETE"* ]] && { printf "DELETE\n" >> "$GH_LOG"; return 0; }
+            [[ "$*" == *"--method DELETE"* ]] && { printf "DELETE %s\n" "${*: -1}" >> "$GH_LOG"; return 0; }
+            [[ "$*" == *"/versions/101"* ]] && { printf "%s\n" "{\"id\":101,\"metadata\":{\"container\":{\"tags\":[\"stale\"]}}}"; return 0; }
             [[ "$*" == *"/versions/102"* ]] && { printf "%s\n" "{\"message\":\"Not Found\"}"; printf "gh: Not Found (HTTP 404)\n" >&2; return 1; }
-            [[ "$*" == *"/versions"* ]] && printf "%s\n" "[{\"id\":102,\"name\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"metadata\":{\"container\":{\"tags\":[]}}}]" || printf "%s\n" "{\"version_count\":1}"
+            [[ "$*" == *"/versions"* ]] && printf "%s\n" "[{\"id\":101,\"name\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"metadata\":{\"container\":{\"tags\":[\"stale\"]}}},{\"id\":102,\"name\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"metadata\":{\"container\":{\"tags\":[]}}}]" || printf "%s\n" "{\"version_count\":2}"
         }
         main stale
     '
 
     [[ "$status" -eq 0 ]]
-    [[ ! -s "$gh_log" ]]
+    [[ "$(<"$gh_log")" == *"/versions/101"* ]]
+    [[ "$(<"$gh_log")" != *"/versions/102"* ]]
     [[ "$output" == *"version 102 already gone (404)"* ]]
     [[ "$output" == *"reread_failures=0"* ]]
 }
@@ -3150,4 +3152,365 @@ run_invalid_build_case() {
     [[ "$status" -eq 0 ]]
     [[ "$output" == *"reread_failures=1"* ]]
     [[ "$output" == *"not deleted: re-read failed"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# Superseded digests: grace period before an untagged root is deleted
+# ---------------------------------------------------------------------------
+
+# A package with one current index (tag app-1, valid) and the index it replaced
+# (untagged), each with two platform children. Sets KEPT_* and OLD_* digests.
+setup_superseded_registry() {
+    export REG_STATE="$BATS_TEST_TMPDIR/registry.json" REG_LOG="$BATS_TEST_TMPDIR/registry.log"
+    printf '%s\n' '[]' > "$REG_STATE"
+    : > "$REG_LOG"
+    # shellcheck source=../fixtures/ghcr-registry-simulator.bash
+    source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+    KEPT_CHILD_A=$(registry_add_version 201 '[]' "$(registry_image_body kept-amd64)")
+    KEPT_CHILD_B=$(registry_add_version 202 '[]' "$(registry_image_body kept-arm64)")
+    KEPT_INDEX=$(registry_add_version 203 '["app-1"]' "$(registry_index_body "$KEPT_CHILD_A" "$KEPT_CHILD_B")")
+    OLD_CHILD_A=$(registry_add_version 101 '[]' "$(registry_image_body old-amd64)")
+    OLD_CHILD_B=$(registry_add_version 102 '[]' "$(registry_image_body old-arm64)")
+    OLD_INDEX=$(registry_add_version 103 '[]' "$(registry_index_body "$OLD_CHILD_A" "$OLD_CHILD_B")")
+    unset -f gh curl
+}
+
+# Run the cleanup executable's main against the simulator on a given UTC day.
+# GRACE selects SUPERSEDED_GRACE_DAYS (default 30); GRACE=unset leaves it unset.
+run_registry_cleanup() {
+    local today="$1" dry_run="${2:-false}"
+    local -a grace_env=(SUPERSEDED_GRACE_DAYS="${GRACE:-30}")
+    [[ "${GRACE-}" != unset ]] || grace_env=(-u SUPERSEDED_GRACE_DAYS)
+    run env "${grace_env[@]}" PROJECT_ROOT="$PROJECT_ROOT" REG_STATE="$REG_STATE" REG_LOG="$REG_LOG" \
+        REG_PUT_STATUS="${REG_PUT_STATUS-}" REG_REREAD_ID="${REG_REREAD_ID-}" REG_REREAD_TAGS="${REG_REREAD_TAGS-}" \
+        REG_REREAD_MODE="${REG_REREAD_MODE-}" REG_GET_CORRUPT="${REG_GET_CORRUPT-}" REG_PUT_DIGEST="${REG_PUT_DIGEST-}" \
+        REG_MANIFEST_FAIL_DIGEST="${REG_MANIFEST_FAIL_DIGEST-}" FAKE_TODAY="$today" \
+        GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" DOCKERHUB_USERNAME="" DOCKERHUB_TOKEN="" DRY_RUN="$dry_run" \
+        bash -c '
+            set -euo pipefail
+            source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+            source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+            build_valid_tags() { printf -v "$2" "%s" app-1; printf -v "$3" "%s" ""; }
+            superseded_today() { printf "%s\n" "$FAKE_TODAY"; }
+            main app
+        '
+}
+
+@test "a superseded index inside the grace period is marked and kept with its children" {
+    setup_superseded_registry
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    for digest in "$OLD_INDEX" "$OLD_CHILD_A" "$OLD_CHILD_B" "$KEPT_INDEX" "$KEPT_CHILD_A" "$KEPT_CHILD_B"; do
+        registry_has_digest "$digest" || { echo "deleted ${digest:0:19}" >&2; return 1; }
+    done
+    [ "$(registry_tags_of "$OLD_INDEX")" = "[\"superseded-20261128-${OLD_INDEX#sha256:}\"]" ]
+    [ "$(registry_tags_of "$OLD_CHILD_A")" = "[]" ]
+    [ "$(registry_tags_of "$OLD_CHILD_B")" = "[]" ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"held until 2026-12-28"* ]]
+}
+
+@test "a superseded index is held for the whole grace period and deleted with its children when it ends" {
+    setup_superseded_registry
+
+    # Day 0: first seen without a tag or a referrer, so it is marked.
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    local marker="superseded-20261128-${OLD_INDEX#sha256:}"
+    [ "$(registry_tags_of "$OLD_INDEX")" = "[\"$marker\"]" ]
+
+    # Last day of a 30-day grace: everything stays, and the marker is not renewed.
+    : > "$REG_LOG"
+    run_registry_cleanup 20261227
+    [ "$status" -eq 0 ]
+    registry_has_digest "$OLD_INDEX"
+    registry_has_digest "$OLD_CHILD_A"
+    registry_has_digest "$OLD_CHILD_B"
+    [ "$(registry_tags_of "$OLD_INDEX")" = "[\"$marker\"]" ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+
+    # Grace over: the index goes through the obsolete path, then its children.
+    run_registry_cleanup 20261228
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$OLD_INDEX"
+    ! registry_has_digest "$OLD_CHILD_A"
+    ! registry_has_digest "$OLD_CHILD_B"
+    registry_has_digest "$KEPT_INDEX"
+    registry_has_digest "$KEPT_CHILD_A"
+    registry_has_digest "$KEPT_CHILD_B"
+    [ "$(jq length "$REG_STATE")" -eq 3 ]
+}
+
+@test "a failed marker write keeps the superseded index and its children and fails the run" {
+    setup_superseded_registry
+    REG_PUT_STATUS=500
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 1 ]
+    registry_has_digest "$OLD_INDEX"
+    registry_has_digest "$OLD_CHILD_A"
+    registry_has_digest "$OLD_CHILD_B"
+    [ "$(registry_tags_of "$OLD_INDEX")" = "[]" ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"version 103 not marked: marker write failed"* ]]
+    [[ "$output" == *"delete_failures=1"* ]]
+}
+
+@test "a superseded index that gained a tag after the listing is neither marked nor deleted" {
+    setup_superseded_registry
+    REG_REREAD_ID=103
+    REG_REREAD_TAGS='["app-2"]'
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    registry_has_digest "$OLD_INDEX"
+    registry_has_digest "$OLD_CHILD_A"
+    registry_has_digest "$OLD_CHILD_B"
+    [ "$(registry_tags_of "$OLD_INDEX")" = "[]" ]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$output" == *"version 103 not marked: re-read has tags"* ]]
+}
+
+@test "a dry run reports the superseded index it would hold and writes nothing" {
+    setup_superseded_registry
+
+    run_registry_cleanup 20261128 true
+
+    [ "$status" -eq 0 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [ "$(registry_tags_of "$OLD_INDEX")" = "[]" ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$output" == *"[DRY RUN] Would mark version 103 superseded-20261128-${OLD_INDEX#sha256:}; held until 2026-12-28"* ]]
+}
+
+@test "a superseded marker holds only its own digest for the configured grace" {
+    local digest="sha256:$(printf 'c%.0s' {1..64})" other="sha256:$(printf 'd%.0s' {1..64})"
+    SUPERSEDED_GRACE_DAYS=30
+
+    superseded_marker_holds "superseded-20261128-${digest#sha256:}" "$digest" 20261128
+    superseded_marker_holds "superseded-20261128-${digest#sha256:}" "$digest" 20261227
+    run superseded_marker_holds "superseded-20261128-${digest#sha256:}" "$digest" 20261228
+    [ "$status" -eq 1 ]
+    run superseded_marker_holds "superseded-20261128-${digest#sha256:}" "$other" 20261128
+    [ "$status" -eq 1 ]
+    run superseded_marker_holds "superseded-20261129-${digest#sha256:}" "$digest" 20261128
+    [ "$status" -eq 1 ]
+    run superseded_marker_holds "superseded-20261131-${digest#sha256:}" "$digest" 20261201
+    [ "$status" -eq 2 ]
+    run env PATH="$BATS_TEST_TMPDIR/no-date:$PATH" bash -c '
+        mkdir -p "$1/no-date" && printf "#!/bin/sh\nexit 1\n" > "$1/no-date/date" && chmod +x "$1/no-date/date"
+        source "$2/scripts/cleanup-outdated-tags.sh"
+        SUPERSEDED_GRACE_DAYS=30
+        superseded_marker_holds "superseded-20261128-$3" "sha256:$3" 20261128
+    ' _ "$BATS_TEST_TMPDIR" "$PROJECT_ROOT" "${digest#sha256:}"
+    [ "$status" -eq 2 ]
+    run superseded_marker_holds "superseded-20261128-${digest#sha256:}-x" "$digest" 20261128
+    [ "$status" -eq 1 ]
+}
+
+@test "a superseded marker on Docker Hub is a deletion candidate like any undeclared tag" {
+    local marker="superseded-20261128-$(printf 'a%.0s' {1..64})"
+    local listing="{\"count\":1,\"results\":[{\"name\":\"$marker\"}],\"next\":null}"
+
+    run_dockerhub_fixture "$listing" '' 204 true latest true
+
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"[DRY RUN] Would delete Docker Hub tag: $marker"* ]]
+    [[ "$output" == *"kept=0, kept_by_ghcr_digest=0, candidates=1"* ]]
+}
+
+@test "an invalid superseded grace is refused before any registry request" {
+    local value
+    for value in 0 -1 abc 007 36501 ""; do
+        run env PROJECT_ROOT="$PROJECT_ROOT" GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" DRY_RUN=false \
+            SUPERSEDED_GRACE_DAYS="$value" bash -c '
+                source "$PROJECT_ROOT/scripts/cleanup-outdated-tags.sh"
+                gh() { echo "unexpected gh" >&2; return 1; }
+                curl() { echo "unexpected curl" >&2; return 1; }
+                main app
+            '
+        [ "$status" -eq 64 ] || { echo "accepted SUPERSEDED_GRACE_DAYS=$value" >&2; return 1; }
+        [[ "$output" == *"SUPERSEDED_GRACE_DAYS must be between 1 and 36500"* ]]
+        [[ "$output" != *unexpected* ]]
+    done
+}
+
+@test "a marker write whose fetched bytes do not hash to the digest deletes nothing and fails the run" {
+    setup_superseded_registry
+    REG_GET_CORRUPT=1
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 1 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [ "$(registry_tags_of "$OLD_INDEX")" = "[]" ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$output" == *"version 103 not marked: marker write failed"* ]]
+    [[ "$output" == *"delete_failures=1"* ]]
+}
+
+@test "a marker write answered with another digest deletes nothing and fails the run" {
+    setup_superseded_registry
+    REG_PUT_DIGEST="sha256:$(printf 'e%.0s' {1..64})"
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 1 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [[ "$(<"$REG_LOG")" == *"curl PUT"* ]]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"version 103 not marked: marker write failed"* ]]
+    [[ "$output" == *"delete_failures=1"* ]]
+}
+
+@test "an unreadable manifest of a superseded candidate stops the package before any write" {
+    local failing
+    for failing in root child; do
+        setup_superseded_registry
+        if [[ "$failing" == root ]]; then REG_MANIFEST_FAIL_DIGEST="$OLD_INDEX"; else REG_MANIFEST_FAIL_DIGEST="$OLD_CHILD_A"; fi
+
+        run_registry_cleanup 20261128
+
+        [ "$status" -eq 1 ] || { echo "status $status with failing $failing" >&2; return 1; }
+        [ "$(jq length "$REG_STATE")" -eq 6 ]
+        [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+        [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+        [[ "$output" == *"Failed to fetch manifest for ${REG_MANIFEST_FAIL_DIGEST:0:19}"* ]]
+        [[ "$output" == *"Packages assessed: 0"* ]]
+    done
+}
+
+@test "an unreadable manifest of an expired superseded index stops the package before any DELETE" {
+    setup_superseded_registry
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    REG_MANIFEST_FAIL_DIGEST="$OLD_INDEX"
+
+    run_registry_cleanup 20261228
+
+    [ "$status" -eq 1 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"Failed to fetch manifest for ${OLD_INDEX:0:19}"* ]]
+}
+
+@test "a marker naming another digest or a later day holds nothing and its version is deleted" {
+    local hex_other
+    hex_other=$(printf 'e%.0s' {1..64})
+    setup_superseded_registry
+    source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+    local foreign future
+    foreign=$(registry_add_version 301 "[\"superseded-20261128-$hex_other\"]" "$(registry_image_body foreign)")
+    future=$(registry_add_version 302 '[]' "$(registry_image_body future)")
+    jq -c --arg d "$future" 'map(if .digest == $d then .tags = ["superseded-20261129-" + ($d | ltrimstr("sha256:"))] else . end)' \
+        "$REG_STATE" > "$REG_STATE.tmp" && mv "$REG_STATE.tmp" "$REG_STATE"
+    unset -f gh curl
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$foreign"
+    ! registry_has_digest "$future"
+    registry_has_digest "$OLD_INDEX"
+    [[ "$output" == *"Obsolete (tags: superseded-20261128-$hex_other)"* ]]
+}
+
+@test "a superseded root that vanished before marking is not marked and the run succeeds" {
+    setup_superseded_registry
+    REG_REREAD_ID=103
+    REG_REREAD_MODE=404
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"version 103 already gone (404); nothing to mark"* ]]
+}
+
+@test "a failed re-read before marking writes nothing and fails the run" {
+    setup_superseded_registry
+    REG_REREAD_ID=103
+    REG_REREAD_MODE=error
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 1 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"version 103 not marked: re-read failed"* ]]
+    [[ "$output" == *"reread_failures=1"* ]]
+}
+
+@test "SUPERSEDED_GRACE_DAYS sets the hold length" {
+    setup_superseded_registry
+    GRACE=3
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    run_registry_cleanup 20261130
+    [ "$status" -eq 0 ]
+    registry_has_digest "$OLD_INDEX"
+    [[ "$output" == *"held until 2026-12-01"* ]]
+    run_registry_cleanup 20261201
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$OLD_INDEX"
+    ! registry_has_digest "$OLD_CHILD_A"
+}
+
+@test "an unset SUPERSEDED_GRACE_DAYS holds a superseded digest for 30 days" {
+    setup_superseded_registry
+    GRACE=unset
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    run_registry_cleanup 20261227
+    [ "$status" -eq 0 ]
+    registry_has_digest "$OLD_INDEX"
+    run_registry_cleanup 20261228
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$OLD_INDEX"
+}
+
+@test "SUPERSEDED_GRACE_DAYS accepts 1 and 36500" {
+    local value
+    for value in 1 36500; do
+        setup_superseded_registry
+        GRACE="$value"
+        run_registry_cleanup 20261128
+        [ "$status" -eq 0 ] || { echo "rejected $value" >&2; return 1; }
+        [[ "$output" == *"grace: $value days"* ]]
+    done
+}
+
+@test "a child of a new superseded root is kept even when its own tag or marker is obsolete" {
+    local variant
+    for variant in expired-marker obsolete-tag; do
+        export REG_STATE="$BATS_TEST_TMPDIR/registry.json" REG_LOG="$BATS_TEST_TMPDIR/registry.log"
+        printf '%s\n' '[]' > "$REG_STATE"
+        : > "$REG_LOG"
+        # shellcheck source=../fixtures/ghcr-registry-simulator.bash
+        source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+        local child root child_tag
+        child=$(registry_add_version 101 '[]' "$(registry_image_body reused-amd64)")
+        if [[ "$variant" == expired-marker ]]; then child_tag="superseded-20260901-${child#sha256:}"; else child_tag="retired-1.0-amd64"; fi
+        jq -c --arg d "$child" --arg t "$child_tag" 'map(if .digest == $d then .tags = [$t] else . end)' \
+            "$REG_STATE" > "$REG_STATE.tmp" && mv "$REG_STATE.tmp" "$REG_STATE"
+        root=$(registry_add_version 102 '[]' "$(registry_index_body "$child")")
+        registry_add_version 103 '["app-1"]' "$(registry_image_body current)" >/dev/null
+        unset -f gh curl
+
+        run_registry_cleanup 20261128
+
+        [ "$status" -eq 0 ] || { echo "status $status for $variant" >&2; return 1; }
+        registry_has_digest "$child" || { echo "child deleted for $variant" >&2; return 1; }
+        [ "$(registry_tags_of "$root")" = "[\"superseded-20261128-${root#sha256:}\"]" ]
+        [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    done
 }
