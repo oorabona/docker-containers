@@ -60,7 +60,7 @@
       "@type": "HowToStep",
       "position": 6,
       "name": "Pin the image by digest",
-      "text": "Read the digest a tag names today with: docker buildx imagetools inspect ghcr.io/oorabona/<container>:<tag>, then reference the image as ghcr.io/oorabona/<container>:<tag>@sha256:<digest>. After a rebuild the previous digest stays pullable for 30 days, listed under a tag superseded-<YYYYMMDD>-<digest>; let a dependency update tool refresh digest pins at least weekly."
+      "text": "Read the digest a tag names today with: docker buildx imagetools inspect ghcr.io/oorabona/<container>:<tag>, then reference the image as ghcr.io/oorabona/<container>:<tag>@sha256:<digest>. When a tag that is still published is rebuilt, the digest it named before stays pullable for 30 days, listed under a tag superseded-<YYYYMMDD>-<digest>; a tag that is no longer published is removed with its digest by the next cleanup. Let a dependency update tool refresh digest pins at least weekly."
     }
   ]
 }

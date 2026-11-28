@@ -149,14 +149,17 @@ children.
 - **Children follow their root.** A candidate that another candidate or an
   obsolete version references is a child. Children of a root are held with it.
   Children of an obsolete version are deleted after it, so an expiring marker
-  does not hand its children a grace of their own.
+  does not hand its children a grace of their own. A child of a held root is
+  kept even when its own tag is obsolete or its own marker has expired.
 - **Same guards as a deletion.** The marker write passes the deletion authority
   gate (`DRY_RUN` exactly `false`), follows a re-read of the version (no marker
   when it gained a tag or is gone), checks that the uploaded bytes hash to the
   digest and that the registry answers 201 with that digest. A failed write
   leaves the root and its children in place and counts as a delete failure,
-  which fails the run. A manifest that cannot be read or classified stops the
-  package before its first DELETE.
+  which fails the run. When the package has untagged candidates, the manifest
+  of every candidate and every obsolete version is read before the first
+  DELETE, and one that cannot be read or classified stops the package. A
+  marker whose date cannot be read also stops it.
 - **The age pruner defers.** `cleanup-old-versions.sh` keeps a version whose
   only tags are markers, as it keeps untagged versions, whatever its
   `created_at`.
@@ -167,14 +170,25 @@ children.
   failed orphan deletion) is held as a root as well: the error is retention,
   never an early deletion.
 
+### Limits
+
+- **Only untagged digests get the grace.** A version that still carries a tag
+  no longer declared (a version dropped from the build matrix) takes the
+  obsolete path and is deleted at the next run.
+- **The grace counts from the first marker.** GHCR cannot remove a tag from a
+  version, so a digest that is marked, published again under a declared tag,
+  and replaced again keeps its first marker; once that marker is past the
+  grace, the digest is deleted at the next run.
+
 ### Cost
 
 Measured on 2026-11-28: the last three scheduled runs deleted 0, 722 and 292
-orphans (about 340 a day, about 2.5 versions per rebuilt tag), and a run that
-kept 800 versions took 4 m 35 s. Each held root is read again on every run to
-protect its children. A 30-day grace holds roughly 4,000 roots (about 10,000
-versions with children) and adds roughly 15 minutes to a run, within the job's
-75-minute timeout; 90 days would hold roughly 12,000 roots and about 44 minutes.
+orphans (about 2.5 versions per rebuilt tag). A dry run of this change at 800
+kept versions took 3 min 30 s for the job: 0.146 s per manifest read to
+protect children and 0.014 s per listed version. Each held root costs one more
+manifest read per run. Estimate, from those rates: a 30-day grace holds about
+4,000 roots and adds about 14 minutes to a run, so a deletion-heavy run stays
+near 35 minutes against the job's 75-minute timeout.
 
 ### Rejected alternatives
 
@@ -196,7 +210,9 @@ Docker Hub mirror (`dockerhub-reconcile.yaml`, `helpers/mirror-dockerhub.sh`),
 only GHCR tag-list readers are the two cleanup scripts and
 `helpers/ghcr-package-utils.sh`, which reads `ext-*` extension packages that
 never carry markers. In the Docker Hub pass of `cleanup-outdated-tags.sh`, a
-marker is never a valid tag.
+Docker Hub tag named like a marker is never a valid tag, while a digest held on
+GHCR still counts as published there: a Docker Hub tag that points at it is
+kept until the hold ends.
 
 ## Runtime user baseline
 

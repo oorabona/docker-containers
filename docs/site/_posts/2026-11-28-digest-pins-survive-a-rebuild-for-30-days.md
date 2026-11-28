@@ -23,11 +23,14 @@ The cleanup now treats a digest that lost its tag as superseded rather than unus
 
 The superseded tags are retention records. They are not releases, they are never mirrored to Docker Hub, and the dashboard does not list them.
 
+The 30 days apply to a tag that is still published and gets rebuilt. A tag that is no longer published at all, such as a version dropped from the build matrix, is still removed with its digest by the next cleanup. A digest's 30 days also count from the first time it was replaced, even if the same digest is published again later.
+
 ## If you pin by digest
 
 1. Pin the tag and the digest together. The `Digest:` line of `docker buildx imagetools inspect ghcr.io/oorabona/<container>:<tag>` is the digest the tag names today.
 2. Let a dependency update tool refresh the pins. Renovate, for example, updates the digest of a `tag@sha256` reference when the tag moves.
 3. Run it at least weekly. A weekly update leaves four update cycles before a replaced digest is deleted.
+4. Move pins off a version before it is dropped from the build matrix; its digest gets no grace.
 
 A pin that is not refreshed within 30 days of a rebuild stops pulling, as before, only later.
 
