@@ -31,6 +31,12 @@ registry_image_body() {
     printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:%064d","size":1},"layers":[],"annotations":{"fixture":"%s"}}' 0 "$1"
 }
 
+# An attestation manifest as BuildKit pushes it: a leaf whose subject is the
+# image it describes.
+registry_attestation_body() {
+    printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/vnd.docker.attestation.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[],"subject":{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":1}}' "$1"
+}
+
 registry_index_body() {
     local children="" child
     for child in "$@"; do

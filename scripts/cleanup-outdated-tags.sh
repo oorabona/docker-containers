@@ -115,13 +115,29 @@ tag_keeps_version() {
 # Print the direct children of one GHCR manifest, one digest per line, under
 # the one-level manifest protection contract. Reports and returns non-zero
 # when the manifest cannot be fetched or classified.
+#
+# With a fourth argument `candidate`, an image manifest that names a subject
+# (an attestation BuildKit pushes beside each platform image) is accepted:
+# it has no children, and the single line `referrer` is printed instead. A
+# referrer is never a superseded root; consumers pin images, not attestations.
+# A referrer that an index lists is kept or held with that index; one that no
+# index lists is deleted as an orphan, whatever the state of its subject.
 ghcr_manifest_children() {
-  local ghcr_token="$1" container="$2" digest="$3" manifest protection_result
+  local ghcr_token="$1" container="$2" digest="$3" mode="${4-}" manifest protection_result
 
   if ! manifest=$(curl -sf -H "Authorization: Bearer $ghcr_token" -H "Accept: $REGISTRY_MANIFEST_ACCEPT" \
       "https://ghcr.io/v2/${OWNER}/${container}/manifests/${digest}"); then
     echo "  ✗ Failed to fetch manifest for ${digest:0:19}; skipping $container" >&2
     return 1
+  fi
+  if [[ "$mode" == candidate ]] && jq -e -s '
+      length == 1 and (.[0] | type == "object" and has("subject") and (has("manifests") | not)
+        and (.subject | type == "object" and (.digest | type == "string"))
+        and (.mediaType == "application/vnd.oci.image.manifest.v1+json"
+          or .mediaType == "application/vnd.docker.distribution.manifest.v2+json"))
+    ' <<< "$manifest" >/dev/null 2>&1; then
+    printf '%s\n' referrer
+    return 0
   fi
   if ! protection_result=$(jq -ce -s "$VERSION_RECORD_VALIDATION_JQ
     if length == 1 then .[0] | manifest_protection_contract
@@ -718,17 +734,19 @@ purge_ghcr() {
     fi
     local -A candidate_children=()
     for digest in "${orphan_digests[@]}" "${parent_digests[@]}"; do
-      if ! children=$(ghcr_manifest_children "$ghcr_token" "$container" "$digest"); then
+      if ! children=$(ghcr_manifest_children "$ghcr_token" "$container" "$digest" candidate); then
         cleanup_files
         return "$PROTECTION_FAILURE"
       fi
       candidate_children["$digest"]="$children"
+      [[ "$children" != referrer ]] || continue
       while IFS= read -r child; do
         [[ -z "$child" ]] || referenced_digests["$child"]=1
       done <<< "$children"
     done
     for digest in "${orphan_digests[@]}"; do
       [[ -v "referenced_digests[$digest]" ]] && continue
+      [[ "${candidate_children[$digest]}" != referrer ]] || continue
       superseded_roots["$digest"]=1
       while IFS= read -r child; do
         [[ -z "$child" ]] || superseded_children["$child"]=1

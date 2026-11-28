@@ -3514,3 +3514,56 @@ run_registry_cleanup() {
         [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
     done
 }
+
+@test "a superseded index whose attestation children carry a subject is marked and kept with them" {
+    export REG_STATE="$BATS_TEST_TMPDIR/registry.json" REG_LOG="$BATS_TEST_TMPDIR/registry.log"
+    printf '%s\n' '[]' > "$REG_STATE"
+    : > "$REG_LOG"
+    # shellcheck source=../fixtures/ghcr-registry-simulator.bash
+    source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+    local image attestation root kept_image kept_attestation
+    kept_image=$(registry_add_version 201 '[]' "$(registry_image_body kept-amd64)")
+    kept_attestation=$(registry_add_version 202 '[]' "$(registry_attestation_body "$kept_image")")
+    registry_add_version 203 '["app-1"]' "$(registry_index_body "$kept_image" "$kept_attestation")" >/dev/null
+    image=$(registry_add_version 101 '[]' "$(registry_image_body old-amd64)")
+    attestation=$(registry_add_version 102 '[]' "$(registry_attestation_body "$image")")
+    root=$(registry_add_version 103 '[]' "$(registry_index_body "$image" "$attestation")")
+    unset -f gh curl
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    [ "$(registry_tags_of "$root")" = "[\"superseded-20261128-${root#sha256:}\"]" ]
+    [ "$(registry_tags_of "$attestation")" = "[]" ]
+    registry_has_digest "$image"
+    registry_has_digest "$attestation"
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+
+    # Grace over: the index goes, then both children.
+    run_registry_cleanup 20261228
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$root"
+    ! registry_has_digest "$image"
+    ! registry_has_digest "$attestation"
+    [ "$(jq length "$REG_STATE")" -eq 3 ]
+}
+
+@test "an unreferenced attestation is deleted as an orphan, not held as a superseded root" {
+    export REG_STATE="$BATS_TEST_TMPDIR/registry.json" REG_LOG="$BATS_TEST_TMPDIR/registry.log"
+    printf '%s\n' '[]' > "$REG_STATE"
+    : > "$REG_LOG"
+    # shellcheck source=../fixtures/ghcr-registry-simulator.bash
+    source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+    local kept referrer
+    kept=$(registry_add_version 201 '["app-1"]' "$(registry_image_body kept)")
+    referrer=$(registry_add_version 202 '[]' "$(registry_attestation_body "$kept")")
+    unset -f gh curl
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$referrer"
+    registry_has_digest "$kept"
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$output" == *"orphans=1"* ]]
+}
