@@ -120,6 +120,8 @@ tag_keeps_version() {
 # (an attestation BuildKit pushes beside each platform image) is accepted:
 # it has no children, and the single line `referrer` is printed instead. A
 # referrer is never a superseded root; consumers pin images, not attestations.
+# A referrer that an index lists is kept or held with that index; one that no
+# index lists is deleted as an orphan, whatever the state of its subject.
 ghcr_manifest_children() {
   local ghcr_token="$1" container="$2" digest="$3" mode="${4-}" manifest protection_result
 
