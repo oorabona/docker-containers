@@ -10,7 +10,11 @@
 # Optional knobs:
 #   REG_PUT_STATUS     answer every manifest PUT with this HTTP status, unchanged
 #   REG_REREAD_ID      version id whose single-record re-read reports...
-#   REG_REREAD_TAGS    ...this JSON tag array instead of its stored tags
+#   REG_REREAD_TAGS    ...this JSON tag array instead of its stored tags, or
+#   REG_REREAD_MODE    ...answers 404 or fails with another error
+#   REG_GET_CORRUPT    when 1, a manifest GET written to a file returns other bytes
+#   REG_PUT_DIGEST     answer a manifest PUT 201 with this digest, unchanged
+#   REG_MANIFEST_FAIL_DIGEST  a manifest GET of this digest fails
 
 registry_add_version() {
     local id="$1" tags_json="$2" body="$3" digest media_type
@@ -58,7 +62,13 @@ gh() {
             printf 'gh: Not Found (HTTP 404)\n' >&2
             return 1
         fi
-        if [[ "$id" == "${REG_REREAD_ID-}" ]]; then
+        if [[ "$id" == "${REG_REREAD_ID-}" && "${REG_REREAD_MODE-}" == 404 ]]; then
+            printf 'gh: Not Found (HTTP 404)\n' >&2
+            return 1
+        elif [[ "$id" == "${REG_REREAD_ID-}" && "${REG_REREAD_MODE-}" == error ]]; then
+            printf 'gh: Server Error (HTTP 500)\n' >&2
+            return 1
+        elif [[ "$id" == "${REG_REREAD_ID-}" ]]; then
             record=$(jq -c --argjson tags "$REG_REREAD_TAGS" '.metadata.container.tags = $tags' <<< "$record")
         fi
         printf '%s\n' "$record"
@@ -94,6 +104,11 @@ curl() {
                     printf '%s' "$REG_PUT_STATUS"
                     return 0
                 fi
+                if [[ -n "${REG_PUT_DIGEST-}" ]]; then
+                    [[ -z "$headers" ]] || printf 'Docker-Content-Digest: %s\r\n' "$REG_PUT_DIGEST" > "$headers"
+                    printf '%s' 201
+                    return 0
+                fi
                 digest="sha256:$(sha256sum "$data" | cut -d' ' -f1)"
                 registry_has_digest "$digest" || { printf '%s' 404; return 0; }
                 jq -c --arg d "$digest" --arg t "$ref" \
@@ -102,6 +117,10 @@ curl() {
                 [[ -z "$headers" ]] || printf 'Docker-Content-Digest: %s\r\n' "$digest" > "$headers"
                 printf '%s' 201
                 return 0
+            fi
+            if [[ "$ref" == "${REG_MANIFEST_FAIL_DIGEST-}" ]]; then
+                if [[ -n "$write_out" ]]; then printf '%s' 500; return 0; fi
+                return 22
             fi
             if ! body=$(jq -er --arg r "$ref" \
                 'first(.[] | select(.digest == $r or (.tags | index($r)))) | .body' "$REG_STATE"); then
@@ -112,6 +131,7 @@ curl() {
             digest="sha256:$(printf '%s' "$body" | sha256sum | cut -d' ' -f1)"
             if [[ -n "$output" ]]; then
                 printf '%s' "$body" > "$output"
+                [[ "${REG_GET_CORRUPT-}" != 1 ]] || printf ' ' >> "$output"
                 [[ -z "$headers" ]] || printf 'Content-Type: %s\r\nDocker-Content-Digest: %s\r\n' "$media" "$digest" > "$headers"
                 printf '%s' 200
             else

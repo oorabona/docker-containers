@@ -3176,11 +3176,15 @@ setup_superseded_registry() {
 }
 
 # Run the cleanup executable's main against the simulator on a given UTC day.
+# GRACE selects SUPERSEDED_GRACE_DAYS (default 30); GRACE=unset leaves it unset.
 run_registry_cleanup() {
     local today="$1" dry_run="${2:-false}"
-    run env PROJECT_ROOT="$PROJECT_ROOT" REG_STATE="$REG_STATE" REG_LOG="$REG_LOG" \
+    local -a grace_env=(SUPERSEDED_GRACE_DAYS="${GRACE:-30}")
+    [[ "${GRACE-}" != unset ]] || grace_env=(-u SUPERSEDED_GRACE_DAYS)
+    run env "${grace_env[@]}" PROJECT_ROOT="$PROJECT_ROOT" REG_STATE="$REG_STATE" REG_LOG="$REG_LOG" \
         REG_PUT_STATUS="${REG_PUT_STATUS-}" REG_REREAD_ID="${REG_REREAD_ID-}" REG_REREAD_TAGS="${REG_REREAD_TAGS-}" \
-        FAKE_TODAY="$today" SUPERSEDED_GRACE_DAYS=30 \
+        REG_REREAD_MODE="${REG_REREAD_MODE-}" REG_GET_CORRUPT="${REG_GET_CORRUPT-}" REG_PUT_DIGEST="${REG_PUT_DIGEST-}" \
+        REG_MANIFEST_FAIL_DIGEST="${REG_MANIFEST_FAIL_DIGEST-}" FAKE_TODAY="$today" \
         GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" DOCKERHUB_USERNAME="" DOCKERHUB_TOKEN="" DRY_RUN="$dry_run" \
         bash -c '
             set -euo pipefail
@@ -3298,16 +3302,27 @@ run_registry_cleanup() {
     run superseded_marker_holds "superseded-20261129-${digest#sha256:}" "$digest" 20261128
     [ "$status" -eq 1 ]
     run superseded_marker_holds "superseded-20261131-${digest#sha256:}" "$digest" 20261201
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 2 ]
+    run env PATH="$BATS_TEST_TMPDIR/no-date:$PATH" bash -c '
+        mkdir -p "$1/no-date" && printf "#!/bin/sh\nexit 1\n" > "$1/no-date/date" && chmod +x "$1/no-date/date"
+        source "$2/scripts/cleanup-outdated-tags.sh"
+        SUPERSEDED_GRACE_DAYS=30
+        superseded_marker_holds "superseded-20261128-$3" "sha256:$3" 20261128
+    ' _ "$BATS_TEST_TMPDIR" "$PROJECT_ROOT" "${digest#sha256:}"
+    [ "$status" -eq 2 ]
     run superseded_marker_holds "superseded-20261128-${digest#sha256:}-x" "$digest" 20261128
     [ "$status" -eq 1 ]
 }
 
-@test "a superseded marker is never a valid tag for the Docker Hub pass" {
-    local digest="sha256:$(printf 'c%.0s' {1..64})"
+@test "a superseded marker on Docker Hub is a deletion candidate like any undeclared tag" {
+    local marker="superseded-20261128-$(printf 'a%.0s' {1..64})"
+    local listing="{\"count\":1,\"results\":[{\"name\":\"$marker\"}],\"next\":null}"
 
-    run is_valid_tag "superseded-20261128-${digest#sha256:}" "$(make_valid_tags app-1 latest)" ""
-    [ "$status" -eq 1 ]
+    run_dockerhub_fixture "$listing" '' 204 true latest true
+
+    [[ "$status" -eq 0 ]]
+    [[ "$output" == *"[DRY RUN] Would delete Docker Hub tag: $marker"* ]]
+    [[ "$output" == *"kept=0, kept_by_ghcr_digest=0, candidates=1"* ]]
 }
 
 @test "an invalid superseded grace is refused before any registry request" {
@@ -3323,5 +3338,179 @@ run_registry_cleanup() {
         [ "$status" -eq 64 ] || { echo "accepted SUPERSEDED_GRACE_DAYS=$value" >&2; return 1; }
         [[ "$output" == *"SUPERSEDED_GRACE_DAYS must be between 1 and 36500"* ]]
         [[ "$output" != *unexpected* ]]
+    done
+}
+
+@test "a marker write whose fetched bytes do not hash to the digest deletes nothing and fails the run" {
+    setup_superseded_registry
+    REG_GET_CORRUPT=1
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 1 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [ "$(registry_tags_of "$OLD_INDEX")" = "[]" ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$output" == *"version 103 not marked: marker write failed"* ]]
+    [[ "$output" == *"delete_failures=1"* ]]
+}
+
+@test "a marker write answered with another digest deletes nothing and fails the run" {
+    setup_superseded_registry
+    REG_PUT_DIGEST="sha256:$(printf 'e%.0s' {1..64})"
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 1 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [[ "$(<"$REG_LOG")" == *"curl PUT"* ]]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"version 103 not marked: marker write failed"* ]]
+    [[ "$output" == *"delete_failures=1"* ]]
+}
+
+@test "an unreadable manifest of a superseded candidate stops the package before any write" {
+    local failing
+    for failing in root child; do
+        setup_superseded_registry
+        if [[ "$failing" == root ]]; then REG_MANIFEST_FAIL_DIGEST="$OLD_INDEX"; else REG_MANIFEST_FAIL_DIGEST="$OLD_CHILD_A"; fi
+
+        run_registry_cleanup 20261128
+
+        [ "$status" -eq 1 ] || { echo "status $status with failing $failing" >&2; return 1; }
+        [ "$(jq length "$REG_STATE")" -eq 6 ]
+        [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+        [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+        [[ "$output" == *"Failed to fetch manifest for ${REG_MANIFEST_FAIL_DIGEST:0:19}"* ]]
+        [[ "$output" == *"Packages assessed: 0"* ]]
+    done
+}
+
+@test "an unreadable manifest of an expired superseded index stops the package before any DELETE" {
+    setup_superseded_registry
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    REG_MANIFEST_FAIL_DIGEST="$OLD_INDEX"
+
+    run_registry_cleanup 20261228
+
+    [ "$status" -eq 1 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"Failed to fetch manifest for ${OLD_INDEX:0:19}"* ]]
+}
+
+@test "a marker naming another digest or a later day holds nothing and its version is deleted" {
+    local hex_other
+    hex_other=$(printf 'e%.0s' {1..64})
+    setup_superseded_registry
+    source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+    local foreign future
+    foreign=$(registry_add_version 301 "[\"superseded-20261128-$hex_other\"]" "$(registry_image_body foreign)")
+    future=$(registry_add_version 302 '[]' "$(registry_image_body future)")
+    jq -c --arg d "$future" 'map(if .digest == $d then .tags = ["superseded-20261129-" + ($d | ltrimstr("sha256:"))] else . end)' \
+        "$REG_STATE" > "$REG_STATE.tmp" && mv "$REG_STATE.tmp" "$REG_STATE"
+    unset -f gh curl
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$foreign"
+    ! registry_has_digest "$future"
+    registry_has_digest "$OLD_INDEX"
+    [[ "$output" == *"Obsolete (tags: superseded-20261128-$hex_other)"* ]]
+}
+
+@test "a superseded root that vanished before marking is not marked and the run succeeds" {
+    setup_superseded_registry
+    REG_REREAD_ID=103
+    REG_REREAD_MODE=404
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"version 103 already gone (404); nothing to mark"* ]]
+}
+
+@test "a failed re-read before marking writes nothing and fails the run" {
+    setup_superseded_registry
+    REG_REREAD_ID=103
+    REG_REREAD_MODE=error
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 1 ]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+    [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+    [[ "$output" == *"version 103 not marked: re-read failed"* ]]
+    [[ "$output" == *"reread_failures=1"* ]]
+}
+
+@test "SUPERSEDED_GRACE_DAYS sets the hold length" {
+    setup_superseded_registry
+    GRACE=3
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    run_registry_cleanup 20261130
+    [ "$status" -eq 0 ]
+    registry_has_digest "$OLD_INDEX"
+    [[ "$output" == *"held until 2026-12-01"* ]]
+    run_registry_cleanup 20261201
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$OLD_INDEX"
+    ! registry_has_digest "$OLD_CHILD_A"
+}
+
+@test "an unset SUPERSEDED_GRACE_DAYS holds a superseded digest for 30 days" {
+    setup_superseded_registry
+    GRACE=unset
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    run_registry_cleanup 20261227
+    [ "$status" -eq 0 ]
+    registry_has_digest "$OLD_INDEX"
+    run_registry_cleanup 20261228
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$OLD_INDEX"
+}
+
+@test "SUPERSEDED_GRACE_DAYS accepts 1 and 36500" {
+    local value
+    for value in 1 36500; do
+        setup_superseded_registry
+        GRACE="$value"
+        run_registry_cleanup 20261128
+        [ "$status" -eq 0 ] || { echo "rejected $value" >&2; return 1; }
+        [[ "$output" == *"grace: $value days"* ]]
+    done
+}
+
+@test "a child of a new superseded root is kept even when its own tag or marker is obsolete" {
+    local variant
+    for variant in expired-marker obsolete-tag; do
+        export REG_STATE="$BATS_TEST_TMPDIR/registry.json" REG_LOG="$BATS_TEST_TMPDIR/registry.log"
+        printf '%s\n' '[]' > "$REG_STATE"
+        : > "$REG_LOG"
+        # shellcheck source=../fixtures/ghcr-registry-simulator.bash
+        source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+        local child root child_tag
+        child=$(registry_add_version 101 '[]' "$(registry_image_body reused-amd64)")
+        if [[ "$variant" == expired-marker ]]; then child_tag="superseded-20260901-${child#sha256:}"; else child_tag="retired-1.0-amd64"; fi
+        jq -c --arg d "$child" --arg t "$child_tag" 'map(if .digest == $d then .tags = [$t] else . end)' \
+            "$REG_STATE" > "$REG_STATE.tmp" && mv "$REG_STATE.tmp" "$REG_STATE"
+        root=$(registry_add_version 102 '[]' "$(registry_index_body "$child")")
+        registry_add_version 103 '["app-1"]' "$(registry_image_body current)" >/dev/null
+        unset -f gh curl
+
+        run_registry_cleanup 20261128
+
+        [ "$status" -eq 0 ] || { echo "status $status for $variant" >&2; return 1; }
+        registry_has_digest "$child" || { echo "child deleted for $variant" >&2; return 1; }
+        [ "$(registry_tags_of "$root")" = "[\"superseded-20261128-${root#sha256:}\"]" ]
+        [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
     done
 }

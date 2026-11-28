@@ -86,15 +86,17 @@ superseded_marker_expiry() {
 }
 
 # Return 0 when tag is the superseded marker of digest and its grace has not
-# ended on today (YYYYMMDD), 1 when it is not, 2 when the expiry cannot be
-# computed. A marker naming another digest, an impossible date, or a date
-# after today is not one this cleanup wrote, and holds nothing.
+# ended on today (YYYYMMDD), 1 when it is not, 2 when its date cannot be read
+# or its expiry computed: the caller then stops rather than delete. A marker
+# naming another digest, or dated after today, is not one this cleanup wrote,
+# and holds nothing.
 superseded_marker_holds() {
-  local tag="$1" digest="$2" today="$3" marker_date expiry
+  local tag="$1" digest="$2" today="$3" marker_date normalized expiry
   [[ "$tag" =~ $SUPERSEDED_MARKER_PATTERN ]] || return 1
   [[ "sha256:${BASH_REMATCH[2]}" == "$digest" ]] || return 1
   marker_date="${BASH_REMATCH[1]}"
-  [[ "$(date -u -d "${marker_date:0:4}-${marker_date:4:2}-${marker_date:6:2}" +%Y%m%d 2>/dev/null)" == "$marker_date" ]] || return 1
+  normalized=$(date -u -d "${marker_date:0:4}-${marker_date:4:2}-${marker_date:6:2}" +%Y%m%d 2>/dev/null) || return 2
+  [[ "$normalized" == "$marker_date" ]] || return 2
   [[ ! "$marker_date" > "$today" ]] || return 1
   expiry=$(superseded_marker_expiry "$marker_date") || return 2
   [[ "$today" < "${expiry//-/}" ]]
@@ -732,6 +734,23 @@ purge_ghcr() {
         [[ -z "$child" ]] || superseded_children["$child"]=1
       done <<< "${candidate_children[$digest]}"
     done
+    # A child of a held root is kept whatever its own tags say: an obsolete
+    # tag or an expired marker on it must not break its root during the grace.
+    local -a remaining_parent_ids=() remaining_parent_digests=() remaining_parent_tags=()
+    for index in "${!parent_ids[@]}"; do
+      digest="${parent_digests[$index]}"
+      if [[ -v "superseded_children[$digest]" ]]; then
+        echo "  ⏸ Held with its superseded index (digest: ${digest:0:19}..., tags: ${parent_tags[$index]})" >&2
+        kept=$((kept + 1)); obsolete=$((obsolete - 1))
+        continue
+      fi
+      remaining_parent_ids+=("${parent_ids[$index]}")
+      remaining_parent_digests+=("$digest")
+      remaining_parent_tags+=("${parent_tags[$index]}")
+    done
+    parent_ids=("${remaining_parent_ids[@]}")
+    parent_digests=("${remaining_parent_digests[@]}")
+    parent_tags=("${remaining_parent_tags[@]}")
   fi
 
   if ! {
