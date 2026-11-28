@@ -55,6 +55,12 @@
       "position": 5,
       "name": "Reproduce the build locally",
       "text": "Clone the repo and run: ./make build <container> [version]. BuildKit must be enabled (DOCKER_BUILDKIT=1 or Docker 23+). The ./make entry point accepts the same arguments as the CI pipeline. (the build itself runs 5-30 minutes depending on container; the command above starts it.)"
+    },
+    {
+      "@type": "HowToStep",
+      "position": 6,
+      "name": "Pin the image by digest",
+      "text": "Read the digest a tag names today with: docker buildx imagetools inspect ghcr.io/oorabona/<container>:<tag>, then reference the image as ghcr.io/oorabona/<container>:<tag>@sha256:<digest>. After a rebuild the previous digest stays pullable for 30 days, listed under a tag superseded-<YYYYMMDD>-<digest>; let a dependency update tool refresh digest pins at least weekly."
     }
   ]
 }
