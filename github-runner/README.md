@@ -230,9 +230,9 @@ The `dev` flavor targets Tauri-based build pipelines. Language runtimes (Rust, N
 
 | Distro | Tag | Notes |
 |--------|-----|-------|
-| Ubuntu 24.04 | `2.332.0` or `2.332.0-ubuntu-2404-base` | Default, recommended |
-| Debian Trixie | `2.332.0-debian-trixie-base` | Smaller base image |
-| Windows Server 2022 | `2.332.0-windows-ltsc2022-base` | Requires Windows host or `--profile windows` |
+| Ubuntu 24.04 | `2.332.0` (base), `2.332.0-dev` | Default, recommended |
+| Debian Trixie | `2.332.0-debian-trixie`, `2.332.0-debian-trixie-dev` | Smaller base image |
+| Windows Server 2022 | `2.332.0-windows-ltsc2022`, `2.332.0-windows-ltsc2022-dev` | Requires Windows host or `--profile windows` |
 
 ## Scaling
 
@@ -303,8 +303,9 @@ The Windows runner uses PowerShell (`entrypoint.ps1`) and installs packages via 
 ./make build github-runner
 
 # Build a specific distro + flavor:
-./github-runner/generate-dockerfile.sh ubuntu-2404 base
-docker build --build-arg RUNNER_VERSION=2.332.0 \
+./github-runner/prepare-build-context.sh 2.332.0 amd64   # downloads runner.tar.gz
+./github-runner/generate-dockerfile.sh ubuntu-2404 base > github-runner/Dockerfile.ubuntu-2404-base
+docker build --build-arg VERSION=2.332.0 \
   -f github-runner/Dockerfile.ubuntu-2404-base \
   github-runner/
 ```
