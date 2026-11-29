@@ -550,9 +550,15 @@ rotation_result() {
     local latest_args=("$repo")
     [[ "$strip_v" == "true" ]] && latest_args+=("--strip-v")
 
-    local latest
-    if ! latest="$("$LATEST_GH_RELEASE" "${latest_args[@]}" 2>/dev/null)"; then
+    local latest resolve_err detail
+    resolve_err="$(mktemp)"
+    if ! latest="$(LATEST_GH_RELEASE_ERR_FILE="$resolve_err" "$LATEST_GH_RELEASE" "${latest_args[@]}" 2>>"$resolve_err")"; then
+        # Keep the last curl/helper error (HTTP status, timeout, rate limit) so
+        # the issue says why the lookup failed instead of only that it did.
+        detail="$(tr -d '\r' <"$resolve_err" | sed -E 's/\x1b\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' | tail -n 2 | tr '\n' ' ' | cut -c1-300)"
+        rm -f "$resolve_err"
         local msg="${dep}: failed to resolve latest release for ${repo}"
+        [[ -n "$detail" ]] && msg+=" (${detail%" "})"
         jq -nc --arg msg "$msg" --argjson errors "$errors_json" '
           {
             rotation: {status:"error", rotation:false, reason:"rotation-check-unavailable", severity:"warn", latest:null, runtime:true},
@@ -560,6 +566,7 @@ rotation_result() {
           }'
         return 0
     fi
+    rm -f "$resolve_err"
 
     asset="${asset_template//\{version\}/$latest}"
     tag="${tag_template//\{version\}/$latest}"

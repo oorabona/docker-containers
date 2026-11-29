@@ -34,7 +34,9 @@ _github_api_get() {
         curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
     fi
 
-    curl "${curl_args[@]}" "$url"
+    # Callers swallow stderr; when LATEST_GH_RELEASE_ERR_FILE is set, keep curl's
+    # last error (HTTP status, timeout, ...) there so a monitor can report it.
+    curl "${curl_args[@]}" "$url" 2>>"${LATEST_GH_RELEASE_ERR_FILE:-/dev/null}"
 }
 
 _get_latest_release() {
