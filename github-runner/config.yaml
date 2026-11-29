@@ -88,7 +88,9 @@ distros:
 flavors:
   base:
     packages:
-      apt: [git, curl, jq, unzip, ca-certificates]
+      # libatomic1: Node 25 and later link against libatomic.so.1, so the
+      # binaries actions/setup-node downloads exit 127 without it.
+      apt: [git, curl, jq, unzip, ca-certificates, libatomic1]
     windows_packages: [git, jq, curl] # choco
   dev:
     extends: base

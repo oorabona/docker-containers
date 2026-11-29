@@ -1,5 +1,5 @@
 # GitHub Actions self-hosted runner — Linux template
-# Multi-distro: ubuntu-2404, ubuntu-2204, debian-trixie, debian-bookworm
+# Multi-distro: the distros are declared in config.yaml
 # Generated Dockerfiles are produced by generate-dockerfile.sh (do NOT edit generated output)
 #
 # NOTE: This is a template — markers are expanded by generate-dockerfile.sh.
@@ -20,6 +20,11 @@ ARG TARGETARCH
 
 # Install base packages with BuildKit cache mounts for faster rebuilds
 @@INSTALL_PACKAGES@@
+
+# Node 25 and later need libatomic.so.1: fail the build unless the dynamic loader
+# resolves it. A preload the loader cannot open prints no "=> /path" line.
+RUN LD_TRACE_LOADED_OBJECTS=1 LD_PRELOAD=libatomic.so.1 /bin/true 2>&1 \
+    | grep -q '^[[:space:]]*libatomic\.so\.1 => /'
 
 # Install dev-flavor extra packages (empty for base flavor)
 @@DEV_PACKAGES@@
