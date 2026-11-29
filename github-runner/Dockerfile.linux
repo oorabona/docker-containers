@@ -21,6 +21,9 @@ ARG TARGETARCH
 # Install base packages with BuildKit cache mounts for faster rebuilds
 @@INSTALL_PACKAGES@@
 
+# Node 25 and later need libatomic.so.1: fail the build if the loader cannot find it
+RUN ldconfig -p | grep -q 'libatomic\.so\.1 '
+
 # Install dev-flavor extra packages (empty for base flavor)
 @@DEV_PACKAGES@@
 

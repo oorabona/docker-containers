@@ -157,6 +157,7 @@ docker run --rm \
 | `jq` | JSON processing |
 | `unzip` | Archive extraction |
 | `ca-certificates` | TLS root certificates |
+| `libatomic1` | Atomic operations library that Node 25 and later load at startup |
 | `tini` | PID 1 init (zombie reaping + signal forwarding) |
 | `gosu` | Privilege drop from root to `runner` at startup |
 
@@ -220,7 +221,7 @@ Language runtimes are not pre-installed in any flavor. Use the standard setup ac
 
 | Flavor | Tag suffix | Included |
 |--------|-----------|----------|
-| `base` | `-base` | runner agent, git, curl, jq, unzip, ca-certificates, libicu-dev, libkrb5-dev |
+| `base` | none (default) | runner agent, git, curl, jq, unzip, ca-certificates, libatomic1, libicu-dev, libkrb5-dev |
 | `dev` | `-dev` | everything in `base` + build-essential, pkg-config, libssl-dev, libgtk-3-dev, libwebkit2gtk-4.1-dev (Tauri prerequisites) |
 
 The `dev` flavor targets Tauri-based build pipelines. Language runtimes (Rust, Node, Python) are NOT pre-installed — use `setup-*` actions; they will be cached in `RUNNER_TOOL_CACHE`.
