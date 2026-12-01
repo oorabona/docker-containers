@@ -4,12 +4,12 @@
 |-------|-------|
 | **Container** | `vector` |
 
-| **Version Change** | `0.61.0-alpine` → `0.62.0-alpine` |
+| **Version Change** | `0.62.0-alpine` → `0.63.0-alpine` |
 | **Change Type** | `minor` |
-| **Rebuild Date** | 2026-11-17T06:07:56Z |
+| **Rebuild Date** | 2026-12-01T06:11:10Z |
 | **Triggered By** | Upstream Monitor (automated) |
 | **Reason** | 🚀 Minor/patch version update detected |
-| **Detection Run** | [View Workflow](https://github.com/oorabona/docker-containers/actions/runs/44028799880) |
+| **Detection Run** | [View Workflow](https://github.com/oorabona/docker-containers/actions/runs/46588243128) |
 
 ## Build Status
 
