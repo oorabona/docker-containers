@@ -4,12 +4,12 @@
 |-------|-------|
 | **Container** | `tor` |
 
-| **Version Change** | `0.4.9.16-alpine` → `0.4.9.17-alpine` |
+| **Version Change** | `0.4.9.17-alpine` → `0.4.9.18-alpine` |
 | **Change Type** | `minor` |
-| **Rebuild Date** | 2026-11-14T06:06:08Z |
+| **Rebuild Date** | 2026-12-03T06:13:26Z |
 | **Triggered By** | Upstream Monitor (automated) |
 | **Reason** | 🚀 Minor/patch version update detected |
-| **Detection Run** | [View Workflow](https://github.com/oorabona/docker-containers/actions/runs/43564605750) |
+| **Detection Run** | [View Workflow](https://github.com/oorabona/docker-containers/actions/runs/47047842369) |
 
 ## Build Status
 
