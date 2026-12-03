@@ -305,11 +305,11 @@ jobs:
         id: gpg
         env:
           SCOPE_CONTAINER: ${{ github.event.inputs.container || '' }}
-          # Run unauthenticated: daily single-container checks are well under
-          # GitHub's unauthenticated rate limit, and the shared release resolver
-          # can expose bearer tokens in curl argv. Hardening that helper is a
-          # separate repo-wide concern (also affects
-          # check-dependency-versions.sh) and is out of scope here.
+          # Authenticated release lookups: the unauthenticated limit (60/h) is
+          # counted per runner IP, shared with other tenants, so it can be spent
+          # before this job runs. helpers/latest-github-release passes the token
+          # through a curl --config file, never in argv.
+          GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail

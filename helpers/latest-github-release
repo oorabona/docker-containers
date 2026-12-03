@@ -30,13 +30,26 @@ _github_api_get() {
         -H "Accept: application/vnd.github+json"
     )
 
+    # The Authorization header goes through a mode-600 curl --config file so
+    # the bearer token never appears in process argv (readable via `ps`).
+    local curl_cfg=""
     if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-        curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+        if [[ "$GITHUB_TOKEN" == *\"* || "$GITHUB_TOKEN" == *\\* || "$GITHUB_TOKEN" =~ [[:cntrl:]] ]]; then
+            echo "latest-github-release: GITHUB_TOKEN must not contain double quotes, backslashes or control characters" >&2
+            return 1
+        fi
+        curl_cfg="$(mktemp)"
+        chmod 600 "$curl_cfg"
+        printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" > "$curl_cfg"
+        curl_args+=(--config "$curl_cfg")
     fi
 
     # Callers swallow stderr; when LATEST_GH_RELEASE_ERR_FILE is set, keep curl's
     # last error (HTTP status, timeout, ...) there so a monitor can report it.
-    curl "${curl_args[@]}" "$url" 2>>"${LATEST_GH_RELEASE_ERR_FILE:-/dev/null}"
+    local rc=0
+    curl "${curl_args[@]}" "$url" 2>>"${LATEST_GH_RELEASE_ERR_FILE:-/dev/null}" || rc=$?
+    [[ -n "$curl_cfg" ]] && rm -f "$curl_cfg"
+    return "$rc"
 }
 
 _get_latest_release() {
