@@ -4,12 +4,12 @@
 |-------|-------|
 | **Container** | `terraform` |
 
-| **Version Change** | `1.17.1-alpine` → `1.17.2-alpine` |
+| **Version Change** | `1.17.2-alpine` → `1.17.3-alpine` |
 | **Change Type** | `minor` |
-| **Rebuild Date** | 2026-11-12T06:07:58Z |
+| **Rebuild Date** | 2026-12-03T06:12:42Z |
 | **Triggered By** | Upstream Monitor (automated) |
 | **Reason** | 🚀 Minor/patch version update detected |
-| **Detection Run** | [View Workflow](https://github.com/oorabona/docker-containers/actions/runs/43165853044) |
+| **Detection Run** | [View Workflow](https://github.com/oorabona/docker-containers/actions/runs/47047842369) |
 
 ## Build Status
 
