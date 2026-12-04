@@ -4,7 +4,7 @@
 base_image: "${REMOTE_CR}/php:${PHP_TAG}"
 build_args:
   PHP_TAG: "latest"
-  WPCLI_VERSION: "2.12.0"
+  WPCLI_VERSION: "3.0.1"
   # Pinned WP-CLI release-signing key fingerprint (primary). SINGLE SOURCE OF TRUTH:
   # consumed as a --build-arg by the Dockerfile bake (exactly-one-key + fingerprint
   # assertion) AND read by the GPG key-lifecycle monitor (scripts/check-gpg-keys.sh).
