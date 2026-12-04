@@ -36,3 +36,16 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 15.0.0-ubuntu, base ghcr.io/oorabona/library/ubuntu:latest
   Old digest: sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
   New digest: sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49
+
+<!-- drift-content-hash: 414b12eb9042643e run:47278766831 -->
+## base-digest-drift (2026-12-04)
+
+- Variant: 14.6.0-ubuntu, base ghcr.io/oorabona/library/ubuntu:latest
+  Old digest: sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49
+  New digest: sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+- Variant: 15.0.0-ubuntu, base ghcr.io/oorabona/library/ubuntu:latest
+  Old digest: sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49
+  New digest: sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+- Variant: 15.1.0-ubuntu, base ghcr.io/oorabona/library/ubuntu:latest
+  Old digest: sha256:2431ef40ba297198424288808116592542a461063c4abe97e2bbe048582b8d49
+  New digest: sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
