@@ -293,3 +293,37 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 2.338.2, base ghcr.io/oorabona/library/ubuntu:24.04
   Old digest: sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
   New digest: sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+
+<!-- drift-content-hash: 17625fb248a5eceb run:47278766831 -->
+## base-digest-drift (2026-12-04)
+
+- Variant: 2.338.0-debian-trixie-dev, base ghcr.io/oorabona/debian:trixie
+  Old digest: sha256:2b95cbbfb78e366e963c1971f9acf26ac5a46bbbe617d1d2e68d978198a20ac3
+  New digest: sha256:6a626fe3ca029349fd3522722fc987fbf747247a06abd61bcbf549b9c106849f
+- Variant: 2.338.0-debian-trixie, base ghcr.io/oorabona/debian:trixie
+  Old digest: sha256:2b95cbbfb78e366e963c1971f9acf26ac5a46bbbe617d1d2e68d978198a20ac3
+  New digest: sha256:6a626fe3ca029349fd3522722fc987fbf747247a06abd61bcbf549b9c106849f
+- Variant: 2.338.0-dev, base ghcr.io/oorabona/library/ubuntu:24.04
+  Old digest: sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+  New digest: sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+- Variant: 2.338.0, base ghcr.io/oorabona/library/ubuntu:24.04
+  Old digest: sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+  New digest: sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+- Variant: 2.338.1-debian-trixie-dev, base ghcr.io/oorabona/debian:trixie
+  Old digest: sha256:2b95cbbfb78e366e963c1971f9acf26ac5a46bbbe617d1d2e68d978198a20ac3
+  New digest: sha256:6a626fe3ca029349fd3522722fc987fbf747247a06abd61bcbf549b9c106849f
+- Variant: 2.338.1-debian-trixie, base ghcr.io/oorabona/debian:trixie
+  Old digest: sha256:2b95cbbfb78e366e963c1971f9acf26ac5a46bbbe617d1d2e68d978198a20ac3
+  New digest: sha256:6a626fe3ca029349fd3522722fc987fbf747247a06abd61bcbf549b9c106849f
+- Variant: 2.338.1-dev, base ghcr.io/oorabona/library/ubuntu:24.04
+  Old digest: sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+  New digest: sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+- Variant: 2.338.1, base ghcr.io/oorabona/library/ubuntu:24.04
+  Old digest: sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+  New digest: sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+- Variant: 2.338.2-dev, base ghcr.io/oorabona/library/ubuntu:24.04
+  Old digest: sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+  New digest: sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+- Variant: 2.338.2, base ghcr.io/oorabona/library/ubuntu:24.04
+  Old digest: sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
+  New digest: sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
