@@ -37,8 +37,8 @@ _github_api_get() {
     if [[ -n "${GITHUB_TOKEN:-}" ]]; then
         # The Authorization header reaches curl as a config on stdin, written
         # by the printf builtin: the bearer token is never in a process argv
-        # (readable via `ps`) and never written to disk. The token was
-        # validated for config syntax at the entry point.
+        # (readable via `ps`) and this script writes no copy of it to disk.
+        # The token was validated for config syntax at the entry point.
         printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" \
             | curl "${curl_args[@]}" --config - "$url" 2>>"$err_file"
     else

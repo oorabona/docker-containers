@@ -110,17 +110,25 @@ set -euo pipefail
 if [[ -n "${FAKE_LATEST_ARGS_LOG:-}" ]]; then
   printf '%s\n' "$*" >> "$FAKE_LATEST_ARGS_LOG"
 fi
+if [[ "${FAKE_LATEST_FAIL:-}" == "silent" ]]; then
+  exit 1
+fi
 if [[ "${FAKE_LATEST_FAIL:-}" == "helper-only" ]]; then
-  printf 'No version found for %s\n' "$1" >&2
+  printf 'Latest release tag is not a clean version\r\n' >&2
+  printf '\033[0;31mNo version found for %s\033[0m\n\n' "$1" >&2
   exit 1
 fi
 if [[ "${FAKE_LATEST_FAIL:-}" == "true" ]]; then
-  # Same order as the real helper: curl's error, then the fallback progress
-  # messages and the final error on the helper's own stderr.
-  printf 'curl: (22) The requested URL returned error: 403\n' >> "${LATEST_GH_RELEASE_ERR_FILE:-/dev/null}"
-  printf 'No latest release for %s, scanning releases list...\n' "$1" >&2
-  printf 'No releases for %s, falling back to tags...\n' "$1" >&2
-  printf 'No version found for %s\n' "$1" >&2
+  # Same interleaving as the real helper: each endpoint's curl error goes to
+  # the error file, the colored progress messages and the final error to the
+  # helper's stderr, which the monitor appends to the same file.
+  err="${LATEST_GH_RELEASE_ERR_FILE:-/dev/null}"
+  printf 'curl: (22) The requested URL returned error: 404\n' >> "$err"
+  printf '\033[0;34mNo latest release for %s, scanning releases list...\033[0m\n' "$1" >&2
+  printf 'curl: (22) The requested URL returned error: 403\n' >> "$err"
+  printf '\033[0;34mNo releases for %s, falling back to tags...\033[0m\n' "$1" >&2
+  printf 'curl: (28) Operation timed out after 10001 milliseconds\n' >> "$err"
+  printf '\033[0;31mNo version found for %s\033[0m\n' "$1" >&2
   exit 1
 fi
 printf '%s\n' "${FAKE_LATEST_VERSION:-3.2.7}"
@@ -1465,7 +1473,7 @@ EOF
     done
 }
 
-@test "latest-release lookup failure reports curl's error, not the fallback messages after it" {
+@test "latest-release lookup failure reports the helper's final message and curl's last error" {
     export GPG_KEYS_NOW_TS=$((2000000000 - 100 * 86400))
     export FAKE_LATEST_FAIL=true
 
@@ -1473,7 +1481,7 @@ EOF
 
     [ "$status" -eq 0 ]
     [ "$(jq -r '.[0].rotation.reason' <<< "$(json_output)")" = "rotation-check-unavailable" ]
-    [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa (curl: (22) The requested URL returned error: 403)"]' ]
+    [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa (No version found for OpenVPN/easy-rsa; last curl error: curl: (28) Operation timed out after 10001 milliseconds)"]' ]
 }
 
 @test "latest-release lookup failure without a curl error reports the helper's last message" {
@@ -1484,6 +1492,16 @@ EOF
 
     [ "$status" -eq 0 ]
     [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa (No version found for OpenVPN/easy-rsa)"]' ]
+}
+
+@test "silent latest-release lookup failure reports the generic message" {
+    export GPG_KEYS_NOW_TS=$((2000000000 - 100 * 86400))
+    export FAKE_LATEST_FAIL=silent
+
+    run run_check openvpn --json
+
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa"]' ]
 }
 
 @test "curl artifact fetches use bounded max-time" {

@@ -553,14 +553,20 @@ rotation_result() {
     local latest resolve_err detail
     resolve_err="$(mktemp)"
     if ! latest="$(LATEST_GH_RELEASE_ERR_FILE="$resolve_err" "$LATEST_GH_RELEASE" "${latest_args[@]}" 2>>"$resolve_err")"; then
-        # Report why the lookup failed (curl's HTTP status or timeout), not only
-        # that it did. The helper's fallback progress messages land in the
-        # same file after curl's error, so prefer the last curl line and use
-        # the last helper line only when curl reported nothing.
-        local err_lines
+        # Report why the lookup failed, not only that it did: the helper's
+        # final message and, when there was one, curl's last error (HTTP
+        # status, timeout). Both are kept because neither alone is the cause:
+        # a 404 on /releases/latest is a normal step before the fallbacks,
+        # while a 403 on every endpoint ends with the same final message.
+        local err_lines last_msg last_curl
         err_lines="$(tr -d '\r' <"$resolve_err" | sed -E 's/\x1b\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' || true)"
-        detail="$(grep '^curl: ' <<<"$err_lines" | tail -n 1 || true)"
-        [[ -n "$detail" ]] || detail="$(tail -n 1 <<<"$err_lines")"
+        last_curl="$(grep '^curl: ' <<<"$err_lines" | tail -n 1 || true)"
+        last_msg="$(grep -v '^curl: ' <<<"$err_lines" | tail -n 1 || true)"
+        if [[ -n "$last_msg" && -n "$last_curl" ]]; then
+            detail="${last_msg}; last curl error: ${last_curl}"
+        else
+            detail="${last_msg}${last_curl}"
+        fi
         detail="$(cut -c1-300 <<<"$detail")"
         rm -f "$resolve_err"
         local msg="${dep}: failed to resolve latest release for ${repo}"
