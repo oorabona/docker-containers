@@ -30,11 +30,20 @@ _github_api_get() {
         -H "Accept: application/vnd.github+json"
     )
 
-    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-        curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-    fi
+    # Callers swallow stderr; when LATEST_GH_RELEASE_ERR_FILE is set, keep curl's
+    # error (HTTP status, timeout, ...) there so a monitor can report it.
+    local err_file="${LATEST_GH_RELEASE_ERR_FILE:-/dev/null}"
 
-    curl "${curl_args[@]}" "$url"
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+        # The Authorization header reaches curl as a config on stdin, written
+        # by the printf builtin: the bearer token is never in a process argv
+        # (readable via `ps`) and this script writes no copy of it to disk.
+        # The token was validated for config syntax at the entry point.
+        printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" \
+            | curl "${curl_args[@]}" --config - "$url" 2>>"$err_file"
+    else
+        curl "${curl_args[@]}" "$url" 2>>"$err_file"
+    fi
 }
 
 _get_latest_release() {
@@ -86,6 +95,13 @@ latest-github-release() {
 
     if [[ -z "$repo" ]]; then
         log_error "Usage: latest-github-release <owner/repo> [--strip-v] [--tag-pattern REGEX]"
+        return 1
+    fi
+
+    # Refuse once, visibly, a token that would break the curl config syntax
+    # (each API call below discards its own stderr).
+    if [[ "${GITHUB_TOKEN:-}" == *\"* || "${GITHUB_TOKEN:-}" == *\\* || "${GITHUB_TOKEN:-}" =~ [[:cntrl:]] ]]; then
+        log_error "GITHUB_TOKEN must not contain double quotes, backslashes or control characters"
         return 1
     fi
 

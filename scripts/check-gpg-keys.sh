@@ -550,9 +550,27 @@ rotation_result() {
     local latest_args=("$repo")
     [[ "$strip_v" == "true" ]] && latest_args+=("--strip-v")
 
-    local latest
-    if ! latest="$("$LATEST_GH_RELEASE" "${latest_args[@]}" 2>/dev/null)"; then
+    local latest resolve_err detail
+    resolve_err="$(mktemp)"
+    if ! latest="$(LATEST_GH_RELEASE_ERR_FILE="$resolve_err" "$LATEST_GH_RELEASE" "${latest_args[@]}" 2>>"$resolve_err")"; then
+        # Report why the lookup failed, not only that it did: the helper's
+        # final message and, when there was one, curl's last error (HTTP
+        # status, timeout). Both are kept because neither alone is the cause:
+        # a 404 on /releases/latest is a normal step before the fallbacks,
+        # while a 403 on every endpoint ends with the same final message.
+        local err_lines last_msg last_curl
+        err_lines="$(tr -d '\r' <"$resolve_err" | sed -E 's/\x1b\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' || true)"
+        last_curl="$(grep '^curl: ' <<<"$err_lines" | tail -n 1 || true)"
+        last_msg="$(grep -v '^curl: ' <<<"$err_lines" | tail -n 1 || true)"
+        if [[ -n "$last_msg" && -n "$last_curl" ]]; then
+            detail="${last_msg}; last curl error: ${last_curl}"
+        else
+            detail="${last_msg}${last_curl}"
+        fi
+        detail="$(cut -c1-300 <<<"$detail")"
+        rm -f "$resolve_err"
         local msg="${dep}: failed to resolve latest release for ${repo}"
+        [[ -n "$detail" ]] && msg+=" (${detail})"
         jq -nc --arg msg "$msg" --argjson errors "$errors_json" '
           {
             rotation: {status:"error", rotation:false, reason:"rotation-check-unavailable", severity:"warn", latest:null, runtime:true},
@@ -560,6 +578,7 @@ rotation_result() {
           }'
         return 0
     fi
+    rm -f "$resolve_err"
 
     asset="${asset_template//\{version\}/$latest}"
     tag="${tag_template//\{version\}/$latest}"

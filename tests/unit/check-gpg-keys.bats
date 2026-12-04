@@ -26,7 +26,7 @@ teardown() {
     teardown_temp_dir
     unset GPG_KEYS_NOW_TS RUN_GPG_BIN FAKE_EXPIRES_TS FAKE_EXPIRES_DATE FAKE_CURL_MODE FAKE_GPG_VERIFY_STATUS
     unset FAKE_PRIMARY_FPR FAKE_PRIMARY_COUNT FAKE_PRIMARY_VALIDITY FAKE_SIGNING_FPR FAKE_SIGNING_USABLE FAKE_SIGNING_CAPABLE
-    unset FAKE_CURL_LOG FAKE_CURL_ARGS_LOG FAKE_LATEST_ARGS_LOG
+    unset FAKE_CURL_LOG FAKE_CURL_ARGS_LOG FAKE_LATEST_ARGS_LOG FAKE_LATEST_FAIL
     unset GPG_KEYS_YQ_BIN GPG_KEYS_JQ_BIN
     unset FAKE_GPG_REFRESH_MODE FAKE_GPG_REFRESH_LOG FAKE_REFRESH_PRIMARY_FPR FAKE_REFRESH_PRIMARY_VALIDITY
     unset FAKE_VENDORED_SHAPE FAKE_FETCHED_SHAPE GPG_KEYS_REFRESH_TIMEOUT_SECONDS GPG_KEYS_REFRESH_KILL_AFTER_SECONDS
@@ -109,6 +109,27 @@ EOF
 set -euo pipefail
 if [[ -n "${FAKE_LATEST_ARGS_LOG:-}" ]]; then
   printf '%s\n' "$*" >> "$FAKE_LATEST_ARGS_LOG"
+fi
+if [[ "${FAKE_LATEST_FAIL:-}" == "silent" ]]; then
+  exit 1
+fi
+if [[ "${FAKE_LATEST_FAIL:-}" == "helper-only" ]]; then
+  printf 'Latest release tag is not a clean version\r\n' >&2
+  printf '\033[0;31mNo version found for %s\033[0m\n\n' "$1" >&2
+  exit 1
+fi
+if [[ "${FAKE_LATEST_FAIL:-}" == "true" ]]; then
+  # Same interleaving as the real helper: each endpoint's curl error goes to
+  # the error file, the colored progress messages and the final error to the
+  # helper's stderr, which the monitor appends to the same file.
+  err="${LATEST_GH_RELEASE_ERR_FILE:-/dev/null}"
+  printf 'curl: (22) The requested URL returned error: 404\n' >> "$err"
+  printf '\033[0;34mNo latest release for %s, scanning releases list...\033[0m\n' "$1" >&2
+  printf 'curl: (22) The requested URL returned error: 403\n' >> "$err"
+  printf '\033[0;34mNo releases for %s, falling back to tags...\033[0m\n' "$1" >&2
+  printf 'curl: (28) Operation timed out after 10001 milliseconds\n' >> "$err"
+  printf '\033[0;31mNo version found for %s\033[0m\n' "$1" >&2
+  exit 1
 fi
 printf '%s\n' "${FAKE_LATEST_VERSION:-3.2.7}"
 EOF
@@ -309,6 +330,7 @@ run_check() {
         FAKE_MV_MODE="${FAKE_MV_MODE:-ok}" \
         FAKE_MKTEMP_MODE="${FAKE_MKTEMP_MODE:-ok}" \
         FAKE_LATEST_VERSION="${FAKE_LATEST_VERSION:-3.2.7}" \
+        FAKE_LATEST_FAIL="${FAKE_LATEST_FAIL:-}" \
         FAKE_LATEST_ARGS_LOG="${FAKE_LATEST_ARGS_LOG:-}" \
         EXPECT_GPG_KEYS_GPG_BIN="${EXPECT_GPG_KEYS_GPG_BIN:-}" \
         "$SCRIPT" "$@"
@@ -1449,6 +1471,37 @@ EOF
         [ "$(jq -r '.[0].rotation.reason' <<< "$(json_output)")" = "rotation-check-unavailable" ]
         [ "$(jq -r '.[0].rotation.rotation' <<< "$(json_output)")" = "false" ]
     done
+}
+
+@test "latest-release lookup failure reports the helper's final message and curl's last error" {
+    export GPG_KEYS_NOW_TS=$((2000000000 - 100 * 86400))
+    export FAKE_LATEST_FAIL=true
+
+    run run_check openvpn --json
+
+    [ "$status" -eq 0 ]
+    [ "$(jq -r '.[0].rotation.reason' <<< "$(json_output)")" = "rotation-check-unavailable" ]
+    [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa (No version found for OpenVPN/easy-rsa; last curl error: curl: (28) Operation timed out after 10001 milliseconds)"]' ]
+}
+
+@test "latest-release lookup failure without a curl error reports the helper's last message" {
+    export GPG_KEYS_NOW_TS=$((2000000000 - 100 * 86400))
+    export FAKE_LATEST_FAIL=helper-only
+
+    run run_check openvpn --json
+
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa (No version found for OpenVPN/easy-rsa)"]' ]
+}
+
+@test "silent latest-release lookup failure reports the generic message" {
+    export GPG_KEYS_NOW_TS=$((2000000000 - 100 * 86400))
+    export FAKE_LATEST_FAIL=silent
+
+    run run_check openvpn --json
+
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa"]' ]
 }
 
 @test "curl artifact fetches use bounded max-time" {
