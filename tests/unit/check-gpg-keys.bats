@@ -110,8 +110,16 @@ set -euo pipefail
 if [[ -n "${FAKE_LATEST_ARGS_LOG:-}" ]]; then
   printf '%s\n' "$*" >> "$FAKE_LATEST_ARGS_LOG"
 fi
+if [[ "${FAKE_LATEST_FAIL:-}" == "helper-only" ]]; then
+  printf 'No version found for %s\n' "$1" >&2
+  exit 1
+fi
 if [[ "${FAKE_LATEST_FAIL:-}" == "true" ]]; then
+  # Same order as the real helper: curl's error, then the fallback progress
+  # messages and the final error on the helper's own stderr.
   printf 'curl: (22) The requested URL returned error: 403\n' >> "${LATEST_GH_RELEASE_ERR_FILE:-/dev/null}"
+  printf 'No latest release for %s, scanning releases list...\n' "$1" >&2
+  printf 'No releases for %s, falling back to tags...\n' "$1" >&2
   printf 'No version found for %s\n' "$1" >&2
   exit 1
 fi
@@ -1457,7 +1465,7 @@ EOF
     done
 }
 
-@test "latest-release lookup failure reports why in the failure detail" {
+@test "latest-release lookup failure reports curl's error, not the fallback messages after it" {
     export GPG_KEYS_NOW_TS=$((2000000000 - 100 * 86400))
     export FAKE_LATEST_FAIL=true
 
@@ -1465,10 +1473,17 @@ EOF
 
     [ "$status" -eq 0 ]
     [ "$(jq -r '.[0].rotation.reason' <<< "$(json_output)")" = "rotation-check-unavailable" ]
-    local detail
-    detail="$(jq -r '.[0].errors[] | select(test("failed to resolve latest release"))' <<< "$(json_output)" | head -n 1)"
-    [[ "$detail" == *"failed to resolve latest release for"* ]]
-    [[ "$detail" == *"returned error: 403"* ]]
+    [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa (curl: (22) The requested URL returned error: 403)"]' ]
+}
+
+@test "latest-release lookup failure without a curl error reports the helper's last message" {
+    export GPG_KEYS_NOW_TS=$((2000000000 - 100 * 86400))
+    export FAKE_LATEST_FAIL=helper-only
+
+    run run_check openvpn --json
+
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '.[0].errors' <<< "$(json_output)")" = '["EASYRSA_VERSION: failed to resolve latest release for OpenVPN/easy-rsa (No version found for OpenVPN/easy-rsa)"]' ]
 }
 
 @test "curl artifact fetches use bounded max-time" {
