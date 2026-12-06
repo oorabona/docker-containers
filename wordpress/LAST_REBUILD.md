@@ -58,3 +58,10 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 6.9.4-alpine, base ghcr.io/oorabona/php:latest
   Old digest: sha256:eaa40cdd39468eb4056ece3dcbf8d52b7dc53b008a6c70456c99e447e6c83cb4
   New digest: sha256:91e515537fc0d176eec2a0ec9d7573772a7e8cb07da9aed4c225c57ebe33849f
+
+<!-- drift-content-hash: 4672ab979c82a3a5 run:47616211335 -->
+## base-digest-drift (2026-12-06)
+
+- Variant: 6.9.4-alpine, base ghcr.io/oorabona/php:latest
+  Old digest: sha256:eaa40cdd39468eb4056ece3dcbf8d52b7dc53b008a6c70456c99e447e6c83cb4
+  New digest: sha256:91e515537fc0d176eec2a0ec9d7573772a7e8cb07da9aed4c225c57ebe33849f
