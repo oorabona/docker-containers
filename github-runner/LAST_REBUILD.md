@@ -327,3 +327,25 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 2.338.2, base ghcr.io/oorabona/library/ubuntu:24.04
   Old digest: sha256:261d8cb462e9e7dba34577fd5e443220b1d9cc650157958bbab4523a5c5124e2
   New digest: sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+
+<!-- drift-content-hash: 9d5ded732c45de46 run:48241251579 -->
+## base-digest-drift (2026-12-09)
+
+- Variant: 2.338.0-windows-ltsc2022-dev, base mcr.microsoft.com/windows/server:ltsc2022
+  Old digest: sha256:74de373b646fc669eead356e5987d4a366772da0a0bf890156214e5b9252e291
+  New digest: sha256:0eebcd27914f666de46f4b92911d6b4437232ba02f6fb1b019e4cd9dfa682056
+- Variant: 2.338.0-windows-ltsc2022, base mcr.microsoft.com/windows/servercore:ltsc2022
+  Old digest: sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd
+  New digest: sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
+- Variant: 2.338.1-windows-ltsc2022-dev, base mcr.microsoft.com/windows/server:ltsc2022
+  Old digest: sha256:74de373b646fc669eead356e5987d4a366772da0a0bf890156214e5b9252e291
+  New digest: sha256:0eebcd27914f666de46f4b92911d6b4437232ba02f6fb1b019e4cd9dfa682056
+- Variant: 2.338.1-windows-ltsc2022, base mcr.microsoft.com/windows/servercore:ltsc2022
+  Old digest: sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd
+  New digest: sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
+- Variant: 2.338.2-windows-ltsc2022-dev, base mcr.microsoft.com/windows/server:ltsc2022
+  Old digest: sha256:74de373b646fc669eead356e5987d4a366772da0a0bf890156214e5b9252e291
+  New digest: sha256:0eebcd27914f666de46f4b92911d6b4437232ba02f6fb1b019e4cd9dfa682056
+- Variant: 2.338.2-windows-ltsc2022, base mcr.microsoft.com/windows/servercore:ltsc2022
+  Old digest: sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd
+  New digest: sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
