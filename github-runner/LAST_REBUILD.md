@@ -349,3 +349,25 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 2.338.2-windows-ltsc2022, base mcr.microsoft.com/windows/servercore:ltsc2022
   Old digest: sha256:f1a914079973258061ddbc95a9af579eab2ee252a6fddb254b1be5d769761acd
   New digest: sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
+
+<!-- drift-content-hash: 2d568b871986523e run:48725861550 -->
+## base-digest-drift (2026-12-11)
+
+- Variant: 2.338.0-windows-ltsc2022-dev, base mcr.microsoft.com/windows/server:ltsc2022
+  Old digest: sha256:0eebcd27914f666de46f4b92911d6b4437232ba02f6fb1b019e4cd9dfa682056
+  New digest: sha256:93adeed1829da253ce765d5588938ee522039fdba965194c0c2105fce14976a8
+- Variant: 2.338.0-windows-ltsc2022, base mcr.microsoft.com/windows/servercore:ltsc2022
+  Old digest: sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
+  New digest: sha256:bd297a590b34334c6985e02727de43f3bdb9b7e4b0eed94c847321424f7f849a
+- Variant: 2.338.1-windows-ltsc2022-dev, base mcr.microsoft.com/windows/server:ltsc2022
+  Old digest: sha256:0eebcd27914f666de46f4b92911d6b4437232ba02f6fb1b019e4cd9dfa682056
+  New digest: sha256:93adeed1829da253ce765d5588938ee522039fdba965194c0c2105fce14976a8
+- Variant: 2.338.1-windows-ltsc2022, base mcr.microsoft.com/windows/servercore:ltsc2022
+  Old digest: sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
+  New digest: sha256:bd297a590b34334c6985e02727de43f3bdb9b7e4b0eed94c847321424f7f849a
+- Variant: 2.338.2-windows-ltsc2022-dev, base mcr.microsoft.com/windows/server:ltsc2022
+  Old digest: sha256:0eebcd27914f666de46f4b92911d6b4437232ba02f6fb1b019e4cd9dfa682056
+  New digest: sha256:93adeed1829da253ce765d5588938ee522039fdba965194c0c2105fce14976a8
+- Variant: 2.338.2-windows-ltsc2022, base mcr.microsoft.com/windows/servercore:ltsc2022
+  Old digest: sha256:1520c30a2270d9033b6d7af8c7b6d7c66af25159ac87d95cc844d2116fd3e609
+  New digest: sha256:bd297a590b34334c6985e02727de43f3bdb9b7e4b0eed94c847321424f7f849a
