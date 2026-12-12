@@ -20,7 +20,7 @@ release_prefix: "extensions-pg"
 # Each extension produces: {name}-{version}-pg{major}-alpine.tar.gz
 extensions:
   pgvector:
-    version: "0.8.7"
+    version: "1.0.0"
     description: "Vector similarity search for AI/RAG applications"
     repo: "pgvector/pgvector"
     build_deps:
@@ -63,7 +63,7 @@ extensions:
       mode: create
     priority: 2
   paradedb:
-    version: "0.27.1"
+    version: "0.28.0"
     rust_version: "1.100.0" # Pinned Rust toolchain; update manually when adopting new stable Rust (see postgres/version-extension.sh). Must be >= the rustc required by the pgrx version in paradedb's Cargo.toml (pgrx 0.20.0 -> 1.99.1; paradedb 0.27.0 pins channel 1.100.0).
     description: "Full-text search with BM25 ranking (Elasticsearch alternative)"
     repo: "paradedb/paradedb"
@@ -111,7 +111,7 @@ extensions:
     # Citus 14.0.0 adds PG 18 support
     max_pg_version: 18
   timescaledb:
-    version: "2.32.2"
+    version: "2.32.3"
     description: "Time-series database for high-performance analytics"
     repo: "timescale/timescaledb"
     license: "Apache-2.0 + TSL"
