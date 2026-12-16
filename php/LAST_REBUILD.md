@@ -37,3 +37,10 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 8.5.13-fpm-alpine, base ghcr.io/oorabona/library/php:8.5.13-fpm-alpine
   Old digest: sha256:8d5129b877e1ef1a1a415c0c757c84bb062fd418c0a36c130b97eec6cf2a2d63
   New digest: sha256:cb7b14ce4f380d9c3785a6a5c88fb1624026bdf6c907c5620605809cc541adc5
+
+<!-- drift-content-hash: 1f22a7d1b480546c run:49731790667 -->
+## base-digest-drift (2026-12-16)
+
+- Variant: 8.5.13-fpm-alpine, base ghcr.io/oorabona/library/php:8.5.13-fpm-alpine
+  Old digest: sha256:cb7b14ce4f380d9c3785a6a5c88fb1624026bdf6c907c5620605809cc541adc5
+  New digest: sha256:91f25fe63267c902e778c990ad6fc5f4cbb495c350dcfd6c043ae8f2ad4c926e
