@@ -45,3 +45,25 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 0.4.9.18-alpine, base ghcr.io/oorabona/library/alpine:latest
   Old digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
   New digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+
+<!-- drift-content-hash: 5ab3e71a5191a772 run:49731790667 -->
+## base-digest-drift (2026-12-16)
+
+- Variant: 0.4.9.16-alpine-monitoring, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 0.4.9.16-alpine, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 0.4.9.17-alpine-monitoring, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 0.4.9.17-alpine, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 0.4.9.18-alpine-monitoring, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 0.4.9.18-alpine, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
