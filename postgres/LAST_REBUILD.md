@@ -877,3 +877,70 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 18-alpine, base ghcr.io/oorabona/library/postgres:18-alpine
   Old digest: sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
   New digest: sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+
+<!-- drift-content-hash: 9fa9f3384438ea2f run:49731790667 -->
+## base-digest-drift (2026-12-16)
+
+- Variant: 16-alpine-analytics, base ghcr.io/oorabona/library/postgres:16-alpine
+  Old digest: sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+  New digest: sha256:7f634ea2234cfa863bbc86534c76263ad759af36bd36c1354d486f512efd279d
+- Variant: 16-alpine-distributed, base ghcr.io/oorabona/library/postgres:16-alpine
+  Old digest: sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+  New digest: sha256:7f634ea2234cfa863bbc86534c76263ad759af36bd36c1354d486f512efd279d
+- Variant: 16-alpine-full, base ghcr.io/oorabona/library/postgres:16-alpine
+  Old digest: sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+  New digest: sha256:7f634ea2234cfa863bbc86534c76263ad759af36bd36c1354d486f512efd279d
+- Variant: 16-alpine-spatial, base ghcr.io/oorabona/library/postgres:16-alpine
+  Old digest: sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+  New digest: sha256:7f634ea2234cfa863bbc86534c76263ad759af36bd36c1354d486f512efd279d
+- Variant: 16-alpine-timeseries, base ghcr.io/oorabona/library/postgres:16-alpine
+  Old digest: sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+  New digest: sha256:7f634ea2234cfa863bbc86534c76263ad759af36bd36c1354d486f512efd279d
+- Variant: 16-alpine-vector, base ghcr.io/oorabona/library/postgres:16-alpine
+  Old digest: sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+  New digest: sha256:7f634ea2234cfa863bbc86534c76263ad759af36bd36c1354d486f512efd279d
+- Variant: 16-alpine, base ghcr.io/oorabona/library/postgres:16-alpine
+  Old digest: sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
+  New digest: sha256:7f634ea2234cfa863bbc86534c76263ad759af36bd36c1354d486f512efd279d
+- Variant: 17-alpine-analytics, base ghcr.io/oorabona/library/postgres:17-alpine
+  Old digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  New digest: sha256:f2febad71654f3a3a0585a140ec675e31956eb6503418d72f81e5b9a59350ef8
+- Variant: 17-alpine-distributed, base ghcr.io/oorabona/library/postgres:17-alpine
+  Old digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  New digest: sha256:f2febad71654f3a3a0585a140ec675e31956eb6503418d72f81e5b9a59350ef8
+- Variant: 17-alpine-full, base ghcr.io/oorabona/library/postgres:17-alpine
+  Old digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  New digest: sha256:f2febad71654f3a3a0585a140ec675e31956eb6503418d72f81e5b9a59350ef8
+- Variant: 17-alpine-spatial, base ghcr.io/oorabona/library/postgres:17-alpine
+  Old digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  New digest: sha256:f2febad71654f3a3a0585a140ec675e31956eb6503418d72f81e5b9a59350ef8
+- Variant: 17-alpine-timeseries, base ghcr.io/oorabona/library/postgres:17-alpine
+  Old digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  New digest: sha256:f2febad71654f3a3a0585a140ec675e31956eb6503418d72f81e5b9a59350ef8
+- Variant: 17-alpine-vector, base ghcr.io/oorabona/library/postgres:17-alpine
+  Old digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  New digest: sha256:f2febad71654f3a3a0585a140ec675e31956eb6503418d72f81e5b9a59350ef8
+- Variant: 17-alpine, base ghcr.io/oorabona/library/postgres:17-alpine
+  Old digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  New digest: sha256:f2febad71654f3a3a0585a140ec675e31956eb6503418d72f81e5b9a59350ef8
+- Variant: 18-alpine-analytics, base ghcr.io/oorabona/library/postgres:18-alpine
+  Old digest: sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+  New digest: sha256:87009bc01b161292f16a51068cd9513d328976f61ce71975f9eb3ecb9b7961d4
+- Variant: 18-alpine-distributed, base ghcr.io/oorabona/library/postgres:18-alpine
+  Old digest: sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+  New digest: sha256:87009bc01b161292f16a51068cd9513d328976f61ce71975f9eb3ecb9b7961d4
+- Variant: 18-alpine-full, base ghcr.io/oorabona/library/postgres:18-alpine
+  Old digest: sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+  New digest: sha256:87009bc01b161292f16a51068cd9513d328976f61ce71975f9eb3ecb9b7961d4
+- Variant: 18-alpine-spatial, base ghcr.io/oorabona/library/postgres:18-alpine
+  Old digest: sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+  New digest: sha256:87009bc01b161292f16a51068cd9513d328976f61ce71975f9eb3ecb9b7961d4
+- Variant: 18-alpine-timeseries, base ghcr.io/oorabona/library/postgres:18-alpine
+  Old digest: sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+  New digest: sha256:87009bc01b161292f16a51068cd9513d328976f61ce71975f9eb3ecb9b7961d4
+- Variant: 18-alpine-vector, base ghcr.io/oorabona/library/postgres:18-alpine
+  Old digest: sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+  New digest: sha256:87009bc01b161292f16a51068cd9513d328976f61ce71975f9eb3ecb9b7961d4
+- Variant: 18-alpine, base ghcr.io/oorabona/library/postgres:18-alpine
+  Old digest: sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+  New digest: sha256:87009bc01b161292f16a51068cd9513d328976f61ce71975f9eb3ecb9b7961d4
