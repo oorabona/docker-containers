@@ -72,3 +72,52 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 1.13.9-alpine, base ghcr.io/oorabona/library/alpine:latest
   Old digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
   New digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+
+<!-- drift-content-hash: bcdd555289b8d83d run:49731790667 -->
+## base-digest-drift (2026-12-16)
+
+- Variant: 1.13.10-alpine-aws, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.10-alpine-azure, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.10-alpine-base, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.10-alpine-gcp, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.10-alpine, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.11-alpine-aws, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.11-alpine-azure, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.11-alpine-base, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.11-alpine-gcp, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.11-alpine, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.9-alpine-aws, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.9-alpine-azure, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.9-alpine-base, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.9-alpine-gcp, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+- Variant: 1.13.9-alpine, base ghcr.io/oorabona/library/alpine:latest
+  Old digest: sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+  New digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
