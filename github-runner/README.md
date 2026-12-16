@@ -176,6 +176,8 @@ Everything in `base`, plus the following Tauri / native-addon build prerequisite
 | `libwebkit2gtk-4.1-dev` | WebKit2GTK headers (Tauri) |
 | `libayatana-appindicator3-dev` | System tray support (Tauri) |
 | `librsvg2-dev` | SVG rendering (Tauri) |
+| `xvfb`, `xauth`, `x11-xkb-utils` | Headless X11 tests as the runner user |
+| `libgl1-mesa-dri`, `libglx-mesa0` | Software OpenGL for headless tests |
 
 Language runtimes (Rust, Node, Python, Go, …) are intentionally **not** pre-installed — see the setup-action table below.
 
