@@ -177,6 +177,7 @@ Everything in `base`, plus the following Tauri / native-addon build prerequisite
 | `libayatana-appindicator3-dev` | System tray support (Tauri) |
 | `librsvg2-dev` | SVG rendering (Tauri) |
 | `xvfb`, `xauth`, `x11-xkb-utils` | Headless X11 tests as the runner user |
+| `libxkbcommon-x11-0` | X11 keyboard support for GUI applications |
 | `libgl1-mesa-dri`, `libglx-mesa0` | Software OpenGL for headless tests |
 
 Language runtimes (Rust, Node, Python, Go, …) are intentionally **not** pre-installed — see the setup-action table below.
