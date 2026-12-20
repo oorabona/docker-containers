@@ -7,7 +7,7 @@ base_image_cache:
     tags_from_versions: true
 build_args:
   COMPOSER_VERSION: "2.11.4"
-  APCU_VERSION: "5.1.28"
+  APCU_VERSION: "5.2.0"
 dependency_sources:
   COMPOSER_VERSION:
     lifecycle: tracked
