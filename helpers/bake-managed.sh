@@ -7,6 +7,7 @@
 #   is_bake_managed <container>     # 0 = yes, 1 = no
 #   _bake_retained_eligible <container>  # 0 = retained cells may route to bake
 #   partition_builds <builds_json>       # prints {"bake":[...],"matrix":[...]}
+#   bake_plan_outputs <bake_builds> [<container_scopes>]  # inputs of the two bake plans
 #
 # Usage (standalone):
 #   helpers/bake-managed.sh partition <builds_json_or_@file>
@@ -400,6 +401,60 @@ partition_builds() {
             bake:   [.[] | select(routes_to_bake)],
             matrix: [.[] | select(routes_to_bake | not)]
         }'
+}
+
+# ---------------------------------------------------------------------------
+# bake_plan_outputs <bake_builds_json> [<container_scopes_json>]
+#
+# A run makes up to two bake plans from the cells routed to bake: one for the
+# latest versions and one for the retained versions. Prints, as name=value lines
+# for $GITHUB_OUTPUT, the containers of each plan and the scope map narrowed to
+# them, because the generator refuses a filter keyed to a container outside its
+# request:
+#   containers, container_scopes                     latest plan
+#   retained_containers, retained_container_scopes   retained plan
+#
+# A container with only retained cells is absent from the latest plan. The
+# latest plan already holds every version of a build.always_all_versions
+# container, so such a container is only listed there.
+# ---------------------------------------------------------------------------
+bake_plan_outputs() {
+    local bake_builds="$1" container_scopes="${2:-}"
+    local -a latest=() retained=()
+    local container has_latest has_retained rows
+
+    rows=$(jq -r '
+        group_by(.container)[]
+        | [.[0].container, any(.[]; .is_latest_version == true),
+           any(.[]; .is_latest_version != true)]
+        | @tsv' <<< "$bake_builds") || return 1
+    while IFS=$'\t' read -r container has_latest has_retained; do
+        [[ -n "$container" ]] || continue
+        if _bake_container_always_all_versions "$container"; then
+            latest+=("$container")
+            continue
+        fi
+        if [[ "$has_latest" == "true" ]]; then latest+=("$container"); fi
+        if [[ "$has_retained" == "true" ]]; then retained+=("$container"); fi
+    done <<< "$rows"
+
+    local latest_scopes="" retained_scopes=""
+    if [[ -n "$container_scopes" ]]; then
+        latest_scopes=$(_scopes_for_containers "$container_scopes" "${latest[@]}") || return 1
+        retained_scopes=$(_scopes_for_containers "$container_scopes" "${retained[@]}") || return 1
+    fi
+
+    printf 'containers=%s\n' "${latest[*]}"
+    printf 'container_scopes=%s\n' "$latest_scopes"
+    printf 'retained_containers=%s\n' "${retained[*]}"
+    printf 'retained_container_scopes=%s\n' "$retained_scopes"
+}
+
+_scopes_for_containers() {
+    local container_scopes="$1"
+    shift
+    jq -c 'with_entries(select(.key | IN($ARGS.positional[])))' \
+        --args "$@" <<< "$container_scopes"
 }
 
 # ---------------------------------------------------------------------------

@@ -29,6 +29,7 @@ setup() {
 }
 
 teardown() {
+    cd "$PROJECT_ROOT"
     rm -rf "$TEST_OUT_DIR"
 }
 
@@ -646,17 +647,157 @@ _emit_retained_terraform() {
     compgen -G "$TEST_OUT_DIR/build-result-terraform-*-amd64.json" >/dev/null
 }
 
-@test "auto-build.yaml: both emit steps hand the narrowed scope map to the retained emission" {
-    local wf="${PROJECT_ROOT}/.github/workflows/auto-build.yaml"
-    for arch in amd64 arm64; do
-        grep -qE "CONTAINER_SCOPES=\"\\\$retained_container_scopes\" emit_bake_build_results \\\\" "$wf"
-        grep -A1 'CONTAINER_SCOPES="$retained_container_scopes" emit_bake_build_results' "$wf" \
-            | grep -q "bake-metadata-${arch}.json"
-    done
+# ---------------------------------------------------------------------------
+# Bake plans of a scoped run: auto-build.yaml steps, executed as written.
+#
+# Each scenario starts from the cells routed to bake and the dispatched scope map,
+# runs a job's "Resolve bake container names" step, then the job's other steps with
+# its outputs. A plan request is logged as "<latest|retained> <scopes> <containers>".
+# ---------------------------------------------------------------------------
+_workflow_step() {
+    yq -r ".jobs.\"$1\".steps[] | select(.name == \"$2\") | .run" \
+        "${PROJECT_ROOT}/.github/workflows/auto-build.yaml"
 }
 
-@test "auto-build.yaml: the retained DockerHub mirror uses the narrowed scope args" {
-    local wf="${PROJECT_ROOT}/.github/workflows/auto-build.yaml"
-    grep -q 'mirror_to_dockerhub "${retained_scope_args\[@\]}" ${BAKE_RETAINED_CONTAINERS}' "$wf"
-    ! grep -q 'mirror_to_dockerhub "${scope_args\[@\]}" ${BAKE_RETAINED_CONTAINERS}' "$wf"
+_cells() {
+    # <container>:<tag>:<is_latest_version> ...
+    printf '%s\n' "$@" | jq -Rc 'split(":") | {container: .[0], tag: .[1], is_latest_version: (.[2] == "true")}' | jq -sc .
+}
+
+# Runs one step of a job in the current directory with the job's resolved outputs.
+_run_plan_step() {
+    local job="$1" step="$2" builds="$3" scopes="$4" body
+    body=$(_workflow_step "$job" "Resolve bake container names")
+    [[ -n "$body" ]] || return 90
+    : > outputs
+    BAKE_BUILDS_JSON="$builds" CONTAINER_SCOPES="$scopes" GITHUB_OUTPUT=outputs \
+        bash -c "$body" >/dev/null || return 91
+    body=$(_workflow_step "$job" "$step")
+    [[ -n "$body" ]] || return 92
+    mkdir -p runner
+    BAKE_CONTAINERS=$(sed -n 's/^containers=//p' outputs) \
+        BAKE_RETAINED_CONTAINERS=$(sed -n 's/^retained_containers=//p' outputs) \
+        CONTAINER_SCOPES=$(sed -n 's/^container_scopes=//p' outputs) \
+        RETAINED_CONTAINER_SCOPES=$(sed -n 's/^retained_container_scopes=//p' outputs) \
+        BUILD_ALL_RETAINED=true BAKE_FINAL_BUILDS='[]' REMOTE_CR=ghcr.io/oorabona \
+        IS_PR=false DRY_RUN="${STEP_DRY_RUN:-true}" DOCKER_NO_CACHE=false \
+        MERGE_OUTCOME=success RUNNER_TEMP="$PWD/runner" \
+        bash -c "$body"
+}
+
+# A checkout whose plan consumers only log the request they receive.
+_logging_checkout() {
+    mkdir -p "$TEST_OUT_DIR/repo/scripts" "$TEST_OUT_DIR/repo/helpers"
+    cd "$TEST_OUT_DIR/repo" || return 1
+    cp "${PROJECT_ROOT}"/helpers/*.sh helpers/
+    cp "${PROJECT_ROOT}/scripts/bake-merge-hcl.sh" scripts/
+    local container
+    for container in debian php postgres wordpress; do
+        mkdir -p "$container"
+        cp "${PROJECT_ROOT}/$container/variants.yaml" "$container/"
+    done
+    export PLAN_LOG="$TEST_OUT_DIR/plan.log"
+    cat > scripts/log-request.sh <<'EOF'
+#!/usr/bin/env bash
+plan=latest scopes=- output='{"variable":{},"target":{},"group":{"default":{"targets":[]}}}'
+[[ "${BAKE_GENERATE_ALL_RETAINED:-}" == "true" ]] && plan=retained
+containers=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --all-retained) plan=retained ;;
+        --cells) output='[]' ;;
+        --container-scopes) scopes="$2"; shift ;;
+        *) containers+=("$1") ;;
+    esac
+    shift
+done
+echo "$plan $scopes ${containers[*]}" >> "$PLAN_LOG"
+echo "$output"
+EOF
+    chmod +x scripts/log-request.sh
+    cp scripts/log-request.sh scripts/generate-bake-hcl.sh
+    cp scripts/log-request.sh scripts/bake-merge-manifests.sh
+    echo 'mirror_to_dockerhub() { bash scripts/log-request.sh "$@"; }' > helpers/mirror-dockerhub.sh
+}
+
+_plan_steps() {
+    cat <<'EOF'
+bake-plan|Compute bake lineage plan
+bake-build-amd64|Generate bake HCL and build (amd64)
+bake-build-amd64|Emit build-result artifacts (amd64)
+bake-build-arm64|Generate bake HCL and build (arm64)
+bake-build-arm64|Emit build-result artifacts (arm64)
+bake-merge|Canonical GHCR manifest merge (strict, fail-closed)
+bake-merge|Best-effort DockerHub mirror (bake)
+bake-merge|Emit manifest build-result artifacts (bake)
+EOF
+}
+
+_assert_every_step_requests() {
+    local builds="$1" scopes="$2" expected="$3" job step count=0
+    while IFS='|' read -r job step; do
+        : > "$PLAN_LOG"
+        run _run_plan_step "$job" "$step" "$builds" "$scopes"
+        if [[ "$status" -ne 0 || "$(cat "$PLAN_LOG")" != "$expected" ]]; then
+            printf '%s / %s: status %s\n%s\nrequests:\n%s\nexpected:\n%s\n' \
+                "$job" "$step" "$status" "$output" "$(cat "$PLAN_LOG")" "$expected"
+            return 1
+        fi
+        count=$((count + 1))
+    done < <(_plan_steps)
+    [ "$count" -eq 8 ]
+}
+
+@test "scoped run: a filter on a container left to the matrix is not sent to any bake plan" {
+    _logging_checkout
+    _assert_every_step_requests \
+        "$(_cells wordpress:7.2.0-alpine:true)" \
+        '{"php":{"versions":"8.5.14-fpm-alpine"},"wordpress":{}}' \
+        'latest {"wordpress":{}} wordpress'
+}
+
+@test "scoped run: a container with only a retained version is not requested from the latest plan" {
+    _logging_checkout
+    _assert_every_step_requests \
+        "$(_cells wordpress:6.9.4-alpine:false)" \
+        '{"wordpress":{"versions":"6.9.4-alpine"}}' \
+        'retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress'
+}
+
+@test "scoped run: each plan gets its own containers and filters" {
+    _logging_checkout
+    _assert_every_step_requests \
+        "$(_cells debian:trixie:true debian:bookworm:false wordpress:6.9.4-alpine:false postgres:17-alpine:false)" \
+        '{"debian":{},"postgres":{"versions":"17"},"wordpress":{"versions":"6.9.4-alpine"}}' \
+        'latest {"debian":{},"postgres":{"versions":"17"}} debian postgres
+retained {"debian":{},"wordpress":{"versions":"6.9.4-alpine"}} debian wordpress'
+}
+
+@test "unscoped run: both plans are requested without a scope map" {
+    _logging_checkout
+    _assert_every_step_requests \
+        "$(_cells debian:trixie:true debian:bookworm:false wordpress:7.2.0-alpine:true)" '' \
+        'latest - debian wordpress
+retained - debian'
+}
+
+@test "scoped run: the real generator plans exactly the cells routed to bake" {
+    local older_php older_wp latest_wp
+    older_php=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/php/variants.yaml")
+    latest_wp=$(yq -r '.versions[0].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
+    older_wp=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
+    _logging_checkout
+    printf '#!/bin/sh\ncd "%s" && exec ./scripts/generate-bake-hcl.sh "$@"\n' "$PROJECT_ROOT" \
+        > scripts/generate-bake-hcl.sh
+
+    run _run_plan_step bake-plan "Compute bake lineage plan" "$(_cells "wordpress:$latest_wp:true")" \
+        "{\"php\":{\"versions\":\"$older_php\"},\"wordpress\":{}}"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(jq -r '.[].tag' bake-plan.json)" = "$latest_wp" ]
+
+    run _run_plan_step bake-plan "Compute bake lineage plan" "$(_cells "wordpress:$older_wp:false")" \
+        "{\"wordpress\":{\"versions\":\"$older_wp\"}}"
+    [ "$status" -eq 0 ]
+    [ "$(jq -r '.[].tag' bake-plan.json)" = "$older_wp" ]
 }
