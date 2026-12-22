@@ -5,6 +5,10 @@
 # platforms and exact compressed sizes are read from the registry. The list is
 # complete or it is not written: only a size may be unknown (null).
 #
+# "version" is the version entry of the page that the tag belongs to, as free
+# text in the form this repository gives it: "0.4.9.18-alpine" with its suffix,
+# "18" for postgres. It is not always the bare upstream version.
+#
 # Usage: scripts/generate-images-json.sh <containers.yml> <output>
 # Exit 0 with the output written, or 1 with the output untouched.
 
@@ -87,4 +91,5 @@ jq -s --argjson images "$list" --arg date "$now" '
     <<<"$platforms" > "$temporary"
 chmod 644 "$temporary"
 mv -fT "$temporary" "$OUTPUT"
-log_success "$(wc -l <<<"$tags") tags in $OUTPUT"
+# The list is in place: a message that cannot be printed is not a failure.
+log_success "$(wc -l <<<"$tags") tags in $OUTPUT" || true

@@ -150,7 +150,7 @@ That's it. The CI picks it up automatically on next push.
 - [Local Development](docs/LOCAL_DEVELOPMENT.md) — dev setup
 - [Testing Guide](docs/TESTING_GUIDE.md) — running tests locally
 - [Container Dashboard](https://oorabona.github.io/docker-containers/) — live build status with trust badges
-- [Image list as JSON](https://oorabona.github.io/docker-containers/images.json) — every image with its tags, platforms and exact compressed sizes in bytes (`null` when unknown), as of its `date`
+- [Image list as JSON](https://oorabona.github.io/docker-containers/images.json) — every image with its tags, platforms and exact compressed sizes in bytes (`null` when unknown), as of its `date`; `version` is the version entry shown on the dashboard, suffix included (`0.4.9.18-alpine`)
 - [Verify Images](https://oorabona.github.io/docker-containers/verify-images/) — reproduce SBOM / Trivy / multi-arch checks locally
 
 ## License

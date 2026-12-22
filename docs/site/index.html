@@ -48,7 +48,7 @@ description: Real-time status monitoring for Docker containers with automated up
 {% assign image_list = site.static_files | where: "path", "/images.json" | first %}
 {% if image_list %}
 <div class="body-footer">
-  <a href="{{ '/images.json' | relative_url }}"><i class="ti ti-braces" aria-hidden="true"></i> Image list as JSON</a>
+  <a id="image-list-link" href="{{ '/images.json' | relative_url }}"><i class="ti ti-braces" aria-hidden="true"></i> Image list as JSON</a>
 </div>
 {% endif %}
 

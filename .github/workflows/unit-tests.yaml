@@ -236,7 +236,9 @@ jobs:
         run: ./tests/assert-container-page-fixtures.sh ./_site-container-page-fixture
 
       - name: Assert rendered dashboard of a site with an image list
-        run: ./tests/assert-rendered-site.sh ./_site-container-page-fixture
+        run: |
+          cmp tests/fixtures/container-pages/images.json ./_site-container-page-fixture/images.json
+          ./tests/assert-rendered-site.sh ./_site-container-page-fixture
 
   # Required status check on master (name must stay `unit-tests`). A job
   # skipped by `if:` counts as success for branch protection, so the gate

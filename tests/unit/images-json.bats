@@ -52,7 +52,7 @@ put_plain() {
     put "$1" manifests "$2" "{\"config\":{\"size\":9,\"digest\":\"$config\"},\"layers\":[{\"size\":40},{\"size\":2}]}" >/dev/null
 }
 
-# A registry that answers for the five tags of the fixture list.
+# A registry that answers for every tag of the fixture list.
 full_registry() {
     put_index tor 1.2-alpine-monitoring "$(index_entry tor linux amd64 '[{"size":300}]')"
     put_index tor 1.2-alpine "$(index_entry tor linux amd64 '[{"size":100},{"size":23}]')" \
@@ -70,25 +70,8 @@ same_json() {
     jq -ne --argjson actual "$1" --argjson expected "$2" '$actual == $expected' >/dev/null
 }
 
-generate() {
-    run "$REPO_ROOT/scripts/generate-images-json.sh" "$LIST" "$OUT"
-}
-
-platforms() {
-    run bash -c 'source "$1/helpers/registry-utils.sh"; ghcr_get_platforms "$2" "$3"' _ \
-        "$REPO_ROOT" "$1" "$2"
-}
-
-@test "writes every image and tag" {
-    full_registry
-    local before after
-    before=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    generate
-    after=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    [ "$status" -eq 0 ]
-
-    jq -e --arg before "$before" --arg after "$after" '$before <= .date and .date <= $after' "$OUT"
-    same_json "$(jq 'del(.date)' "$OUT")" "$(cat <<'JSON'
+# The whole list for full_registry, without its date.
+COMPLETE=$(cat <<'JSON'
 {"format":1,"images":[
  {"name":"tor","description":"Sert \"PHP\" & <Composer>, élégamment",
   "registry":"ghcr.io/oorabona/tor","defaultTag":"1.2-alpine-monitoring","tags":[
@@ -109,7 +92,27 @@ platforms() {
   {"tag":"trixie","version":"trixie","platforms":[
    {"os":"linux","architecture":"arm64","bytes":42}]}]}]}
 JSON
-)"
+)
+
+generate() {
+    run "$REPO_ROOT/scripts/generate-images-json.sh" "$LIST" "$OUT"
+}
+
+platforms() {
+    run bash -c 'source "$1/helpers/registry-utils.sh"; ghcr_get_platforms "$2" "$3"' _ \
+        "$REPO_ROOT" "$1" "$2"
+}
+
+@test "writes every image and tag" {
+    full_registry
+    local before after
+    before=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    generate
+    after=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    [ "$status" -eq 0 ]
+
+    jq -e --arg before "$before" --arg after "$after" '$before <= .date and .date <= $after' "$OUT"
+    same_json "$(jq 'del(.date)' "$OUT")" "$COMPLETE"
 }
 
 @test "reads each platform and configuration once" {
@@ -140,6 +143,31 @@ JSON
     platforms oorabona/debian trixie
     [ "$status" -eq 0 ]
     same_json "$output" '[{"os":"linux","architecture":"arm64","bytes":42}]'
+    put_plain debian windows windows amd64
+    platforms oorabona/debian windows
+    [ "$status" -eq 0 ]
+    same_json "$output" '[{"os":"windows","architecture":"amd64","bytes":42}]'
+}
+
+@test "prints nothing when a single-platform tag has no complete answer" {
+    local config manifests="$STUB_ROOT/ghcr.io/v2/oorabona/debian/manifests"
+    for config in '{"architecture":"arm64"}' '{"os":"linux"}' unreadable no-manifest; do
+        rm -rf "$GHCR_CACHE_DIR"
+        put_plain debian trixie linux arm64
+        case "$config" in
+            unreadable)
+                echo 503 > "$STUB_ROOT/ghcr.io/v2/oorabona/debian/blobs/$(jq -r .config.digest "$manifests/trixie").status" ;;
+            no-manifest) echo 503 > "$manifests/trixie.status" ;;
+            *) put debian manifests trixie \
+                "{\"config\":{\"digest\":\"$(put debian blobs "" "$config")\"},\"layers\":[{\"size\":42}]}" >/dev/null ;;
+        esac
+        run --separate-stderr bash -c 'source "$1/helpers/registry-utils.sh"
+            ghcr_get_platforms oorabona/debian trixie' _ "$REPO_ROOT"
+        echo "[$config] -> $status: $output"
+        [ "$status" -eq 1 ]
+        [ -z "$output" ]
+        rm -f "$STUB_ROOT"/ghcr.io/v2/oorabona/debian/*/*.status
+    done
 }
 
 @test "refuses a partial list" {
@@ -250,16 +278,21 @@ publish() {
     publish_with_online "$PREVIOUS"
     [ "$status" -eq 0 ]
     [[ "$output" != *"::warning::"* ]]
-    [ "$(jq -c '[.images[].name]' "$OUT")" = '["tor","runner","debian"]' ]
+    same_json "$(jq 'del(.date)' "$OUT")" "$COMPLETE"
 }
 
 @test "keeps the published file when the build fails" {
     full_registry
     echo 503 > "$STUB_ROOT/ghcr.io/v2/oorabona/runner/manifests/2.0.status"
+    # The second name shows whether the output is replaced or written in place.
+    printf 'local' > "$OUT"
+    ln "$OUT" "$WORK/held"
     publish_with_online "$PREVIOUS"
     [ "$status" -eq 0 ]
     [[ "$output" == *"::warning::"* ]]
     same_json "$(cat "$OUT")" "$PREVIOUS"
+    [ "$(cat "$WORK/held")" = local ]
+    [ -z "$(find "$WORK" -maxdepth 1 -name 'images.json.*')" ]
 }
 
 @test "publishes nothing at first failure" {
