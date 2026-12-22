@@ -1066,7 +1066,7 @@ _bake_target_reachable_froms() {
                         "$target_id" "$ref" "$froms" >&2
                     false
                 fi
-                [ "$(jq -r --arg ref "$ref" '.[$ref] // empty' <<< "$contexts")" = "target:$(jq -r '.bake_target_id' <<< "$supplier")" ]
+                [ "$(jq -r --arg ref "${ref%:latest}" '.[$ref] // empty' <<< "$contexts")" = "target:$(jq -r '.bake_target_id' <<< "$supplier")" ]
                 ;;
             no_external_base)
                 ;;
@@ -1511,12 +1511,12 @@ YAML
 
 # ---------------------------------------------------------------------------
 # F3+concrete-key — wordpress→php consumer contexts key is CONCRETE
-# (ghcr.io/oorabona/php:…), not a ${REMOTE_CR} token. (MG13)
+# (ghcr.io/oorabona/php), not a ${REMOTE_CR} token. (MG13)
 # Without the absolute-path fix, _resolve_cell_base_ref doubled the path →
 # empty base ref → no contexts. Without the concrete-key fix the key would
 # carry the unresolved "${REMOTE_CR}" token instead of the registry hostname.
 # ---------------------------------------------------------------------------
-@test "F3+concrete — wordpress contexts key is concrete ghcr.io ref, no \${ token, maps to php target" {
+@test "F3+concrete — wordpress contexts key is the php ref without :latest, maps to php target" {
     _run_generator wordpress php
     [ "$status" -eq 0 ]
 
@@ -1527,8 +1527,8 @@ YAML
 
     # At least one wordpress target must have a contexts key that:
     #   a) maps to target:php_*
-    #   b) the key starts with "ghcr.io/oorabona/php:" (concrete, not a token)
-    #   c) the key contains no "${" literal token
+    #   b) the key is concrete (no "${" token) and has no ":latest": BuildKit drops
+    #      that tag before the lookup, so a key that keeps it is never found
     local wp_ctx_key
     wp_ctx_key=$(echo "$output" | jq -r '[
         .target | to_entries[]
@@ -1538,9 +1538,7 @@ YAML
         | select(.value | startswith("target:php_"))
         | .key
     ] | first // ""')
-    [[ -n "$wp_ctx_key" ]]
-    [[ "$wp_ctx_key" == ghcr.io/oorabona/php:* ]]
-    [[ "$wp_ctx_key" != *'${'* ]]
+    [ "$wp_ctx_key" = "ghcr.io/oorabona/php" ]
 }
 
 # ---------------------------------------------------------------------------

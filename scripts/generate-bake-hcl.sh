@@ -1110,7 +1110,7 @@ _resolve_cell_base_ref() {
         fi
 
         # Concretise the REMOTE_CR token so the contexts key is a concrete registry
-        # ref (e.g. ghcr.io/oorabona/php:latest) that bake can match against the
+        # ref (e.g. ghcr.io/oorabona/debian:trixie) that bake can match against the
         # target's resolved FROM without relying on variable interpolation in map keys.
         resolved="${resolved//\$\{REMOTE_CR\}/${_BAKE_REMOTE_CR}}"
         resolved="${resolved//\$REMOTE_CR/${_BAKE_REMOTE_CR}}"
@@ -1196,6 +1196,10 @@ _resolve_cell_base_ref() {
 # project-internal dep, and if so produces:
 #   { "<FROM-resolved-ref>": "target:<dep-target-id>" }
 #
+# BuildKit drops ":latest" from the FROM ref before it looks up the context, and
+# bake passes the key unchanged. A key that ends in ":latest" is never found, and
+# the image is pulled from the registry instead. Other tags are kept.
+#
 # DEFECT 2 FIX: passes is_inline through to _resolve_cell_base_ref so that
 # template cells' FROM is extracted from in-memory content.
 # ---------------------------------------------------------------------------
@@ -1227,7 +1231,7 @@ _contexts_for_cell() {
             local dep_target_id
             dep_target_id=$(jq -r --arg d "$dep" '.[$d] // ""' <<< "$dep_target_ids_json") || dep_target_id=""
             [[ -n "$dep_target_id" ]] || continue
-            ctx=$(jq -cn --argjson base "$ctx" --arg k "$base_ref" \
+            ctx=$(jq -cn --argjson base "$ctx" --arg k "${base_ref%:latest}" \
                 --arg v "target:${dep_target_id}" '$base + {($k): $v}')
         fi
     done
