@@ -119,6 +119,9 @@ layer_report=$(docker save "$image" | python3 -c "$layer_scan" 2>&1) ||
 th_assert_eq "no image layer holds an SSH host key" \
     "$layer_report" "unread layers: 0 - host keys: none"
 
+th_assert_eq "without ENABLE_SSH, no host key is generated" \
+    "$(docker exec "$CONTAINER_NAME" find /etc/ssh -name 'ssh_host_*' 2>&1)" ""
+
 client_dir=$(mktemp -d) || exit 1
 ssh-keygen -q -t ed25519 -N '' -f "$client_dir/id"
 # ssh runs this to obtain a password; it never reads one from standard input.
@@ -140,7 +143,7 @@ cleanup_ssh() {
     done
     docker volume rm "$volume" >/dev/null 2>&1
     rm -f "$client_dir"/{id,id.pub,askpass}
-    rmdir "$client_dir"
+    rmdir "$client_dir" 2>/dev/null
 }
 trap cleanup_ssh EXIT
 
@@ -148,8 +151,9 @@ trap cleanup_ssh EXIT
 start_ssh() {
     local name=$1
     shift
+    ssh_containers+=("$name")
     docker run -d --name "$name" -p 127.0.0.1::2222 -e ENABLE_SSH=true "$@" "$image" \
-        >/dev/null && ssh_containers+=("$name")
+        >/dev/null
 }
 
 ssh_port() {
@@ -159,16 +163,17 @@ ssh_port() {
 }
 
 # Prints "type key" for each key the server presents, read over the network.
+# Tries again until all three types answer, then prints what it has.
 served_host_keys() {
     local keys
     for _ in $(seq 1 15); do
         keys=$(ssh-keyscan -T 2 -t rsa,ecdsa,ed25519 -p "$(ssh_port "$1")" 127.0.0.1 2>/dev/null |
             awk '!/^#/ {print $2, $3}' | sort)
-        [ -n "$keys" ] && { printf '%s\n' "$keys"; return 0; }
-        [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ] || return 1
+        [ "$(grep -c . <<<"$keys")" -eq 3 ] && break
+        [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ] || break
         sleep 1
     done
-    return 1
+    printf '%s\n' "$keys"
 }
 
 # ssh_login <name> [ssh options]: prints the remote user name, or the failure.
@@ -188,10 +193,11 @@ password_login() {
         ssh_login "$1" -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1
 }
 
+password="e2e-$RANDOM$RANDOM$RANDOM"
 # One with SSH_PUBLIC_KEY and no password; one with a password and a volume on
 # /etc/ssh, as documented to keep the host keys.
 start_ssh "$first" -e SSH_PUBLIC_KEY="$(<"$client_dir/id.pub")"
-start_ssh "$second" -e SHELL_PASSWORD=e2e-only-password -v "$volume:/etc/ssh"
+start_ssh "$second" -e SHELL_PASSWORD="$password" -v "$volume:/etc/ssh"
 first_keys=$(served_host_keys "$first")
 second_keys=$(served_host_keys "$second")
 
@@ -204,26 +210,44 @@ th_assert_eq "two containers share no host key" \
 
 th_group "SSH logins"
 
-if [ -z "$shell_user" ]; then
-    th_skip "SSH logins" "SHELL_USER was not readable"
-else
-    th_assert_eq "SSH_PUBLIC_KEY lets the shell user log in" \
-        "$(ssh_login "$first" -i "$client_dir/id" -o IdentitiesOnly=yes -o BatchMode=yes)" "$shell_user"
-    th_assert_contains "no password login without SHELL_PASSWORD" \
-        "$(password_login "$first" '*')" "Permission denied"
-    th_assert_eq "SHELL_PASSWORD lets the shell user log in" \
-        "$(password_login "$second" e2e-only-password)" "$shell_user"
-fi
-th_assert_matches "/etc/shadow is closed to other users" \
-    "$(docker exec "$first" stat -c %a /etc/shadow)" '^[0-7]*0$'
+key_login() {
+    ssh_login "$1" -i "$client_dir/id" -o IdentitiesOnly=yes -o BatchMode=yes
+}
 
-# Last, because it closes the connections above.
-docker restart -t 1 "$first" >/dev/null
-th_assert_eq "a restart keeps the host keys" "$(served_host_keys "$first")" "$first_keys"
+th_assert_eq "SSH_PUBLIC_KEY lets the shell user log in" "$(key_login "$first")" "$shell_user"
+th_assert_eq "SHELL_PASSWORD lets the shell user log in" \
+    "$(password_login "$second" "$password")" "$shell_user"
+
+shadow_mode=$(docker exec "$first" stat -c %a /etc/shadow)
+if docker exec "$first" test -e /etc/rocky-release; then
+    th_assert_eq "/etc/shadow is readable by root only" "$shadow_mode" "400"
+else
+    th_assert_matches "/etc/shadow is closed to other users" "$shadow_mode" '^[0-7]*0$'
+fi
+
+# A password set in a container that has no SHELL_PASSWORD lasts until its next start.
+docker exec "$first" sh -c 'echo "$1" | chpasswd' _ "$shell_user:$password"
+th_assert_eq "a password set by hand works" "$(password_login "$first" "$password")" "$shell_user"
+
+if docker restart -t 1 "$first" >/dev/null; then
+    th_assert_eq "a restart keeps the host keys" "$(served_host_keys "$first")" "$first_keys"
+    th_assert_eq "SSH_PUBLIC_KEY still works after a restart" "$(key_login "$first")" "$shell_user"
+    for guess in "$password" '*'; do
+        th_assert_contains "without SHELL_PASSWORD, a start disables password login" \
+            "$(password_login "$first" "$guess")" "Permission denied"
+    done
+else
+    th_fail "a container with SSH restarts" "docker restart failed"
+fi
 
 docker stop -t 1 "$second" >/dev/null
-start_ssh "$recreated" -v "$volume:/etc/ssh"
+start_ssh "$recreated" -v "$volume:/etc/ssh" -e SSH_PUBLIC_KEY="$(<"$client_dir/id.pub")"
 th_assert_eq "a volume on /etc/ssh keeps the host keys of a recreated container" \
     "$(served_host_keys "$recreated")" "$second_keys"
+th_assert_eq "SSH_PUBLIC_KEY works with the volume" "$(key_login "$recreated")" "$shell_user"
+
+cleanup_ssh
+th_assert_eq "the SSH tests leave no container or volume" \
+    "$({ docker ps -a --format '{{.Names}}'; docker volume ls -q; } | grep -E -- "-ssh[0-9]?-$$\$")" ""
 
 th_summary

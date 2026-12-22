@@ -12,8 +12,12 @@ else
     # Disable password login if no password provided (key-only or ttyd-only access).
     # "*" matches no password. `passwd -l` writes "!", which Alpine's sshd reads as a
     # locked account and then refuses SSH keys too.
-    echo "${SHELL_USER}:*" | chpasswd -e 2>/dev/null || true
-    echo "⚠️  No SHELL_PASSWORD set — password login disabled (use SSH keys or ttyd)"
+    if echo "${SHELL_USER}:*" | chpasswd -e; then
+        echo "⚠️  No SHELL_PASSWORD set — password login disabled (use SSH keys or ttyd)"
+    elif [[ "$ENABLE_SSH" == "true" ]]; then
+        echo "Cannot disable the password of ${SHELL_USER}: not starting SSH" >&2
+        exit 1
+    fi
 fi
 
 # Import SSH public key if provided

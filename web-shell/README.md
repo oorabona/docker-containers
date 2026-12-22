@@ -136,7 +136,7 @@ docker run -d -p 7681:7681 -p 2222:2222 \
 ssh -p 2222 debian@localhost
 ```
 
-The image contains no SSH host keys: each container generates its own the first time it starts with `ENABLE_SSH=true`. Restarting a container keeps its keys, recreating it changes them, and SSH clients then warn that the host identification has changed. To keep the same identity, put `/etc/ssh` in a named volume:
+The image contains no SSH host keys: each container generates its own the first time it starts with `ENABLE_SSH=true`. Restarting a container keeps its keys, recreating it changes them, and SSH clients that know the old keys then warn that the host identification has changed. To keep the same identity, put `/etc/ssh` in a named volume:
 
 ```bash
 docker run -d -p 2222:2222 \
@@ -146,7 +146,9 @@ docker run -d -p 2222:2222 \
   ghcr.io/oorabona/web-shell:latest
 ```
 
-The volume also keeps `sshd_config`, so changes to that file in a newer image do not reach it.
+Use one volume per container. It keeps everything in `/etc/ssh`, so configuration changes in a newer image do not reach it.
+
+Images published before 2026-12-23 may contain host keys (Debian and Ubuntu variants), which are therefore public. If a volume was created with one of them, start with a new volume.
 
 ## Health Check
 
