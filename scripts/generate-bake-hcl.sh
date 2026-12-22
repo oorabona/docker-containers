@@ -703,15 +703,15 @@ _declared_base_ref_has_nested_image_path() {
 }
 
 # ---------------------------------------------------------------------------
-# Whether the selected bake target of an internal container is the image a base
-# reference names. A scoped build can select an older version: that target is not
-# what ":latest" names, so the registry supplies the base. Bake contexts and
-# --cells base identities both use this decision. A container without a selected
-# target is left to the caller.
+# Whether a ":latest" reference to an internal container must be left to the
+# registry because the selected bake target is an older version, as a scoped
+# build can select. Only an explicit ":latest" suffix is checked: other tags and
+# digests are not compared with the target. Bake contexts and --cells base
+# identities both use this decision.
 # ---------------------------------------------------------------------------
-_selected_target_provides_ref() {
+_latest_ref_excludes_selected_target() {
     local container="$1" ref="$2"
-    [[ "$ref" != *:latest || "${_EC_first_target_is_latest[$container]:-true}" == "true" ]]
+    [[ "$ref" == *:latest && "${_EC_first_target_is_latest[$container]:-true}" != "true" ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -822,7 +822,7 @@ _declared_base_identity() {
     fi
 
     if [[ -n "$internal_container" ]] && \
-            _selected_target_provides_ref "$internal_container" "$substituted_ref"; then
+            ! _latest_ref_excludes_selected_target "$internal_container" "$substituted_ref"; then
         local supplier
         supplier=$(_declared_base_supplier "$internal_container" "$substituted_ref") || return 1
         jq -cn --argjson supplier "$supplier" '{kind:"sibling_target",supplier:$supplier}'
@@ -1244,7 +1244,9 @@ _contexts_for_cell() {
             local dep_target_id
             dep_target_id=$(jq -r --arg d "$dep" '.[$d] // ""' <<< "$dep_target_ids_json") || dep_target_id=""
             [[ -n "$dep_target_id" ]] || continue
-            _selected_target_provides_ref "$dep" "$base_ref" || continue
+            if _latest_ref_excludes_selected_target "$dep" "$base_ref"; then
+                continue
+            fi
             ctx=$(jq -cn --argjson base "$ctx" --arg k "${base_ref%:latest}" \
                 --arg v "target:${dep_target_id}" '$base + {($k): $v}')
         fi

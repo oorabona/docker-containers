@@ -1541,42 +1541,99 @@ YAML
     [ "$wp_ctx_key" = "ghcr.io/oorabona/php" ]
 }
 
-# Prints, for each wordpress target of a bake document, its PHP_TAG and contexts.
-_wordpress_php_wiring() {
-    jq -c '.target | to_entries[] | select(.key | startswith("wordpress_"))
-        | [.value.args.PHP_TAG, .value.contexts // {}]' | sort -u
+# Prints one line per php or wordpress target of a bake document: its id, and for
+# wordpress its PHP_TAG and contexts.
+_php_wordpress_plan() {
+    jq -c '.target | to_entries | sort_by(.key)[]
+        | if .key | startswith("wordpress_")
+          then [.key, .value.args.PHP_TAG, .value.contexts // {}] else [.key] end'
 }
 
-@test "wordpress targets map php:latest to the latest php target, with or without a scope" {
-    local latest_tag latest_target expected scope
-    latest_tag=$(yq -r '.versions[0].tag' "${PROJECT_ROOT}/php/variants.yaml")
-    latest_target="php_${latest_tag//[.-]/_}"
-    expected='["latest",{"ghcr.io/oorabona/php":"target:'"$latest_target"'"}]'
+# Prints one line per wordpress cell of a --cells plan: its id and base.
+_wordpress_cell_bases() {
+    jq -c 'sort_by(.target_id)[] | select(.container == "wordpress")
+        | [.target_id, .base_identity.kind,
+           .base_identity.ref // .base_identity.supplier.textual_ref,
+           .base_identity.supplier.bake_target_id]'
+}
 
-    for scope in '{}' \
-            "{\"php\":{\"versions\":\"$latest_tag\"}}" \
-            '{"wordpress":{"versions":"'"$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")"'"}}'; do
-        _run_generator --all-retained --container-scopes "$scope" wordpress php
+# Prints the bake target ids of the versions a container declares, latest first.
+_declared_target_ids() {
+    yq -r '.versions[].tag' "${PROJECT_ROOT}/$1/variants.yaml" | sed "s/[.-]/_/g; s/^/$1_/"
+}
+
+@test "wordpress targets use the latest php target, with or without a scope" {
+    local -a php wp
+    mapfile -t php < <(_declared_target_ids php)
+    mapfile -t wp < <(_declared_target_ids wordpress)
+    [ "${#php[@]}" -gt 1 ]
+    [ "${#wp[@]}" -gt 1 ]
+    local php_latest_tag wp_older_tag
+    php_latest_tag=$(yq -r '.versions[0].tag' "${PROJECT_ROOT}/php/variants.yaml")
+    wp_older_tag=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
+
+    local scope php_ids wp_ids id plan cells
+    for scope in none php wordpress; do
+        php_ids="${php[*]}" wp_ids="${wp[*]}"
+        local -a args=(--all-retained)
+        case "$scope" in
+            php)
+                php_ids="${php[0]}"
+                args+=(--container-scopes "{\"php\":{\"versions\":\"$php_latest_tag\"}}")
+                ;;
+            wordpress)
+                wp_ids="${wp[1]}"
+                args+=(--container-scopes "{\"wordpress\":{\"versions\":\"$wp_older_tag\"}}")
+                ;;
+        esac
+        plan=$(
+            for id in $php_ids; do printf '["%s"]\n' "$id"; done | sort
+            for id in $wp_ids; do
+                printf '["%s","latest",{"ghcr.io/oorabona/php":"target:%s"}]\n' "$id" "${php[0]}"
+            done | sort
+        )
+        cells=$(for id in $wp_ids; do
+            printf '["%s","sibling_target","ghcr.io/oorabona/php:latest","%s"]\n' "$id" "${php[0]}"
+        done | sort)
+
+        _run_generator "${args[@]}" wordpress php
         [ "$status" -eq 0 ]
-        jq -e --arg target "$latest_target" '.target | has($target)' <<< "$output"
-        [ "$(_wordpress_php_wiring <<< "$output")" = "$expected" ]
+        [ "$(_php_wordpress_plan <<< "$output")" = "$plan" ]
+
+        _run_generator --cells "${args[@]}" wordpress php
+        [ "$status" -eq 0 ]
+        [ "$(_wordpress_cell_bases <<< "$output")" = "$cells" ]
     done
+
+    # php is only a dependency here
+    _run_generator --cells --all-retained wordpress
+    [ "$status" -eq 0 ]
+    [ "$(_wordpress_cell_bases <<< "$output")" = "$(for id in "${wp[@]}"; do
+        printf '["%s","sibling_target","ghcr.io/oorabona/php:latest","%s"]\n' "$id" "${php[0]}"
+    done | sort)" ]
 }
 
 @test "a build scoped to an older php leaves php:latest to the registry in both modes" {
-    local older scope
+    local -a php wp
+    mapfile -t php < <(_declared_target_ids php)
+    mapfile -t wp < <(_declared_target_ids wordpress)
+    [ "${#wp[@]}" -gt 1 ]
+    local older scope id
     older=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/php/variants.yaml")
     scope="{\"php\":{\"versions\":\"$older\"}}"
 
     _run_generator --all-retained --container-scopes "$scope" wordpress php
     [ "$status" -eq 0 ]
-    jq -e --arg target "php_${older//[.-]/_}" '.target | has($target)' <<< "$output"
-    [ "$(_wordpress_php_wiring <<< "$output")" = '["latest",{}]' ]
+    [ "$(_php_wordpress_plan <<< "$output")" = "$(
+        printf '["%s"]\n' "${php[1]}"
+        for id in "${wp[@]}"; do printf '["%s","latest",{}]\n' "$id"; done | sort
+    )" ]
 
     _run_generator --cells --all-retained --container-scopes "$scope" wordpress php
     [ "$status" -eq 0 ]
-    [ "$(jq -c '.[] | select(.container == "wordpress") | .base_identity' <<< "$output" | sort -u)" = \
-        '{"kind":"external","ref":"ghcr.io/oorabona/php:latest"}' ]
+    [ "$(_wordpress_cell_bases <<< "$output")" = "$(for id in "${wp[@]}"; do
+        printf '["%s","external","ghcr.io/oorabona/php:latest",null]\n' "$id"
+    done | sort)" ]
 }
 
 # ---------------------------------------------------------------------------
