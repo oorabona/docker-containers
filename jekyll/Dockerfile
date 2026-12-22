@@ -16,9 +16,11 @@ ARG JEKYLL_SITEMAP_VERSION
 # Validate required build args
 RUN : "${JEKYLL_VERSION:?required}" "${BUNDLER_VERSION:?required}" "${WEBRICK_VERSION:?required}" "${JEKYLL_FEED_VERSION:?required}" "${JEKYLL_SEO_TAG_VERSION:?required}" "${JEKYLL_SITEMAP_VERSION:?required}"
 
-# Install build dependencies and Jekyll with common plugins
+# Update the base packages (the ruby image is republished less often than Alpine
+# ships security fixes), then install build dependencies and Jekyll with common plugins
 RUN --mount=type=cache,target=/usr/local/bundle/cache \
-    apk add --no-cache \
+    apk upgrade --no-cache \
+    && apk add --no-cache \
         build-base \
         git \
         nodejs \

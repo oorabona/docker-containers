@@ -81,7 +81,7 @@ podman run --rm --userns=keep-id -v "$(pwd):/site" ghcr.io/oorabona/jekyll:lates
 
 ## Features
 
-- **Ruby 3.3** on Alpine Linux (minimal footprint)
+- **Ruby 3.4** on Alpine Linux (minimal footprint)
 - **Jekyll 4.4.1** with live reload
 - **Bundler** for dependency management
 - **Node.js** for JavaScript processing
@@ -98,13 +98,13 @@ All dependency versions are pinned for reproducible builds:
 
 | Argument | Default | Description |
 |----------|---------|-------------|
-| `RUBY_VERSION` | `3.3` | Ruby major version |
-| `ALPINE_VERSION` | `3.21` | Alpine Linux version |
+| `RUBY_VERSION` | `3.4` | Ruby major version |
+| `ALPINE_VERSION` | `3.24` | Alpine Linux version |
 | `JEKYLL_VERSION` | `4.4.1` | Jekyll core version |
-| `BUNDLER_VERSION` | `4.0.6` | Bundler dependency manager |
+| `BUNDLER_VERSION` | `4.1.2` | Bundler dependency manager |
 | `WEBRICK_VERSION` | `1.9.2` | WebRick HTTP server |
-| `JEKYLL_FEED_VERSION` | `0.17.0` | RSS/Atom feed plugin |
-| `JEKYLL_SEO_TAG_VERSION` | `2.8.0` | SEO meta tags plugin |
+| `JEKYLL_FEED_VERSION` | `0.18.0` | RSS/Atom feed plugin |
+| `JEKYLL_SEO_TAG_VERSION` | `2.9.1` | SEO meta tags plugin |
 | `JEKYLL_SITEMAP_VERSION` | `1.4.0` | Sitemap generation plugin |
 
 ## Ports
@@ -184,10 +184,10 @@ All Ruby gem versions are pinned and monitored for updates:
 
 | Gem | Version | Purpose |
 |-----|---------|---------|
-| bundler | 4.0.6 | Dependency management |
+| bundler | 4.1.2 | Dependency management |
 | webrick | 1.9.2 | HTTP server |
-| jekyll-feed | 0.17.0 | RSS/Atom feed generation |
-| jekyll-seo-tag | 2.8.0 | SEO meta tags |
+| jekyll-feed | 0.18.0 | RSS/Atom feed generation |
+| jekyll-seo-tag | 2.9.1 | SEO meta tags |
 | jekyll-sitemap | 1.4.0 | XML sitemap generation |
 
 ### Adding Custom Dependencies
@@ -218,11 +218,12 @@ jekyll/
 The Dockerfile uses a single-stage build:
 
 1. Start from `ruby:{RUBY_VERSION}-alpine{ALPINE_VERSION}`
-2. Install build dependencies (build-base, git, nodejs)
-3. Install Jekyll and plugins at pinned versions
-4. Remove build dependencies to reduce image size
-5. Set working directory to `/site`
-6. Configure default command: `serve --host 0.0.0.0 --livereload`
+2. Update the Alpine packages of the base image
+3. Install build dependencies (build-base, git, nodejs)
+4. Install Jekyll and plugins at pinned versions
+5. Remove build dependencies to reduce image size
+6. Set working directory to `/site`
+7. Configure default command: `serve --host 0.0.0.0 --livereload`
 
 ### Building Locally
 
@@ -236,7 +237,7 @@ The Dockerfile uses a single-stage build:
 # Build with custom arguments
 docker build \
   --build-arg JEKYLL_VERSION=4.4.0 \
-  --build-arg RUBY_VERSION=3.2 \
+  --build-arg RUBY_VERSION=3.3 \
   -t jekyll:custom .
 ```
 
