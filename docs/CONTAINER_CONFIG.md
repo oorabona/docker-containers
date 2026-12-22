@@ -97,7 +97,6 @@ OpenResty (Nginx + LuaJIT) with customizable modules.
 | `VERSION` | `latest` | OpenResty version |
 | `RESTY_IMAGE_BASE` | `alpine` | Base image |
 | `RESTY_IMAGE_TAG` | `latest` | Base image tag |
-| `ENABLE_HTTP_PROXY_CONNECT` | `false` | Enable HTTP CONNECT proxy |
 | `RESTY_OPENSSL_VERSION` | (auto) | OpenSSL version |
 | `RESTY_PCRE_VERSION` | (auto) | PCRE version |
 | `RESTY_J` | `4` | Parallel build jobs |
@@ -114,9 +113,6 @@ Default listener: 8080 (non-root image on an unprivileged port). 8443 is exposed
 ### Usage
 
 ```bash
-# Build with HTTP CONNECT proxy support
-./make build openresty latest --build-arg ENABLE_HTTP_PROXY_CONNECT=true
-
 # Run with custom config
 docker run -v $(pwd)/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf ghcr.io/oorabona/openresty:latest
 ```
