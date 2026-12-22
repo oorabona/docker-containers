@@ -16,8 +16,6 @@ ARG RESTY_IMAGE_TAG
 FROM ${REMOTE_CR}/library/alpine:${RESTY_IMAGE_TAG} AS builder
 
 # Docker Build Arguments
-ARG ENABLE_HTTP_PROXY_CONNECT="false"
-ARG NGX_PROXY_CONNECT_VERSION
 ARG UPSTREAM_VERSION
 ARG ARTIFACT_URL
 ARG RESTY_OPENSSL_VERSION
@@ -72,7 +70,7 @@ ARG _RESTY_CONFIG_DEPS="--with-pcre \
 ARG LUAROCKS_VERSION
 
 # Validate required build args
-RUN : "${UPSTREAM_VERSION:?UPSTREAM_VERSION build-arg is required}" "${ARTIFACT_URL:?ARTIFACT_URL build-arg is required}" "${RESTY_OPENSSL_VERSION:?required}" "${RESTY_OPENSSL_PATCH_VERSION:?required}" "${RESTY_PCRE_VERSION:?required}" "${RESTY_PCRE_SHA256:?required}" "${RESTY_J:?required}" "${NGX_PROXY_CONNECT_VERSION:?required}" "${LUAROCKS_VERSION:?required}"
+RUN : "${UPSTREAM_VERSION:?UPSTREAM_VERSION build-arg is required}" "${ARTIFACT_URL:?ARTIFACT_URL build-arg is required}" "${RESTY_OPENSSL_VERSION:?required}" "${RESTY_OPENSSL_PATCH_VERSION:?required}" "${RESTY_PCRE_VERSION:?required}" "${RESTY_PCRE_SHA256:?required}" "${RESTY_J:?required}" "${LUAROCKS_VERSION:?required}"
 
 # STEP 1 - Bootstrap : download and build prerequisites
 RUN set -ex \
@@ -153,17 +151,8 @@ RUN set -ex \
     && tar xzf openresty-${UPSTREAM_VERSION}.tar.gz
 
 # STEP 2 - Configure OpenResty
-RUN if [ "$ENABLE_HTTP_PROXY_CONNECT" == "true" ]; then \
-    cd /tmp \
-    && curl -fSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 30 https://github.com/chobits/ngx_http_proxy_connect_module/archive/v${NGX_PROXY_CONNECT_VERSION}.tar.gz -o ngx_http_proxy_connect_module.tar.gz \
-    && export RESTY_CONFIG_OPTIONS="--add-module=/tmp/ngx_http_proxy_connect_module-${NGX_PROXY_CONNECT_VERSION} ${RESTY_CONFIG_OPTIONS}" \
-    && tar zxf ngx_http_proxy_connect_module.tar.gz; fi \
-    && cd /tmp/openresty-${UPSTREAM_VERSION} \
-    && eval ./configure ${_RESTY_CONFIG_DEPS} ${RESTY_CONFIG_OPTIONS} ${RESTY_CONFIG_OPTIONS_MORE} ${RESTY_LUAJIT_OPTIONS} \
-    && if [ "$ENABLE_HTTP_PROXY_CONNECT" == "true" ]; then \
-    cd build/nginx-* \
-    && patch -p 1 < /tmp/ngx_http_proxy_connect_module-${NGX_PROXY_CONNECT_VERSION}/patch/proxy_connect_rewrite_1018.patch ; \
-    fi
+RUN cd /tmp/openresty-${UPSTREAM_VERSION} \
+    && eval ./configure ${_RESTY_CONFIG_DEPS} ${RESTY_CONFIG_OPTIONS} ${RESTY_CONFIG_OPTIONS_MORE} ${RESTY_LUAJIT_OPTIONS}
 
 # STEP 3 - Build OpenResty and luarocks (installs into /usr/local)
 RUN cd /tmp/openresty-${UPSTREAM_VERSION} \

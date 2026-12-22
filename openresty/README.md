@@ -39,7 +39,7 @@ docker run -d \
 
 - **Nginx + LuaJIT**: Full Nginx functionality with embedded LuaJIT for dynamic scripting
 - **Built from Source**: Compiled with optimized configuration, not based on official image
-- **Optional Proxy Connect**: Includes ngx_http_proxy_connect_module for forward proxy support
+- **HTTP CONNECT proxy**: nginx's own [`ngx_http_tunnel_module`](https://nginx.org/en/docs/http/ngx_http_tunnel_module.html) is compiled in (`tunnel_pass`); nothing to enable at build time. Restrict the allowed hosts and ports as in its documentation, otherwise the server is an open proxy
 - **LuaRocks**: Lua package manager included for easy module installation
 - **Extensive Modules**: Pre-compiled with HTTP/2, SSL, streaming, and dynamic modules
 - **Production Ready**: Includes healthcheck, non-root worker processes, and security hardening
@@ -152,8 +152,6 @@ install into the system tree is the simpler path.
 | `RESTY_EVAL_PRE_CONFIGURE` | Commands before configure | |
 | `RESTY_EVAL_POST_MAKE` | Commands after make | |
 | `LUAROCKS_VERSION` | LuaRocks version | 3.13.0 |
-| `ENABLE_HTTP_PROXY_CONNECT` | Enable proxy connect module | false |
-| `NGX_PROXY_CONNECT_VERSION` | Proxy connect module version | 0.0.7 |
 
 ## Environment Variables
 
@@ -282,7 +280,6 @@ This container includes the following pinned dependencies:
 | OpenSSL | 3.5.x (see config.yaml) | Pinned (3.5 LTS) | LTS, supported to 2030-04-08; migrated from EOL 1.1.1w (#448) |
 | PCRE2 | 10.x (see config.yaml) | Active (pinned) | Migrated from EOL PCRE1 8.45 (#453 volet 1) |
 | LuaRocks | 3.13.0 | Active | Lua package manager |
-| ngx_http_proxy_connect_module | 0.0.7 | Active | Optional forward proxy support |
 
 **Note on pinned dependencies:**
 
@@ -295,10 +292,9 @@ This container includes the following pinned dependencies:
 
 1. **Bootstrap**: Downloads and compiles OpenSSL 3.5.x with OpenResty patches
 2. **PCRE2 Compilation**: Downloads, SHA256-verifies, and builds PCRE2 10.x with JIT support
-3. **Optional Module**: Downloads ngx_http_proxy_connect_module if enabled
-4. **OpenResty Build**: Configures and compiles OpenResty with all modules
-5. **LuaRocks Installation**: Installs Lua package manager
-6. **Cleanup**: Removes build dependencies to minimize image size
+3. **OpenResty Build**: Configures and compiles OpenResty with all modules
+4. **LuaRocks Installation**: Installs Lua package manager
+5. **Cleanup**: Removes build dependencies to minimize image size
 
 ### Included Nginx Modules
 
@@ -489,11 +485,6 @@ end
 
 # With specific version
 ./make build openresty 1.25.3.2
-
-# With proxy connect module
-docker build \
-  --build-arg ENABLE_HTTP_PROXY_CONNECT=true \
-  -t openresty:latest .
 ```
 
 ## Links

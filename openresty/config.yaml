@@ -17,7 +17,6 @@ build_args:
   RESTY_PCRE_VERSION: "10.50"
   RESTY_PCRE_SHA256: "6b82c13aec938cc8187e31d067277160ebd2262524c3ecd2dbf392511d623e4d"
   LUAROCKS_VERSION: "3.13.0"
-  NGX_PROXY_CONNECT_VERSION: "0.0.7"
   RESTY_J: "4"
 # Maps build_arg names to their upstream source for monitoring
 # All build_args with pinned versions MUST have an entry here.
@@ -67,11 +66,6 @@ dependency_sources:
     lifecycle: tracked
     type: github-release
     repo: luarocks/luarocks
-    strip_v: true
-  NGX_PROXY_CONNECT_VERSION:
-    lifecycle: tracked
-    type: github-release
-    repo: chobits/ngx_http_proxy_connect_module
     strip_v: true
   RESTY_J:
     monitor: false

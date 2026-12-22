@@ -41,6 +41,5 @@ echo "Building OpenResty ${VERSION} (source: ${UPSTREAM_VERSION})"
 # Append dynamic args to CUSTOM_BUILD_ARGS (preserve existing cache overrides)
 # Note: static args (RESTY_OPENSSL_VERSION, etc.) are read from config.yaml build_args
 CUSTOM_BUILD_ARGS="${CUSTOM_BUILD_ARGS:+$CUSTOM_BUILD_ARGS }--build-arg UPSTREAM_VERSION=${UPSTREAM_VERSION}"
-CUSTOM_BUILD_ARGS+=" --build-arg ENABLE_HTTP_PROXY_CONNECT=false"
 
 export CUSTOM_BUILD_ARGS
