@@ -30,6 +30,7 @@ docker pull oorabona/php:8.4-fpm-alpine
 
 ### PHP Extensions
 - **gd** - Image processing with FreeType and JPEG support
+- **mbstring** - Multibyte string functions
 - **mysqli** - MySQL database connectivity
 - **opcache** - Opcode caching for performance
 - **zip** - ZIP archive handling
