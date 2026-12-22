@@ -743,10 +743,9 @@ ghcr_get_platforms() {
         [[ "$os" =~ ^[a-z0-9]+$ && "$os" != "null" ]] || return 1
         [[ "$architecture" =~ ^[a-z0-9]+$ && "$architecture" != "null" ]] || return 1
         platform=$(jq -c --arg os "$os" --arg architecture "$architecture" '
-            [.layers[]?.size] as $sizes
-            | {os: $os, architecture: $architecture,
-               bytes: (if ($sizes | length) > 0 and all($sizes[]; type == "number")
-                       then ($sizes | add) else null end)}' <<<"$manifest" 2>/dev/null) || return 1
+            {os: $os, architecture: $architecture,
+             bytes: (if .layers == null or any(.layers[]; .size == null) then null
+                     else [.layers[].size] | add // 0 end)}' <<<"$manifest" 2>/dev/null) || return 1
         platforms+="$platform"$'\n'
     done <<<"$entries"
 

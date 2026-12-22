@@ -37,7 +37,7 @@ list=$(yq -o json '.' "$CONTAINERS" | jq '
     [.[] | . as $image | {
         name,
         description,
-        registry: "ghcr.io/\(.github_username)/\(.name)",
+        registry: ("ghcr.io/" + .github_username + "/" + .name),
         defaultTag: (.versions[0].variants[0].tag // .variants[0].tag // .current_version),
         tags: (
             if .versions then
@@ -56,6 +56,7 @@ problem=$(jq -r '
         (.[] | . as $image
          | (select([.name, .description, .defaultTag, .tags[][]] | all(text) | not)
             | "\($image.name) has an empty value"),
+           (select(.registry | contains("//")) | "\(.name) has no registry owner"),
            ([.tags[].tag] | repeated | "\($image.name):\(.) appears twice"),
            (select([.tags[].tag] | index($image.defaultTag) == null)
             | "default tag \(.defaultTag) is not a tag of \(.name)"))
@@ -65,23 +66,25 @@ problem=$(jq -r '
 # Settle the cache directory here: ghcr_get_platforms runs in a subshell.
 _ghcr_ensure_cachedir
 
+tags=$(jq -r '.[] | (.registry | ltrimstr("ghcr.io/")) as $repository
+    | .tags[] | [$repository, .tag] | @tsv' <<<"$list")
 platforms=""
 while IFS=$'\t' read -r repository tag; do
     found=$(ghcr_get_platforms "$repository" "$tag") \
         || refuse "the registry gave no valid answer for $repository:$tag"
     platforms+="$found"$'\n'
-done < <(jq -r '.[] | (.registry | ltrimstr("ghcr.io/")) as $repository
-    | .tags[] | [$repository, .tag] | @tsv' <<<"$list")
+done <<<"$tags"
 
 temporary=$(mktemp "$OUTPUT.XXXXXX")
 trap 'rm -f "$temporary"' EXIT
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 # One line of platforms was read per tag, in the order of the list.
-jq -s --argjson images "$list" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+jq -s --argjson images "$list" --arg date "$now" '
     . as $platforms
     | {format: 1, $date, images: $images}
     | reduce ([paths(objects and has("tag"))] | to_entries[]) as $entry
         (.; setpath($entry.value + ["platforms"]; $platforms[$entry.key]))' \
     <<<"$platforms" > "$temporary"
 chmod 644 "$temporary"
-mv -f "$temporary" "$OUTPUT"
-log_success "$(jq -r '"\(.images | length) images, \([.images[].tags[]] | length) tags"' "$OUTPUT") in $OUTPUT"
+mv -fT "$temporary" "$OUTPUT"
+log_success "$(wc -l <<<"$tags") tags in $OUTPUT"

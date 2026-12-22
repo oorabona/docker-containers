@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+bats_require_minimum_version 1.5.0
 
 # Tests for the machine-readable image list published with the dashboard.
 # The scripts run as the workflow runs them; only curl and gh are replaced.
@@ -51,12 +52,22 @@ put_plain() {
     put "$1" manifests "$2" "{\"config\":{\"size\":9,\"digest\":\"$config\"},\"layers\":[{\"size\":40},{\"size\":2}]}" >/dev/null
 }
 
-# A registry that answers for the three tags of the fixture list.
+# A registry that answers for the five tags of the fixture list.
 full_registry() {
-    put_index tor 1.1-alpine "$(index_entry tor linux amd64 '[{"size":100},{"size":23}]')" \
+    put_index tor 1.2-alpine-monitoring "$(index_entry tor linux amd64 '[{"size":300}]')"
+    put_index tor 1.2-alpine "$(index_entry tor linux amd64 '[{"size":100},{"size":23}]')" \
         "$(index_entry tor linux arm64 '[{"size":200}]')"
-    put_index tor 1.1-alpine-monitoring "$(index_entry tor linux amd64 '[{"size":300}]')"
-    put_plain debian trixie linux amd64
+    put_index tor 1.1-alpine "$(index_entry tor linux amd64 '[{"size":90}]')"
+    put_index runner 2.0-windows "$(index_entry runner windows amd64 '[{"size":6}]')" \
+        "$(index_entry runner unknown unknown '[{"size":1}]')"
+    put_index runner 2.0 "$(index_entry runner linux amd64 '[{"size":5}]')"
+    put_plain debian trixie linux arm64
+}
+
+# same_json <actual> <expected>: equal values, whatever the order of the keys.
+same_json() {
+    echo "actual: $1"
+    jq -ne --argjson actual "$1" --argjson expected "$2" '$actual == $expected' >/dev/null
 }
 
 generate() {
@@ -70,32 +81,49 @@ platforms() {
 
 @test "writes every image and tag" {
     full_registry
+    local before after
+    before=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     generate
+    after=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     [ "$status" -eq 0 ]
 
-    [ "$(jq -r '.images[0].description' "$OUT")" = 'Sert "PHP" & <Composer>, élégamment' ]
-    jq -e '.date | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")' "$OUT"
-    [ "$(jq -c 'del(.date, .images[].description)' "$OUT")" = "$(jq -c . <<'JSON'
+    jq -e --arg before "$before" --arg after "$after" '$before <= .date and .date <= $after' "$OUT"
+    same_json "$(jq 'del(.date)' "$OUT")" "$(cat <<'JSON'
 {"format":1,"images":[
- {"name":"tor","registry":"ghcr.io/oorabona/tor","defaultTag":"1.1-alpine","tags":[
-  {"tag":"1.1-alpine","version":"1.1-alpine","platforms":[
+ {"name":"tor","description":"Sert \"PHP\" & <Composer>, élégamment",
+  "registry":"ghcr.io/oorabona/tor","defaultTag":"1.2-alpine-monitoring","tags":[
+  {"tag":"1.2-alpine-monitoring","version":"1.2","platforms":[
+   {"os":"linux","architecture":"amd64","bytes":300}]},
+  {"tag":"1.2-alpine","version":"1.2","platforms":[
    {"os":"linux","architecture":"amd64","bytes":123},{"os":"linux","architecture":"arm64","bytes":200}]},
-  {"tag":"1.1-alpine-monitoring","version":"1.1-alpine","platforms":[
-   {"os":"linux","architecture":"amd64","bytes":300}]}]},
- {"name":"debian","registry":"ghcr.io/oorabona/debian","defaultTag":"trixie","tags":[
+  {"tag":"1.1-alpine","version":"1.1","platforms":[
+   {"os":"linux","architecture":"amd64","bytes":90}]}]},
+ {"name":"runner","description":"Runs jobs",
+  "registry":"ghcr.io/oorabona/runner","defaultTag":"2.0-windows","tags":[
+  {"tag":"2.0-windows","version":"2.0","platforms":[
+   {"os":"windows","architecture":"amd64","bytes":6}]},
+  {"tag":"2.0","version":"2.0","platforms":[
+   {"os":"linux","architecture":"amd64","bytes":5}]}]},
+ {"name":"debian","description":"Plain Debian",
+  "registry":"ghcr.io/oorabona/debian","defaultTag":"trixie","tags":[
   {"tag":"trixie","version":"trixie","platforms":[
-   {"os":"linux","architecture":"amd64","bytes":42}]}]}]}
+   {"os":"linux","architecture":"arm64","bytes":42}]}]}]}
 JSON
-)" ]
+)"
 }
 
-@test "keeps a version whose variants were not collected" {
-    # generate-dashboard.sh leaves variants empty when a version has no lineage.
+@test "reads each platform and configuration once" {
+    # Objects addressed by digest are shared with the sizes of the dashboard.
     full_registry
-    yq -i '.[0].versions[0].variants = []' "$LIST"
+    run bash -c 'source "$1/helpers/registry-utils.sh"
+        ghcr_get_manifest_sizes oorabona/tor 1.2-alpine' _ "$REPO_ROOT"
+    [ "$status" -eq 0 ]
     generate
     [ "$status" -eq 0 ]
-    [ "$(jq -c '.images[0] | [.defaultTag, .tags[].tag]' "$OUT")" = '["1.1-alpine","1.1-alpine"]' ]
+    generate
+    [ "$status" -eq 0 ]
+    grep -q '/blobs/sha256:' "$STUB_ROOT/calls"
+    [ -z "$(grep '/sha256:' "$STUB_ROOT/calls" | sort | uniq -d)" ]
 }
 
 @test "ignores attestations" {
@@ -104,30 +132,30 @@ JSON
         "$(index_entry runner unknown unknown '[{"size":1}]')"
     platforms oorabona/runner 2.0
     [ "$status" -eq 0 ]
-    [ "$output" = '[{"os":"linux","architecture":"amd64","bytes":5},{"os":"windows","architecture":"amd64","bytes":6}]' ]
+    same_json "$output" '[{"os":"linux","architecture":"amd64","bytes":5},{"os":"windows","architecture":"amd64","bytes":6}]'
 }
 
 @test "reads a single-platform tag" {
     put_plain debian trixie linux arm64
     platforms oorabona/debian trixie
     [ "$status" -eq 0 ]
-    [ "$output" = '[{"os":"linux","architecture":"arm64","bytes":42}]' ]
+    same_json "$output" '[{"os":"linux","architecture":"arm64","bytes":42}]'
 }
 
 @test "refuses a partial list" {
     full_registry
-    echo 503 > "$STUB_ROOT/ghcr.io/v2/oorabona/tor/manifests/1.1-alpine-monitoring.status"
+    echo 503 > "$STUB_ROOT/ghcr.io/v2/oorabona/tor/manifests/1.2-alpine-monitoring.status"
     printf 'previous' > "$OUT"
     generate
     [ "$status" -eq 1 ]
-    [[ "$output" == *"oorabona/tor:1.1-alpine-monitoring"* ]]
+    [[ "$output" == *"oorabona/tor:1.2-alpine-monitoring"* ]]
     [ "$(cat "$OUT")" = previous ]
     [ -z "$(find "$WORK" -maxdepth 1 -name 'images.json.*')" ]
 }
 
 @test "refuses a list when one platform of a tag cannot be read" {
     full_registry
-    digest=$(jq -r '.manifests[1].digest' "$STUB_ROOT/ghcr.io/v2/oorabona/tor/manifests/1.1-alpine")
+    digest=$(jq -r '.manifests[1].digest' "$STUB_ROOT/ghcr.io/v2/oorabona/tor/manifests/1.2-alpine")
     echo 503 > "$STUB_ROOT/ghcr.io/v2/oorabona/tor/manifests/$digest.status"
     printf 'previous' > "$OUT"
     generate
@@ -135,19 +163,42 @@ JSON
     [ "$(cat "$OUT")" = previous ]
 }
 
-@test "refuses an index without any platform" {
-    put_index runner 2.0 "$(index_entry runner unknown unknown '[{"size":1}]')"
+@test "prints nothing when a tag has no complete answer" {
+    local good entries
+    good=$(index_entry runner linux amd64 '[{"size":5}]')
+    for entries in "$(index_entry runner unknown unknown '[{"size":1}]')" "" \
+        "$good,$(jq -c 'del(.platform.os)' <<<"$good")" \
+        "$good,$(jq -c 'del(.platform.architecture)' <<<"$good")" \
+        "$good,{\"digest\":\"sha256:$(printf '0%.0s' {1..64})\",\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\"}}"; do
+        rm -rf "$GHCR_CACHE_DIR"
+        put_index runner 2.0 "$entries"
+        run --separate-stderr bash -c 'source "$1/helpers/registry-utils.sh"
+            ghcr_get_platforms oorabona/runner 2.0' _ "$REPO_ROOT"
+        echo "[$entries] -> $status: $output"
+        [ "$status" -eq 1 ]
+        [ -z "$output" ]
+    done
+}
+
+@test "tells an unknown size from an empty image" {
+    put_index runner 2.0 "$(index_entry runner linux amd64 '[{"size":300},{}]')" \
+        "$(index_entry runner linux arm64 '[{}]')" \
+        "$(index_entry runner windows amd64 null)" \
+        "$(index_entry runner linux riscv64 '[]')"
     platforms oorabona/runner 2.0
-    [ "$status" -eq 1 ]
-    [ -z "$output" ]
+    [ "$status" -eq 0 ]
+    same_json "$output" '[{"os":"linux","architecture":"amd64","bytes":null},
+        {"os":"linux","architecture":"arm64","bytes":null},
+        {"os":"windows","architecture":"amd64","bytes":null},
+        {"os":"linux","architecture":"riscv64","bytes":0}]'
 }
 
 @test "accepts an unknown size" {
     full_registry
-    put_index tor 1.1-alpine-monitoring "$(index_entry tor linux amd64 '[{"size":300},{}]')"
+    put_index tor 1.1-alpine "$(index_entry tor linux amd64 '[{"size":300},{}]')"
     generate
     [ "$status" -eq 0 ]
-    [ "$(jq -c '.images[0].tags[1].platforms' "$OUT")" = '[{"os":"linux","architecture":"amd64","bytes":null}]' ]
+    same_json "$(jq '.images[0].tags[2].platforms' "$OUT")" '[{"os":"linux","architecture":"amd64","bytes":null}]'
 }
 
 @test "refuses an invalid list" {
@@ -167,13 +218,20 @@ JSON
 .[1].name = "tor"@image tor appears twice
 .[0].versions[0].variants[1].tag = "1.1-alpine"@tor:1.1-alpine appears twice
 .[0].versions[0].variants[1].tag = null@tor has an empty value
+.[0].versions[0].tag = null@tor has an empty value
 .[0].description = ""@tor has an empty value
+.[1].name = null@has an empty value
+.[1].github_username = null@runner has no registry owner
 .[0].versions[0].variants = [] | .[0].current_version = "9.9"@default tag 9.9 is not a tag of tor
 CASES
 }
 
 # --- publication ------------------------------------------------------------
 
+# A complete list, as a former run published it.
+PREVIOUS='{"format":1,"date":"2026-12-20T07:00:00Z","images":[{"name":"old","description":"Old one",
+ "registry":"ghcr.io/oorabona/old","defaultTag":"1","tags":[{"tag":"1","version":"1","platforms":[
+  {"os":"linux","architecture":"amd64","bytes":7}]}]}]}'
 ONLINE=oorabona.github.io/docker-containers/images.json
 
 # publish_with_online <body>: the site already serves <body> as its list.
@@ -189,18 +247,19 @@ publish() {
 
 @test "publishes the new list when it is complete" {
     full_registry
-    publish_with_online '{"format":1,"date":"2026-12-20T07:00:00Z","images":[{"name":"old"}]}'
+    publish_with_online "$PREVIOUS"
     [ "$status" -eq 0 ]
     [[ "$output" != *"::warning::"* ]]
-    [ "$(jq -c '[.images[].name]' "$OUT")" = '["tor","debian"]' ]
+    [ "$(jq -c '[.images[].name]' "$OUT")" = '["tor","runner","debian"]' ]
 }
 
 @test "keeps the published file when the build fails" {
-    # The registry answers nothing here, so the list cannot be built.
-    publish_with_online '{"format":1,"date":"2026-12-20T07:00:00Z","images":[{"name":"tor"}]}'
+    full_registry
+    echo 503 > "$STUB_ROOT/ghcr.io/v2/oorabona/runner/manifests/2.0.status"
+    publish_with_online "$PREVIOUS"
     [ "$status" -eq 0 ]
-    [ "$(jq -r .date "$OUT")" = 2026-12-20T07:00:00Z ]
-    [[ "$output" == *"::warning::"*"2026-12-20T07:00:00Z"* ]]
+    [[ "$output" == *"::warning::"* ]]
+    same_json "$(cat "$OUT")" "$PREVIOUS"
 }
 
 @test "publishes nothing at first failure" {
