@@ -84,7 +84,7 @@ Look at the `manifests` array in the output — each entry's `platform.architect
 
 ## Auditing dependency monitoring
 
-Daily upstream monitoring runs via `.github/workflows/upstream-monitor.yaml`. Each container's `config.yaml` declares `dependency_sources`, which lists the upstream packages to watch. The workflow opens an automatic pull request for the newest version that was released at least 14 days ago. It does not wait when the version in use has a published advisory on [osv.dev](https://osv.dev) that the newest version no longer has, or when the package is the main software of the image. The summary of each run lists the versions that wait and the day they become eligible. To audit the monitoring history and open PRs:
+Daily upstream monitoring runs via `.github/workflows/upstream-monitor.yaml`. Each container's `config.yaml` declares `dependency_sources`, which lists the upstream packages to watch. The workflow opens an automatic pull request for the newest version that was released at least 14 days ago. It does not wait when the version in use has a published advisory on [osv.dev](https://osv.dev) that the newest version no longer has, when the package is the main software of the image, or for the packages read from GitLab. The summary of each run lists the versions that wait and the day they become eligible. To audit the monitoring history and open PRs:
 
 - Workflow run history: <https://github.com/oorabona/docker-containers/actions/workflows/upstream-monitor.yaml>
 - The dependency badge on each card shows how many sources are tracked daily and links to that same workflow page.

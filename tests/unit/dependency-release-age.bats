@@ -283,7 +283,7 @@ JSON
 
     advisories $A OSV-1
     local answer
-    for answer in "HTTP 503" '{"next_page_token":"x"}'; do
+    for answer in "HTTP 503" '{"next_page_token":"x"}' '{"vulns":false}' ""; do
         echo "$answer" | serve "osv_$B"
         check
         expect "" "1.1 2027-01-03" "advisories of 1.1 could not be read"
@@ -317,11 +317,19 @@ JSON
     echo '[{"name":"v1.1.0"}]' | serve "${GH}_tags"
     commit v1.1.0 $B
     local answer
-    for answer in "HTTP 503" '{"message":"unexpected"}' '[{"tag_name"'; do
+    for answer in "HTTP 503" '{"message":"unexpected"}' '[{"tag_name"' ""; do
         echo "$answer" | serve "${GH}_releases"
         check
         expect "" "" "GitHub API error"
     done
+}
+
+@test "a tag source whose pattern extracts no version is an error, never a waiting version" {
+    dep 1.0 '{type: github-tag, repo: acme/demo, tag_filter: "^demo-[0-9.]+$", version_extract: "^(demo-[0-9.]+)$"}'
+    echo '[{"name":"demo-2.0"}]' | serve "${GH}_tags"
+    commit demo-2.0 $B
+    check
+    expect "" "" "GitHub"
 }
 
 @test "the summary lists a waiting version with its day and never says up to date" {

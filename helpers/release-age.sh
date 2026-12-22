@@ -32,7 +32,7 @@ RELEASE_AGE_JQ='
 '
 
 # _release_age_get <url> [curl args...]: body in RELEASE_AGE_BODY.
-# Returns 0 on HTTP 200, 2 on HTTP 404, 1 on anything else.
+# Returns 0 on HTTP 200 with a body, 2 on HTTP 404, 1 on anything else.
 _release_age_get() {
     local url="$1" out rc=0
     shift
@@ -44,7 +44,10 @@ _release_age_get() {
     # 22: HTTP error, read below. Anything else may have cut a 200 answer short.
     [[ "$rc" -eq 0 || "$rc" -eq 22 ]] || return 1
     case "${out##*$'\n'}" in
-        200) RELEASE_AGE_BODY="${out%$'\n'*}" ;;
+        200)
+            RELEASE_AGE_BODY="${out%$'\n'*}"
+            [[ "$RELEASE_AGE_BODY" == *[![:space:]]* ]]
+            ;;
         404) return 2 ;;
         *) return 1 ;;
     esac
@@ -183,7 +186,8 @@ _release_age_advisories() {
         -H "Content-Type: application/json" --data "$query" || return 1
     RELEASE_AGE_IDS=$(jq -r '
         if type != "object" or has("next_page_token") then error("incomplete") else . end
-        | (.vulns // []) | map(.id)
+        | if has("vulns") then .vulns else [] end
+        | if type == "array" then map(.id) else error("no list") end
         | if all(test("^[A-Za-z0-9._:-]+$")) then unique[] else error("bad id") end' \
         <<< "$RELEASE_AGE_BODY" 2>/dev/null)
 }

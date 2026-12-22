@@ -117,7 +117,7 @@ runs:
 
           if [ "$total_held" -gt 0 ]; then
             echo ""
-            echo "### Waiting (released less than 14 days ago)"
+            echo "### Waiting to be 14 days old"
             echo ""
             echo "| Container | Dependency | Current | Newest | Proposed from |"
             echo "|-----------|------------|---------|--------|---------------|"

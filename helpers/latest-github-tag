@@ -324,12 +324,14 @@ latest-github-tag() {
         sort -t "$candidate_separator" -k1,1 --version-sort)
     if [[ "$output_mode" == "all" ]]; then
         # Same validation as step 5, line by line.
+        local printed=1
         while IFS=$'\t' read -r extracted tag; do
             if [[ "$extracted" =~ $SAFE_VERSION_REGEX ]]; then
                 printf '%s\t%s\n' "$extracted" "$tag"
+                printed=0
             fi
         done <<< "$sorted_lines"
-        return 0
+        return "$printed"
     fi
     best_line=$(tail -1 <<< "$sorted_lines")
 
