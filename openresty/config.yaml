@@ -39,6 +39,8 @@ dependency_sources:
     liveness_url: "https://www.openssl.org/source/openssl-3.5.10.tar.gz"
     liveness_url_template: "https://www.openssl.org/source/openssl-{version}.tar.gz"
     reason: "OpenSSL 3.5 LTS (EOL 2030-04-08); pinned to 3.5.x — monitors patch releases within LTS line only"
+    artifact_urls:
+      - "https://www.openssl.org/source/openssl-${VERSION}.tar.gz"
   RESTY_OPENSSL_PATCH_VERSION:
     monitor: false
     lifecycle: untracked
