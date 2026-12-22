@@ -10,7 +10,7 @@ on:
         required: true
         type: string
       tags:
-        description: 'Tags to delete, separated by spaces'
+        description: 'Tags to delete, separated by spaces or line breaks'
         required: true
         type: string
       dry_run:
@@ -45,5 +45,6 @@ jobs:
           TAGS: ${{ inputs.tags }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          read -r -a tags <<< "$TAGS"
+          # -d '' reads every line; read then returns 1 at the end of the input.
+          read -r -d '' -a tags <<< "$TAGS" || true
           ./scripts/delete-dockerhub-tags.sh "$CONTAINER" "${tags[@]}"

@@ -3,7 +3,9 @@
 # names look current, such as <declared tag>-amd64.
 #
 # A tag is deleted only when GHCR no longer serves its digest. Every tag is
-# checked before the first deletion; one refusal deletes nothing.
+# checked before the first deletion, and a refusal at that stage deletes nothing.
+# A failure later can leave part of the list deleted: run again with the tags
+# reported as kept or failed.
 # Required env vars: GH_TOKEN, OWNER, DOCKERHUB_USERNAME, DOCKERHUB_TOKEN
 # Optional env vars: DRY_RUN (default: true; exactly true or false)
 #
@@ -35,12 +37,12 @@ delete_named_tags() {
   : "${GH_TOKEN:?GH_TOKEN is required}" "${OWNER:?OWNER is required}"
   : "${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME is required}" "${DOCKERHUB_TOKEN:?DOCKERHUB_TOKEN is required}"
   if ! valid_container_target "$container"; then
-    echo "Invalid container name: $container" >&2
+    printf 'Invalid container name: %q\n' "$container" >&2
     return 64
   fi
   for tag in "$@"; do
     if [[ ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
-      echo "Invalid tag name: $tag" >&2
+      printf 'Invalid tag name: %q\n' "$tag" >&2
       return 64
     fi
   done
@@ -79,8 +81,9 @@ delete_named_tags() {
     | jq -er '.token') || { echo "Docker Hub login failed" >&2; return 1; }
 
   for tag in "${!digests[@]}"; do
-    if [[ "$(hub_digest "$registry_token" "$container" "$tag")" != "200|${digests[$tag]}" ]]; then
-      echo "✗ $tag: changed since it was checked, kept" >&2
+    result=$(hub_digest "$registry_token" "$container" "$tag")
+    if [[ "$result" != "200|${digests[$tag]}" ]]; then
+      echo "✗ $tag: kept, second read gave $result instead of ${digests[$tag]}" >&2
       failed=1
     elif _cleanup_outdated_tags_delete dockerhub-tag "$hub_token" "$container" "$tag"; then
       echo "✓ Deleted $tag"
