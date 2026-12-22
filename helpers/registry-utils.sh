@@ -516,6 +516,87 @@ _ghcr_invalidate_index() {
     rm -f "${GHCR_CACHE_DIR}/idx-${k}.body" "${GHCR_CACHE_DIR}/idx-${k}.hdrs" 2>/dev/null || true
 }
 
+# Print an immutable registry object: an image manifest or an image
+# configuration, addressed by its content digest.
+#
+# Cached in ${GHCR_CACHE_DIR}/perarch/ without a TTL, since the digest is the
+# key. That subdirectory is disjoint from the flat idx-* files removed by
+# _ghcr_invalidate_index.
+# Usage: _ghcr_fetch_by_digest "owner/repo" manifests|blobs <sha256 hex> "token"
+# Returns 1 with no stdout when the registry gives no valid JSON object for it.
+_ghcr_fetch_by_digest() {
+    local image_path="$1" kind="$2" digest_hash="$3" token="$4"
+
+    _ghcr_ensure_cachedir
+
+    # An empty pa_file disables the cache: [[ -s "" ]] is false, and no path is
+    # ever built at / when GHCR_CACHE_DIR is empty.
+    local pa_file=""
+    if _ghcr_cache_enabled; then
+        ( umask 077; mkdir -p "${GHCR_CACHE_DIR}/perarch" ) 2>/dev/null || true
+        chmod 700 "${GHCR_CACHE_DIR}/perarch" 2>/dev/null || true
+        pa_file="${GHCR_CACHE_DIR}/perarch/$(_ghcr_keyfile "${image_path}@sha256:${digest_hash}").body"
+    fi
+
+    # pa_src is the file whose raw bytes are verified and then read. Digests
+    # cover the exact bytes, and $() would strip trailing newlines, so curl
+    # writes straight to a file.
+    local pa_src="" pa_tmp=""
+    if [[ -s "$pa_file" ]]; then
+        # Verify on hit: catches corruption or tampering after admission.
+        if _ghcr_verify_content_digest "$pa_file" "$digest_hash"; then
+            pa_src="$pa_file"
+        else
+            rm -f "$pa_file" 2>/dev/null || true
+            echo "::warning::Cached per-arch body content-digest mismatch; evicted ${image_path}@sha256:${digest_hash}" >&2
+        fi
+    fi
+    if [[ -z "$pa_src" ]]; then
+        pa_tmp=$(_ghcr_temp_file "perarch-.tmp" 2>/dev/null) || {
+            echo "::warning::GHCR per-arch cannot allocate temp file for ${image_path}@sha256:${digest_hash}" >&2
+            return 1
+        }
+        if ! curl -sS -fL --connect-timeout 5 --max-time "${CURL_MAX_TIME:-30}" \
+                -H "Authorization: Bearer $token" \
+                -H "Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json" \
+                -o "$pa_tmp" \
+                "https://ghcr.io/v2/${image_path}/${kind}/sha256:${digest_hash}" 2>/dev/null; then
+            rm -f "$pa_tmp" 2>/dev/null || true
+            echo "::warning::GHCR per-arch fetch failed for ${image_path}@sha256:${digest_hash}" >&2
+            return 1
+        fi
+        if ! _ghcr_verify_content_digest "$pa_tmp" "$digest_hash"; then
+            echo "::warning::GHCR per-arch content-digest mismatch for ${image_path}@sha256:${digest_hash}; rejecting body" >&2
+            rm -f "$pa_tmp" 2>/dev/null || true
+            return 1
+        fi
+        pa_src="$pa_tmp"
+    fi
+
+    # A JSON object, not an .errors envelope; a manifest must also carry its
+    # size-bearing structure. Cached bodies pass the same gate.
+    if ! jq -e --arg kind "$kind" '
+            type == "object" and (has("errors") | not)
+            and ($kind != "manifests" or has("config") or has("layers"))' \
+            < "$pa_src" >/dev/null 2>&1; then
+        [[ -z "$pa_tmp" ]] || rm -f "$pa_tmp" 2>/dev/null || true
+        return 1
+    fi
+
+    # Admit into the cache, best effort: a failed mv (another filesystem) only
+    # loses the cache entry.
+    if [[ -n "$pa_tmp" && -n "$pa_file" ]]; then
+        chmod 600 "$pa_tmp" 2>/dev/null || true
+        if mv -f "$pa_tmp" "$pa_file" 2>/dev/null; then
+            pa_src="$pa_file"
+            pa_tmp=""
+        fi
+    fi
+
+    cat "$pa_src" || return 1
+    [[ -z "$pa_tmp" ]] || rm -f "$pa_tmp" 2>/dev/null || true
+}
+
 # Get manifest sizes for a GHCR image (all architectures)
 # Output: one line per arch, format "arch:total_bytes"
 # Usage: ghcr_get_manifest_sizes "owner/repo" "tag"
@@ -569,17 +650,9 @@ ghcr_get_manifest_sizes() {
         # returns an invalid/non-JSON/error body, abort with return 1 and zero
         # stdout (all-or-nothing contract).  Only print the buffer when ALL
         # per-arch sub-manifests have been validated and sized successfully.
-        # Per-arch cache tier: keyed by immutable content digest → no TTL.
-        # Dedicated perarch/ subdir is provably disjoint from the flat idx-* files
-        # removed by _ghcr_invalidate_index (different directory depth; exact-path
-        # rm -f "${GHCR_CACHE_DIR}/idx-${k}.body" can never reach a subdir entry).
-        # Create cache root + subdir once before the loop (not per-iteration).
-        # Only when cache is enabled — skip mkdir/chmod when GHCR_CACHE_DIR is empty.
+        # Ensured here, not only in _ghcr_fetch_by_digest: that runs in a
+        # subshell, where a switch to a private cache dir would be lost.
         _ghcr_ensure_cachedir
-        if _ghcr_cache_enabled; then
-            ( umask 077; mkdir -p "${GHCR_CACHE_DIR}/perarch" ) 2>/dev/null || true
-            chmod 700 "${GHCR_CACHE_DIR}/perarch" 2>/dev/null || true
-        fi
         local size_buffer=""
         while IFS=':' read -r arch digest_prefix digest_hash; do
             [[ -z "$arch" || -z "$digest_hash" ]] && continue
@@ -600,113 +673,9 @@ ghcr_get_manifest_sizes() {
                 return 1
             fi
 
-            local pa_file pa_hit
-            # Build pa_file path only when cache is enabled; empty string disables
-            # the cache hit branch below ([[ -s "" ]] is false) and prevents writing
-            # a path rooted at / when GHCR_CACHE_DIR is empty.
-            if _ghcr_cache_enabled; then
-                pa_file="${GHCR_CACHE_DIR}/perarch/$(_ghcr_keyfile "${image_path}@${digest_prefix}:${digest_hash}").body"
-            else
-                pa_file=""
-            fi
-            pa_hit=0
-
-            # pa_src is the file whose bytes are used for validation AND jq parsing.
-            # For cache hits, pa_src=pa_file (existing body on disk).
-            # For cache misses, pa_src=pa_tmp (curl writes raw bytes directly here).
-            # Using a file as the source of truth for both verification and parsing
-            # avoids $() command-substitution, which strips trailing newlines.
-            # OCI/Docker digests are over EXACT raw bytes — a valid manifest served
-            # with a trailing newline would hash differently after $() stripping,
-            # causing legitimate images to be rejected as "tampered".
-            local pa_src pa_tmp
-            pa_src=""
-            pa_tmp=""
-            if [[ -s "$pa_file" ]]; then
-                # Cache HIT: verify content-digest before trusting the file.
-                # Evict on mismatch to catch post-admit corruption (disk error,
-                # PID-reuse conflict, OOM mid-write, manual tampering), then
-                # fall through to the network-fetch branch below (pa_hit stays 0).
-                if _ghcr_verify_content_digest "$pa_file" "$digest_hash"; then
-                    pa_src="$pa_file"
-                    pa_hit=1
-                else
-                    rm -f "$pa_file" 2>/dev/null || true
-                    echo "::warning::Cached per-arch body content-digest mismatch; evicted ${image_path}@sha256:${digest_hash}" >&2
-                fi
-            fi
-            if [[ "$pa_hit" -eq 0 ]]; then
-                # Cache MISS (or eviction above): allocate temp file and fetch.
-                # _ghcr_temp_file is race-proof (mktemp, mode 0600).
-                # When cache dir is unwritable it falls back to system TMPDIR.
-                pa_tmp=$(_ghcr_temp_file "perarch-.tmp" 2>/dev/null) || {
-                    echo "::warning::GHCR per-arch cannot allocate temp file for ${image_path}@${digest_prefix}:${digest_hash}" >&2
-                    return 1
-                }
-                # curl -o writes raw network bytes directly to file — no $() stripping.
-                if ! curl -sS -fL --connect-timeout 5 --max-time "${CURL_MAX_TIME:-30}" \
-                        -H "Authorization: Bearer $token" \
-                        -H "Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json" \
-                        -o "$pa_tmp" \
-                        "https://ghcr.io/v2/${image_path}/manifests/${digest_prefix}:${digest_hash}" 2>/dev/null; then
-                    rm -f "$pa_tmp" 2>/dev/null || true
-                    echo "::warning::GHCR per-arch fetch failed for ${image_path}@${digest_prefix}:${digest_hash}" >&2
-                    return 1
-                fi
-                # Content-digest verification on raw bytes BEFORE any parsing.
-                # The cache key digest_hash is the registry's sha256 of the manifest
-                # bytes. A mismatch means corruption or tampered response — abort.
-                if ! _ghcr_verify_content_digest "$pa_tmp" "$digest_hash"; then
-                    echo "::warning::GHCR per-arch content-digest mismatch for ${image_path}@${digest_prefix}:${digest_hash}; rejecting body" >&2
-                    rm -f "$pa_tmp" 2>/dev/null || true
-                    return 1
-                fi
-                pa_src="$pa_tmp"
-            fi
-
-            # Validate: body must be non-empty, parse as a JSON object, not an
-            # .errors envelope, and carry size-bearing structure (config or layers).
-            # An invalid body → abort the whole function (return 1, zero stdout).
-            # These gates also defensively re-validate cached bodies (free, no network).
-            # All jq reads come from $pa_src (file), not from a $()-captured string.
-            if [[ ! -s "$pa_src" ]]; then
-                rm -f "$pa_tmp" 2>/dev/null || true
-                return 1
-            fi
-            if ! jq -e 'type=="object"' < "$pa_src" >/dev/null 2>&1; then
-                rm -f "$pa_tmp" 2>/dev/null || true
-                return 1
-            fi
-            if jq -e 'type=="object" and has("errors")' < "$pa_src" >/dev/null 2>&1; then
-                rm -f "$pa_tmp" 2>/dev/null || true
-                return 1
-            fi
-            if ! jq -e 'has("config") or has("layers")' < "$pa_src" >/dev/null 2>&1; then
-                rm -f "$pa_tmp" 2>/dev/null || true
-                return 1
-            fi
-
-            # Admission: promote pa_tmp → pa_file after all 4 gates pass.
-            # Cache hits (pa_hit=1) already live at pa_file; no mv needed.
-            # When cache is disabled (pa_file=""), skip mv entirely; pa_src
-            # stays as pa_tmp and is cleaned up by the post-jq rm below.
-            if [[ "$pa_hit" -eq 0 && -n "$pa_tmp" ]]; then
-                chmod 600 "$pa_tmp" 2>/dev/null || true
-                if _ghcr_cache_enabled && [[ -n "$pa_file" ]]; then
-                    if mv -f "$pa_tmp" "$pa_file" 2>/dev/null; then
-                        pa_src="$pa_file"
-                    fi
-                    # mv failed (cross-FS fallback) — pa_src stays as pa_tmp;
-                    # data is returned but not persisted; temp cleaned up below.
-                fi
-                # Cache disabled: pa_src stays as pa_tmp; cleanup handled by
-                # the post-jq [[ pa_src == pa_tmp ]] guard below.
-            fi
-
-            local total_size
-            total_size=$(jq '[.config.size // 0] + [.layers[]?.size // 0] | add // 0' < "$pa_src" 2>/dev/null)
-            # Clean up pa_tmp if mv failed (pa_src still points to it).
-            [[ "$pa_src" == "$pa_tmp" && -n "$pa_tmp" ]] && rm -f "$pa_tmp" 2>/dev/null || true
+            local pa_body total_size
+            pa_body=$(_ghcr_fetch_by_digest "$image_path" manifests "$digest_hash" "$token") || return 1
+            total_size=$(jq '[.config.size // 0] + [.layers[]?.size // 0] | add // 0' <<<"$pa_body" 2>/dev/null)
             # Append to buffer (valid parse → emit even if arithmetic yields 0).
             size_buffer="${size_buffer}${arch}:${total_size:-0}"$'\n'
         done <<< "$manifests_data"
@@ -724,6 +693,64 @@ ghcr_get_manifest_sizes() {
         total_size=$(printf '%s' "$manifest" | jq '[.config.size // 0] + [.layers[]?.size // 0] | add // 0' 2>/dev/null)
         echo "amd64:${total_size:-0}"
     fi
+}
+
+# Get the platforms of a GHCR tag, with their operating system and exact size.
+# Output: JSON array of {"os","architecture","bytes"}. "bytes" is the sum of the
+# compressed layers, or null when the manifest does not give every layer's size.
+# Returns 1 with no stdout when the registry gives no valid answer for the tag
+# or for any of its platforms.
+# Usage: ghcr_get_platforms "owner/repo" "tag"
+ghcr_get_platforms() {
+    local image_path="$1" tag="$2"
+
+    local token
+    token=$(ghcr_get_token "$image_path")
+    [[ -n "$token" ]] || return 1
+    if ! _ghcr_fetch_index "$image_path" "$tag" "$token"; then
+        # Expired token or passing failure: retry once with a fresh token.
+        ghcr_invalidate_token "$image_path"
+        token=$(ghcr_get_token "$image_path")
+        [[ -n "$token" ]] || return 1
+        _ghcr_fetch_index "$image_path" "$tag" "$token" || return 1
+    fi
+    local body="$_GHCR_IDX_BODY"
+
+    # One "os architecture digest" line per platform. Attestations are listed
+    # in the index as unknown/unknown; they are not platforms.
+    local entries
+    if jq -e 'has("manifests")' <<<"$body" >/dev/null; then
+        entries=$(jq -r '.manifests[]
+            | select((.platform.os == "unknown" and .platform.architecture == "unknown") | not)
+            | "\(.platform.os) \(.platform.architecture) \(.digest)"' <<<"$body" 2>/dev/null) || return 1
+    else
+        # A plain manifest does not name its platform; its configuration does.
+        local config_digest config
+        config_digest=$(jq -r '.config.digest // empty' <<<"$body" 2>/dev/null) || return 1
+        [[ "$config_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+        config=$(_ghcr_fetch_by_digest "$image_path" blobs "${config_digest#sha256:}" "$token") || return 1
+        entries=$(jq -r '"\(.os) \(.architecture) -"' <<<"$config" 2>/dev/null) || return 1
+    fi
+
+    # No entry at all reads as one line with an empty system, and is refused.
+    local platforms="" os architecture digest manifest platform
+    while read -r os architecture digest; do
+        manifest="$body"
+        if [[ "$digest" != "-" ]]; then
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+            manifest=$(_ghcr_fetch_by_digest "$image_path" manifests "${digest#sha256:}" "$token") || return 1
+        fi
+        [[ "$os" =~ ^[a-z0-9]+$ && "$os" != "null" ]] || return 1
+        [[ "$architecture" =~ ^[a-z0-9]+$ && "$architecture" != "null" ]] || return 1
+        platform=$(jq -c --arg os "$os" --arg architecture "$architecture" '
+            [.layers[]?.size] as $sizes
+            | {os: $os, architecture: $architecture,
+               bytes: (if ($sizes | length) > 0 and all($sizes[]; type == "number")
+                       then ($sizes | add) else null end)}' <<<"$manifest" 2>/dev/null) || return 1
+        platforms+="$platform"$'\n'
+    done <<<"$entries"
+
+    jq -cs . <<<"$platforms"
 }
 
 # Get multi-arch index digest + per-platform manifest digests for a GHCR image.

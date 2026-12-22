@@ -1,0 +1,21 @@
+# Auto-generated container data
+- name: tor
+  description: 'Sert "PHP" & <Composer>, élégamment'
+  current_version: 1.1-alpine
+  github_username: oorabona
+  has_variants: true
+  versions:
+    - tag: 1.1-alpine
+      base_tag: 1.1-alpine
+      variants:
+        - name: default
+          tag: 1.1-alpine
+          is_default: true
+        - name: monitoring
+          tag: 1.1-alpine-monitoring
+          is_default: false
+- name: debian
+  description: Plain Debian
+  current_version: trixie
+  github_username: oorabona
+  has_variants: false
