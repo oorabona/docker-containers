@@ -308,6 +308,15 @@ expand_variants_for_containers() {
             if [[ "$before_count" != "$after_count" ]]; then
                 echo "  Scope filter: $before_count -> $after_count builds (versions=${scope_versions:-all}, flavors=${scope_flavors:-all})" >&2
             fi
+
+            # Refuse here, before the builds are split between bake and the matrix:
+            # past that point an engine only sees the containers it was given, so a
+            # filter that matches nothing would drop the container without a trace.
+            # BUILD_SCOPE is applied later and may still leave a container out.
+            if [[ -n "$container_scopes" && "$before_count" -gt 0 && "$after_count" -eq 0 ]]; then
+                echo "::error::container_scopes: the versions/flavors filter of $container matches no build cell" >&2
+                return 1
+            fi
         fi
 
         # Apply BUILD_SCOPE filter (new unified scope input)

@@ -29,6 +29,7 @@ setup() {
 }
 
 teardown() {
+    cd "$PROJECT_ROOT"
     rm -rf "$TEST_OUT_DIR"
 }
 
@@ -646,17 +647,309 @@ _emit_retained_terraform() {
     compgen -G "$TEST_OUT_DIR/build-result-terraform-*-amd64.json" >/dev/null
 }
 
-@test "auto-build.yaml: both emit steps hand the narrowed scope map to the retained emission" {
-    local wf="${PROJECT_ROOT}/.github/workflows/auto-build.yaml"
-    for arch in amd64 arm64; do
-        grep -qE "CONTAINER_SCOPES=\"\\\$retained_container_scopes\" emit_bake_build_results \\\\" "$wf"
-        grep -A1 'CONTAINER_SCOPES="$retained_container_scopes" emit_bake_build_results' "$wf" \
-            | grep -q "bake-metadata-${arch}.json"
+# ---------------------------------------------------------------------------
+# Bake plans of a scoped run: auto-build.yaml steps, executed as written.
+#
+# Each scenario starts from the cells routed to bake and the dispatched scope map,
+# runs a job's "Resolve bake container names" step, then the job's other steps with
+# the environment their `env:` block declares. Only docker, the generator, the
+# manifest merge and the mirror are replaced.
+#
+# The replacements log each request as "<latest|retained> <scopes> <containers>
+# <other options>", with the scope map's keys sorted. They do not apply filters: the
+# generator plans the tag "new" for the latest plan, and "new" and "old" for the
+# retained plan, so that a lost or duplicated plan shows. The last test covers which
+# cells the real generator selects.
+# ---------------------------------------------------------------------------
+_workflow_step() {
+    yq -o=json ".jobs.\"$1\".steps[] | select(.name == \"$2\")" \
+        "${PROJECT_ROOT}/.github/workflows/auto-build.yaml"
+}
+
+_cells() {
+    # <container>:<tag>:<is_latest_version> ...
+    printf '%s\n' "$@" | jq -Rc 'split(":") | {container: .[0], tag: .[1], is_latest_version: (.[2] == "true")}' | jq -sc .
+}
+
+# Writes to the file "step-env" the NAME=value pairs a step receives, following its
+# references to the resolver and to the manifest merge (by those steps' own ids), to
+# the detection's cells, to the event, to the registry and to the job's environment. Any other
+# expression must be listed as irrelevant here.
+_step_env() {
+    local name expression output resolver_id merge_id
+    resolver_id=$(jq -r '.id // ""' <<< "$2")
+    merge_id=$(_workflow_step bake-merge "$MERGE_STEP" | jq -r '.id // ""')
+    : > step-env
+    while IFS=$'\t' read -r name expression; do
+        case "$expression" in
+            "\${{ steps.${resolver_id:-none}.outputs."*' }}')
+                output="${expression#*.outputs.}"
+                output="${output%' }}'}"
+                grep -q "^${output}=" outputs || return 1
+                expression=$(sed -n "s/^${output}=//p" outputs)
+                ;;
+            '${{ needs.detect-containers.outputs.bake_builds }}') expression="$builds" ;;
+            '${{ needs.detect-containers.outputs.bake_final_builds }}') expression="$FINAL_BUILDS" ;;
+            "\${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}")
+                expression=$([[ "$FINAL_BUILDS" != '[]' ]] && echo true || echo false)
+                ;;
+            "\${{ steps.${merge_id:-none}.outcome }}") expression="${STEP_MERGE_OUTCOME:-success}" ;;
+            "\${{ github.event_name == 'pull_request' && 'true' || 'false' }}") expression=false ;;
+            'ghcr.io/${{ github.repository_owner }}') expression=ghcr.io/oorabona ;;
+            '${{ env.'*' }}')
+                output="${expression#*env.}"
+                output="${output%' }}'}"
+                expression="${!output}"
+                ;;
+            *'${{'*)
+                case "$name" in
+                    # Pull request tags, the replaced mirror's login, the cache choice.
+                    PR_TAG_SUFFIX|DOCKERHUB_USERNAME|REBUILD) continue ;;
+                    *) echo "unresolved: $name=$expression" >&2; return 1 ;;
+                esac
+                ;;
+        esac
+        printf '%s=%s\0' "$name" "$expression" >> step-env
+    done < <(jq -r '.env // {} | to_entries[] | [.key, .value] | @tsv' <<< "$1")
+}
+
+MERGE_STEP="Canonical GHCR manifest merge (strict, fail-closed)"
+
+# Runs one step of a job in the current directory. CONTAINER_SCOPES starts as the
+# dispatched map, like the job-level variable a step sees unless it overrides it.
+_run_plan_step() {
+    local job="$1" step="$2" builds="$3" scopes="$4" resolver definition
+    local -a step_env=()
+    local FINAL_BUILDS="${FINAL_BUILDS:-[]}"
+    resolver=$(_workflow_step "$job" "Resolve bake container names")
+    definition=$(_workflow_step "$job" "$step")
+    [[ -n "$resolver" && -n "$definition" ]] || return 90
+    # After a failed step, Actions only runs the steps whose condition is always().
+    [[ "${STEP_MERGE_OUTCOME:-success}" == "success" \
+        || "$(jq -r '.if // ""' <<< "$definition")" == 'always()' ]] || return 94
+    mkdir -p runner
+    export CONTAINER_SCOPES="$scopes" GITHUB_OUTPUT=outputs RUNNER_TEMP="$PWD/runner" \
+        BUILD_ALL_RETAINED="${ALL_RETAINED:-true}" \
+        DRY_RUN="${STEP_DRY_RUN:-false}" DOCKER_NO_CACHE=false
+    : > outputs
+    _step_env "$resolver" '{}' || return 91
+    mapfile -d '' -t step_env < step-env
+    env "${step_env[@]}" bash -c "$(jq -r .run <<< "$resolver")" > resolver-log || return 92
+    # The dispatched scopes stay out of the job log.
+    [[ ! -s resolver-log ]] || return 95
+    _step_env "$definition" "$resolver" || return 93
+    mapfile -d '' -t step_env < step-env
+    env "${step_env[@]}" bash -c "$(jq -r .run <<< "$definition")"
+}
+
+_logging_checkout() {
+    mkdir -p "$TEST_OUT_DIR/repo/scripts" "$TEST_OUT_DIR/repo/helpers" "$TEST_OUT_DIR/bin"
+    cd "$TEST_OUT_DIR/repo" || return 1
+    cp "${PROJECT_ROOT}"/helpers/*.sh helpers/
+    cp "${PROJECT_ROOT}/scripts/bake-merge-hcl.sh" scripts/
+    local container
+    for container in debian php postgres terraform wordpress; do
+        mkdir -p "$container"
+        cp "${PROJECT_ROOT}/$container/variants.yaml" "$container/"
+    done
+    export PLAN_LOG="$TEST_OUT_DIR/plan.log"
+    cat > scripts/log-request.sh <<'EOF'
+#!/usr/bin/env bash
+plan=latest scopes=- tags='["new"]' output=bake
+[[ "${BAKE_GENERATE_ALL_RETAINED:-}" == "true" ]] && plan=retained
+containers=() options=()
+[[ "${BAKE_GENERATE_FINAL_BUILD:-}" == "true" && "$*" != *--include-final-build* ]] && options+=(--include-final-build)
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --all-retained) plan=retained ;;
+        --cells) output=cells ;;
+        --container-scopes) scopes=$(jq -cS . <<< "$2"); shift ;;
+        --scope*) options+=("$1=$2"); shift ;;
+        --*) options+=("$1") ;;
+        *) containers+=("$1") ;;
+    esac
+    shift
+done
+[[ "$plan" == "retained" ]] && tags='["new","old"]'
+echo "$plan $scopes ${containers[*]}${options[*]:+ ${options[*]}}" >> "$PLAN_LOG"
+jq -cn --arg output "$output" --argjson tags "$tags" '
+    [$ARGS.positional[] as $c | $tags[] | {container: $c, tag: ., target_id: "\($c)_\(.)"}] as $cells
+    | if $output == "cells" then $cells
+      else {variable: {}, target: ($cells | map({(.target_id): {}}) | add),
+            group: {default: {targets: ($cells | map(.target_id))}}}
+      end' --args "${containers[@]}"
+EOF
+    chmod +x scripts/log-request.sh
+    cp scripts/log-request.sh scripts/generate-bake-hcl.sh
+    {
+        cat scripts/log-request.sh
+        echo 'echo "dry_run=${DRY_RUN:-false}" >> "$PLAN_LOG.merge"'
+    } > scripts/bake-merge-manifests.sh
+    chmod +x scripts/bake-merge-manifests.sh
+    echo 'mirror_to_dockerhub() { bash scripts/log-request.sh "$@"; }' > helpers/mirror-dockerhub.sh
+    # docker buildx bake -f <file> ...: records the targets it is asked to build.
+    printf '%s\n' '#!/bin/sh' '[ "$1 $2 $3" = "buildx bake -f" ] || exit 1' \
+        'jq -r ".group.default.targets[]" "$4" > built-targets' > "$TEST_OUT_DIR/bin/docker"
+    printf '%s\n' '#!/bin/sh' 'exit 0' > "$TEST_OUT_DIR/bin/sleep"
+    chmod +x "$TEST_OUT_DIR/bin/docker" "$TEST_OUT_DIR/bin/sleep"
+    PATH="$TEST_OUT_DIR/bin:$PATH"
+}
+
+_plan_steps() {
+    cat <<'EOF'
+bake-plan|Compute bake lineage plan
+bake-build-amd64|Generate bake HCL and build (amd64)
+bake-build-amd64|Emit build-result artifacts (amd64)
+bake-build-arm64|Generate bake HCL and build (arm64)
+bake-build-arm64|Emit build-result artifacts (arm64)
+bake-merge|Canonical GHCR manifest merge (strict, fail-closed)
+bake-merge|Best-effort DockerHub mirror (bake)
+bake-merge|Emit manifest build-result artifacts (bake)
+EOF
+}
+
+# Prints the "<container>_<tag>" cells a step hands to the rest of the run.
+_delivered_cells() {
+    case "$1" in
+        Compute*) jq -r '.[] | "\(.container)_\(.tag)"' bake-plan.json ;;
+        Generate*) cat built-targets ;;
+        Emit*) jq -r '"\(.container)_\(.tag)\(if .result == "success" then "" else ":" + .result end)"' \
+            .build-lineage/build-result-*.json ;;
+    esac | sort | paste -sd' '
+}
+
+# <cells routed to bake> <dispatched scopes> <expected requests> <expected cells>
+_assert_every_step_requests() {
+    local builds="$1" scopes="$2" expected="$3" expected_cells="$4" job step cells count=0
+    while IFS='|' read -r job step; do
+        : > "$PLAN_LOG"
+        rm -rf .build-lineage runner bake-plan.json built-targets
+        # Each architecture's build leaves its own metadata; the other file is absent.
+        mkdir runner
+        jq -cn '[$ARGS.positional[] | {(.): {"containerimage.digest": "sha256:0"}}] | add' \
+            --args $expected_cells > "runner/bake-metadata-${job##*-}.json"
+        run _run_plan_step "$job" "$step" "$builds" "$scopes"
+        cells="$expected_cells"
+        case "$step" in
+            Compute*|Generate*|Emit*) [[ "$status" -ne 0 ]] || cells=$(_delivered_cells "$step") ;;
+        esac
+        if [[ "$status" -ne 0 || "$(cat "$PLAN_LOG")" != "$expected" || "$cells" != "$expected_cells" ]]; then
+            printf '%s / %s: status %s\n%s\nrequests:\n%s\nexpected:\n%s\ncells: %s\nexpected: %s\n' \
+                "$job" "$step" "$status" "$output" "$(cat "$PLAN_LOG")" "$expected" "$cells" "$expected_cells"
+            return 1
+        fi
+        count=$((count + 1))
+    done < <(_plan_steps)
+    [ "$count" -eq 8 ]
+}
+
+@test "scoped run: a filter on a container left to the matrix is not sent to any bake plan" {
+    _logging_checkout
+    _assert_every_step_requests \
+        "$(_cells wordpress:7.2.0-alpine:true)" \
+        '{"php":{"versions":"8.5.14-fpm-alpine"},"wordpress":{}}' \
+        'latest {"wordpress":{}} wordpress' \
+        'wordpress_new'
+}
+
+@test "scoped run: a container with only a retained version is not requested from the latest plan" {
+    _logging_checkout
+    _assert_every_step_requests \
+        "$(_cells terraform:1.17.2-alpine:false)" \
+        '{"terraform":{"versions":"1.17.2-alpine","flavors":"aws"}}' \
+        'retained {"terraform":{"flavors":"aws","versions":"1.17.2-alpine"}} terraform' \
+        'terraform_new terraform_old'
+}
+
+@test "scoped run: each plan gets its own containers and filters" {
+    _logging_checkout
+    FINAL_BUILDS='["postgres"]' _assert_every_step_requests \
+        "$(_cells debian:trixie:true debian:bookworm:false wordpress:6.9.4-alpine:false postgres:17-alpine:false)" \
+        '{"debian":{},"postgres":{"versions":"17"},"wordpress":{"versions":"6.9.4-alpine"}}' \
+        'latest {"debian":{},"postgres":{"versions":"17"}} debian postgres --include-final-build
+retained {"debian":{},"wordpress":{"versions":"6.9.4-alpine"}} debian wordpress --include-final-build' \
+        'debian_new debian_old postgres_new wordpress_new wordpress_old'
+}
+
+@test "scoped run: global filters reach both plans" {
+    _logging_checkout
+    SCOPE_VERSIONS=1.17 SCOPE_FLAVORS=aws BUILD_SCOPE=alpine _assert_every_step_requests \
+        "$(_cells debian:trixie:true terraform:1.17.2-alpine:false)" '' \
+        'latest - debian --scope-versions=1.17 --scope-flavors=aws --scope=alpine
+retained - terraform --scope-versions=1.17 --scope-flavors=aws --scope=alpine' \
+        'debian_new terraform_new terraform_old'
+}
+
+@test "unscoped run: both plans are requested without a scope map" {
+    _logging_checkout
+    _assert_every_step_requests \
+        "$(_cells debian:trixie:true debian:bookworm:false wordpress:7.2.0-alpine:true)" '' \
+        'latest - debian wordpress
+retained - debian' \
+        'debian_new debian_old wordpress_new'
+}
+
+@test "run without build_all_retained: only the latest plan is requested" {
+    _logging_checkout
+    ALL_RETAINED=false _assert_every_step_requests \
+        "$(_cells debian:trixie:true postgres:17-alpine:false)" '{"debian":{},"postgres":{"versions":"17"}}' \
+        'latest {"debian":{},"postgres":{"versions":"17"}} debian postgres' \
+        'debian_new postgres_new'
+}
+
+@test "the manifest merge publishes both plans, or neither in a dry run" {
+    local dry_run
+    _logging_checkout
+    for dry_run in true false; do
+        rm -f "$PLAN_LOG" "$PLAN_LOG.merge"
+        STEP_DRY_RUN=$dry_run run _run_plan_step bake-merge "$MERGE_STEP" \
+            "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" \
+            '{"debian":{},"wordpress":{"versions":"6.9.4-alpine"}}'
+        [ "$status" -eq 0 ]
+        [ "$(cat "$PLAN_LOG")" = 'latest {"debian":{}} debian
+retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
+        [ "$(cat "$PLAN_LOG.merge")" = "dry_run=$dry_run"$'\n'"dry_run=$dry_run" ]
     done
 }
 
-@test "auto-build.yaml: the retained DockerHub mirror uses the narrowed scope args" {
-    local wf="${PROJECT_ROOT}/.github/workflows/auto-build.yaml"
-    grep -q 'mirror_to_dockerhub "${retained_scope_args\[@\]}" ${BAKE_RETAINED_CONTAINERS}' "$wf"
-    ! grep -q 'mirror_to_dockerhub "${scope_args\[@\]}" ${BAKE_RETAINED_CONTAINERS}' "$wf"
+@test "failed merge: the cells of both plans are recorded as failed" {
+    _logging_checkout
+    STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" \
+        "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" ''
+    [ "$status" -eq 0 ]
+    [ "$(_delivered_cells Emit)" = "debian_new:failure wordpress_new:failure wordpress_old:failure" ]
+}
+
+@test "scoped run: the real generator plans the cells the dispatch asked for" {
+    local older_php older_wp latest_wp older_tf
+    older_php=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/php/variants.yaml")
+    latest_wp=$(yq -r '.versions[0].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
+    older_wp=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
+    older_tf=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/terraform/variants.yaml")
+    _logging_checkout
+    printf '#!/bin/sh\ncd "%s" && exec ./scripts/generate-bake-hcl.sh "$@"\n' "$PROJECT_ROOT" \
+        > scripts/generate-bake-hcl.sh
+    source "${HELPERS_DIR}/variant-utils.sh"
+    source "${HELPERS_DIR}/container-scopes.sh"
+    source "${HELPERS_DIR}/bake-managed.sh"
+
+    local scopes expected builds
+    while IFS='|' read -r scopes expected; do
+        # The cells detection routes to bake for this scope.
+        builds=$(cd "$PROJECT_ROOT" && expand_variants_for_containers "$(jq -c keys <<< "$scopes")" \
+            '{"php":"latest","terraform":"latest","wordpress":"latest"}' '{}' "$scopes" "" "" "" 2>/dev/null)
+        builds=$(cd "$PROJECT_ROOT" && partition_builds "$builds" false true)
+        builds=$(jq -c .bake <<< "$builds")
+
+        run _run_plan_step bake-plan "Compute bake lineage plan" "$builds" "$scopes"
+        echo "$output"
+        [ "$status" -eq 0 ]
+        # The step that writes the lineage files reads the target id and the base.
+        [ "$(jq -r '.[] | "\(.container):\(.tag) \(.target_id) " + (.base_identity
+            | "\(.kind) \(.ref // .supplier.container)")' bake-plan.json)" = "$expected" ]
+    done <<EOF
+{"php":{"versions":"$older_php"},"wordpress":{"versions":"$latest_wp"}}|wordpress:$latest_wp wordpress_${latest_wp//[.-]/_} sibling_target php
+{"wordpress":{"versions":"$older_wp"}}|wordpress:$older_wp wordpress_${older_wp//[.-]/_} sibling_target php
+{"terraform":{"versions":"$older_tf","flavors":"aws"}}|terraform:$older_tf-aws terraform_${older_tf//[.-]/_}_aws external ghcr.io/oorabona/hashicorp/terraform:${older_tf%-alpine}
+EOF
 }
