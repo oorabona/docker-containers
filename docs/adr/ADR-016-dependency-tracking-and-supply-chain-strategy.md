@@ -33,7 +33,7 @@ All major curated-image publishers (Docker Official Images, Chainguard, Bitnami,
 ### 4. Close the genuine direct-dependency gaps in the existing system
 
 Add to `dependency_sources` / `version.sh` (not a new tool):
-- **postgres/paradedb Rust toolchain** — `rustup` currently installs *whatever* stable Rust exists at build time (`postgres/extensions/build/paradedb.Dockerfile`); pin `RUST_VERSION` and track it. **Highest priority** (a stable Rust release can silently break the pgrx build).
+- **postgres/paradedb Rust toolchain** — `rustup` currently installs *whatever* stable Rust exists at build time (`postgres/extensions/build/paradedb.Dockerfile`); pin `RUST_VERSION` and track it. **Highest priority** (a stable Rust release can silently break the pgrx build). **Superseded on 2026-12-22 (#2352):** the build uses the exact toolchain named by ParadeDB's `rust-toolchain.toml` at the built tag, so there is no version of ours to pin or track.
 - **cargo-pgrx** — pinned from ParadeDB's `Cargo.toml` but invisible to monitoring; surface it.
 - **github-runner VS Build Tools** — downloaded from the floating `aka.ms/vs/17/release` URL; pin/track if feasible.
 

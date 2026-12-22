@@ -24,10 +24,9 @@ ARG REMOTE_CR
 ARG MAJOR_VERSION
 ARG EXT_VERSION
 ARG EXT_REPO
-ARG RUST_VERSION
 
 # Validate required build args
-RUN : "${EXT_VERSION:?required}" "${EXT_REPO:?required}" "${RUST_VERSION:?required}"
+RUN : "${EXT_VERSION:?required}" "${EXT_REPO:?required}"
 
 # Critical: disable static CRT linking for musl/pgrx compatibility
 ENV RUSTFLAGS="-C target-feature=-crt-static"
@@ -48,18 +47,24 @@ RUN apk add --no-cache \
     pkgconf \
     llvm-dev
 
-# Install Rust via rustup (required for pgrx)
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "${RUST_VERSION}"
+# Install rustup without a toolchain: ParadeDB's rust-toolchain.toml names the one
+# to use, and it applies to every cargo command run inside the checkout.
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
 ENV PATH="/root/.cargo/bin:${PATH}"
 
-# Download ParadeDB source (before pgrx install to auto-detect version)
+# Download ParadeDB source first: it names both the Rust toolchain and the pgrx version
 WORKDIR /build
 RUN git clone --branch v${EXT_VERSION} --depth 1 \
     https://github.com/${EXT_REPO}.git paradedb
 
+# Install the toolchain named by rust-toolchain.toml. cargo-pgrx has a minimum Rust
+# version, so it must be installed with this toolchain too.
+WORKDIR /build/paradedb
+RUN rustup toolchain install
+
 # Install pgrx - the Rust PostgreSQL extension framework
 # Version is auto-detected from ParadeDB's Cargo.toml to stay in sync
-RUN PGRX_VERSION=$(grep -m1 '^pgrx' /build/paradedb/Cargo.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+') \
+RUN PGRX_VERSION=$(grep -m1 '^pgrx' Cargo.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+') \
     && echo "Detected pgrx version: ${PGRX_VERSION}" \
     && cargo install --locked cargo-pgrx --version "${PGRX_VERSION}"
 
