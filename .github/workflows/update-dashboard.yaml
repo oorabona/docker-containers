@@ -114,6 +114,8 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Read only: saving this copy at the end of the job would replace the
+      # records of any build that finished in the meantime.
       - name: Restore build lineage cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -721,13 +723,6 @@ jobs:
             echo "Deleting stale github-pages artifact: $id"
             gh api --method DELETE "/repos/${{ github.repository }}/actions/artifacts/$id" || true
           done
-
-      - name: Save updated lineage cache (best-effort stats history carry-forward)
-        if: always()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .build-lineage
-          key: build-lineage-${{ github.run_id }}
 
       - name: Save hydrated Trivy scan history cache (#352, distinct key from cache-lineage)
         if: always()
