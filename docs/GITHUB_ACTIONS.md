@@ -336,7 +336,7 @@ Builds a specific container using the universal `make` script with enhanced erro
 - `container`: Container name to build
 - `dockerhub_username`, `dockerhub_token`, `github_token`: Registry credentials
 - `scan_vulnerabilities`: Enable Trivy security scanning (default: `true`)
-- `vulnerability_severity`: Comma-separated severities surfaced in SARIF + dashboard. Default `UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL`. **Advisory only** — Trivy runs `continue-on-error: true`; build is never blocked on findings.
+- `vulnerability_severity`: Comma-separated severities shown in the build log table; the SARIF report always holds every severity. Default `UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL`. **Advisory only** — Trivy runs `continue-on-error: true`; build is never blocked on findings.
 
 **Key Features:**
 - Delegates to universal `make` script with `--bare` mode

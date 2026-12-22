@@ -3325,7 +3325,7 @@ jobs:
             fi
             last_scan="$(date -Iseconds)"
           else
-            echo "::warning::No usable Trivy result for ${CONTAINER}:${TAG} (${ARCH}): this image was not scanned"
+            echo "::warning::No usable Trivy result for ${CONTAINER}:${TAG} (${ARCH})"
           fi
 
           scan_file=".trivy-scan-history/${CONTAINER}-${TAG}-linux-${ARCH}.json"

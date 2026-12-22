@@ -68,7 +68,8 @@ Specific changes (PR implementing this ADR):
   project's stated brand value.
   **Narrowed on 2026-12-22:** both scan jobs leave out vulnerabilities without a published fix. The
   composite action and `SECURITY.md` already did; the bake job did not, and 6,512 of 9,132 open
-  alerts had no fix.
+  alerts had no fix. GitHub marks those alerts as fixed at the image's next scan, although the
+  package is unchanged; an alert opens again once a fix is published.
 - SARIF uploads are approximately 30% larger (more rules + results). Accepted: the upload step
   already runs `continue-on-error: true`; size increase has no operational impact on builds.
 - Code Scanning indexing lag for non-CRITICAL alerts is longer. **The mitigation described here — a
