@@ -1,0 +1,50 @@
+name: Delete Docker Hub Tags
+
+# The daily cleanup keeps a tag whose name looks current, even when its image is
+# stale. This deletes such tags by name, once GHCR no longer serves their digest.
+on:
+  workflow_dispatch:
+    inputs:
+      container:
+        description: 'Container name'
+        required: true
+        type: string
+      tags:
+        description: 'Tags to delete, separated by spaces or line breaks'
+        required: true
+        type: string
+      dry_run:
+        description: 'Check the tags without deleting them'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  packages: read
+
+concurrency:
+  group: cleanup-registry
+  cancel-in-progress: false
+
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/master'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Delete the named tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          CONTAINER: ${{ inputs.container }}
+          TAGS: ${{ inputs.tags }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          # -d '' reads every line; read then returns 1 at the end of the input.
+          read -r -d '' -a tags <<< "${TAGS//$'\r'/}" || true
+          ./scripts/delete-dockerhub-tags.sh "$CONTAINER" "${tags[@]}"

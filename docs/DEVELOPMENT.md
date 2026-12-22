@@ -331,6 +331,7 @@ yq '.extensions.<name>.version' postgres/extensions/config.yaml
 | `upstream-monitor.yaml` | Schedule | Check for upstream updates |
 | `update-dashboard.yaml` | Schedule, manual | Regenerate status dashboard |
 | `cleanup-registry.yaml` | Daily schedule, manual | Clean old images |
+| `delete-dockerhub-tags.yaml` | Manual | Delete named Docker Hub tags whose digest GHCR no longer serves |
 
 ### Manual Workflow Trigger
 
