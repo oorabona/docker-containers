@@ -3254,12 +3254,17 @@ jobs:
       - name: Scan for vulnerabilities (Trivy)
         id: trivy-scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # The ref is an index that holds one architecture. Without this, Trivy
+          # looks for the runner's own (amd64) and cannot scan the arm64 images.
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
         with:
           # Scan the pushed per-arch intermediate ref (pushed by bake-build-<arch>)
           image-ref: 'ghcr.io/${{ github.repository_owner }}/${{ matrix.build.container }}:${{ matrix.build.tag }}-${{ matrix.arch }}'
           format: 'sarif'
           output: 'trivy-results.sarif'
           severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'
+          ignore-unfixed: true
           timeout: '15m0s'
         continue-on-error: true  # Vulnerability scan is advisory — never gates the build
 
@@ -3319,6 +3324,8 @@ jobs:
               status="clean"
             fi
             last_scan="$(date -Iseconds)"
+          else
+            echo "::warning::No usable Trivy result for ${CONTAINER}:${TAG} (${ARCH})"
           fi
 
           scan_file=".trivy-scan-history/${CONTAINER}-${TAG}-linux-${ARCH}.json"

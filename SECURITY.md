@@ -46,7 +46,7 @@ Trivy runs in advisory mode (`continue-on-error: true`) — no severity blocks b
   with:
     container: mycontainer
     scan_vulnerabilities: 'true'                                  # Enable/disable scanning
-    vulnerability_severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'    # Severities surfaced (advisory)
+    vulnerability_severity: 'UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL'    # Severities shown in the build log
 ```
 
 ### CI/CD Security

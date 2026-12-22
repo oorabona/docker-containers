@@ -31,7 +31,7 @@ run_writer() {
 }
 
 run_bake_writer() {
-    CONTAINER=test TAG=latest ARCH=amd64 bash -e -o pipefail ./write-bake-trivy-history.sh
+    CONTAINER=test TAG=latest ARCH="${1:-amd64}" bash -e -o pipefail ./write-bake-trivy-history.sh
 }
 
 scan_file() {
@@ -142,4 +142,30 @@ assert_undated_error_record() {
     run run_bake_writer
     [ "$status" -eq 0 ]
     assert_undated_error_record
+}
+
+@test "bake producer warns when the scan left no usable result, and only then" {
+    local warning='::warning::No usable Trivy result for test:latest (arm64)'
+    local record='.trivy-scan-history/test-latest-linux-arm64.json'
+    local fixture
+
+    # No file, then a truncated one.
+    run run_bake_writer arm64
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$warning" ]
+    [ "$(jq -r .status "$record")" = error ]
+
+    printf '{"runs":[' > trivy-results.sarif
+    run run_bake_writer arm64
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "$warning" ]
+    [ "$(jq -r .status "$record")" = error ]
+
+    for fixture in clean:clean findings:dirty; do
+        cp "$PROJECT_ROOT/tests/fixtures/trivy-sarif-${fixture%:*}.json" trivy-results.sarif
+        run run_bake_writer arm64
+        [ "$status" -eq 0 ]
+        [[ "$output" != *"::warning::"* ]]
+        [ "$(jq -r .status "$record")" = "${fixture#*:}" ]
+    done
 }
