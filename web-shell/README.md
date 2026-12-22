@@ -60,7 +60,7 @@ docker run -d --name web-shell \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SHELL_USER` | `debian` | User for terminal sessions |
-| `SHELL_PASSWORD` | _(locked)_ | Set user password at runtime (required for SSH/sudo) |
+| `SHELL_PASSWORD` | _(locked)_ | Set the user password at runtime (required for SSH password logins) |
 | `TTYD_PORT` | `7681` | Web terminal listen port |
 | `ENABLE_SSH` | `false` | Start SSH daemon on port 2222 |
 | `SSH_PUBLIC_KEY` | _(none)_ | Import SSH authorized key |
@@ -136,17 +136,17 @@ docker run -d -p 7681:7681 -p 2222:2222 \
 ssh -p 2222 debian@localhost
 ```
 
-The image contains no SSH host keys: each container generates its own the first time it starts with `ENABLE_SSH=true`. Restarting a container keeps its keys, recreating it changes them, and SSH clients then warn that the host identification has changed. To keep the same identity, mount a key you generated:
+The image contains no SSH host keys: each container generates its own the first time it starts with `ENABLE_SSH=true`. Restarting a container keeps its keys, recreating it changes them, and SSH clients then warn that the host identification has changed. To keep the same identity, put `/etc/ssh` in a named volume:
 
 ```bash
-ssh-keygen -t ed25519 -N '' -f ./ssh_host_ed25519_key
-sudo chown root:root ./ssh_host_ed25519_key
-
-docker run -d -p 7681:7681 -p 2222:2222 \
+docker run -d -p 2222:2222 \
+  -v web-shell-ssh:/etc/ssh \
   -e ENABLE_SSH=true \
-  -v "$PWD/ssh_host_ed25519_key:/etc/ssh/ssh_host_ed25519_key:ro" \
+  -e SSH_PUBLIC_KEY="ssh-ed25519 AAAA... user@host" \
   ghcr.io/oorabona/web-shell:latest
 ```
+
+The volume also keeps `sshd_config`, so changes to that file in a newer image do not reach it.
 
 ## Health Check
 
@@ -185,7 +185,7 @@ Web Shell is designed as a building block for web hosting platforms, providing b
 ## Security Considerations
 
 - Runs as root for `chpasswd` and `sshd`, but ttyd spawns shells as the configured `SHELL_USER`
-- No default password — set `SHELL_PASSWORD` at runtime (account is locked without it)
+- No default password — set `SHELL_PASSWORD` at runtime (password login is disabled without it, SSH keys still work)
 - SSH listens on port 2222 (non-standard) with root login disabled
 - SSH host keys are generated per container, never shipped in the image
 - For production: use `TTYD_CREDENTIAL` or place behind an auth reverse proxy

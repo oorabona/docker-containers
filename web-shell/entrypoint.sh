@@ -5,7 +5,7 @@ SHELL_USER="${SHELL_USER:?SHELL_USER env var must be set (built into image via E
 TTYD_PORT="${TTYD_PORT:-7681}"
 ENABLE_SSH="${ENABLE_SSH:-false}"
 
-# Set password from environment (required for SSH/sudo access)
+# Set password from environment (required for SSH password logins)
 if [[ -n "${SHELL_PASSWORD:-}" ]]; then
     echo "${SHELL_USER}:${SHELL_PASSWORD}" | chpasswd
 else
@@ -28,7 +28,7 @@ fi
 # Start SSH daemon if enabled
 if [[ "$ENABLE_SSH" == "true" ]]; then
     # The image ships no host keys. This creates the missing ones, so each container
-    # has its own and a mounted key is kept.
+    # has its own and keys kept in a volume are reused.
     ssh-keygen -A
     /usr/sbin/sshd
     echo "SSH server started on port 2222"
