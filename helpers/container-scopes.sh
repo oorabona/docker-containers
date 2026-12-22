@@ -293,6 +293,8 @@ expand_variants_for_containers() {
         fi
         local container_builds
         container_builds=$(list_container_builds "$container" "$version" "$expand_for_container")
+        local available_count
+        available_count=$(echo "$container_builds" | jq 'length')
 
         # Apply scope_versions / scope_flavors filters (legacy inputs, or per-container map)
         if [[ -n "$scope_versions" || -n "$scope_flavors" ]]; then
@@ -330,6 +332,15 @@ expand_variants_for_containers() {
 
         local count
         count=$(echo "$container_builds" | jq 'length')
+
+        # Refuse here, before the builds are split between bake and the matrix:
+        # past that point an engine only sees the containers it was given, so a
+        # filter that matches nothing would drop the container without a trace.
+        if [[ -n "$container_scopes" && -n "$scope_versions$scope_flavors" &&
+              "$available_count" -gt 0 && "$count" -eq 0 ]]; then
+            echo "::error::container_scopes entry $(jq -c --arg c "$container" '{($c): .[$c]}' <<< "$container_scopes") matches no build cell" >&2
+            return 1
+        fi
 
         builds_json=$(echo "$builds_json" | jq -c ". + $container_builds")
         echo "  -> $count build(s)" >&2

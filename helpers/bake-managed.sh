@@ -430,12 +430,11 @@ bake_plan_outputs() {
         | @tsv' <<< "$bake_builds") || return 1
     while IFS=$'\t' read -r container has_latest has_retained; do
         [[ -n "$container" ]] || continue
-        if _bake_container_always_all_versions "$container"; then
-            latest+=("$container")
-            continue
+        if [[ "$has_retained" == "true" ]] && ! _bake_container_always_all_versions "$container"; then
+            retained+=("$container")
+            [[ "$has_latest" == "true" ]] || continue
         fi
-        if [[ "$has_latest" == "true" ]]; then latest+=("$container"); fi
-        if [[ "$has_retained" == "true" ]]; then retained+=("$container"); fi
+        latest+=("$container")
     done <<< "$rows"
 
     local latest_scopes="" retained_scopes=""

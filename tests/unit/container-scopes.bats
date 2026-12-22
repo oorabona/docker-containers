@@ -161,6 +161,27 @@ normalize_json() {
     [ "$(jq -r '.[0].flavor' <<< "$output")" = "full" ]
 }
 
+_expand_scoped() {
+    expand_variants_for_containers '["debian","postgres"]' '{"debian":"12","postgres":"18"}' \
+        '{"debian":false,"postgres":false}' "$1" "" "" ""
+}
+
+@test "container_scopes rejects a version or flavor filter that matches no build cell" {
+    run --separate-stderr _expand_scoped '{"debian":{},"postgres":{"versions":"9.9"}}'
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *'::error::container_scopes entry {"postgres":{"versions":"9.9"}} matches no build cell'* ]]
+
+    run --separate-stderr _expand_scoped '{"debian":{},"postgres":{"flavors":"missing"}}'
+    [ "$status" -eq 1 ]
+    [[ "$stderr" == *'::error::container_scopes entry {"postgres":{"flavors":"missing"}} matches no build cell'* ]]
+}
+
+@test "container_scopes accepts an extensions-only entry as an unfiltered container" {
+    run --separate-stderr _expand_scoped '{"debian":{},"postgres":{"extensions":"vector"}}'
+    [ "$status" -eq 0 ]
+    [ "$(jq -r '[.[].container] | unique | join(" ")' <<< "$output")" = "debian postgres" ]
+}
+
 @test "container_scopes rejects invalid container keys" {
     scopes=$(normalize_container_scopes '{"nonexistent":{}}')
 
