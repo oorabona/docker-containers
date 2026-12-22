@@ -602,9 +602,9 @@ format_summary() {
 
     # Summary line
     if [[ "$total_updates" -eq 0 && "$total_errors" -eq 0 ]]; then
-        echo "✅ No update proposed, ${total_held} waiting."
+        echo "✅ No update proposed, ${total_held} waiting to be 14 days old."
     else
-        echo "Summary: ${total_updates} update(s) available, ${total_held} waiting, ${total_errors} error(s)"
+        echo "Summary: ${total_updates} update(s) available, ${total_held} waiting to be 14 days old, ${total_errors} error(s)"
     fi
     echo ""
 }

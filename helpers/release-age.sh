@@ -34,12 +34,15 @@ RELEASE_AGE_JQ='
 # _release_age_get <url> [curl args...]: body in RELEASE_AGE_BODY.
 # Returns 0 on HTTP 200, 2 on HTTP 404, 1 on anything else.
 _release_age_get() {
-    local url="$1" out
+    local url="$1" out rc=0
     shift
     RELEASE_AGE_BODY=""
-    out=$(curl -sSL --proto-redir '=https' --connect-timeout 10 --max-time 15 \
+    # -f: a retried error page must not end up in front of the final answer.
+    out=$(curl -fsSL --proto-redir '=https' --connect-timeout 10 --max-time 15 \
         --retry 2 --retry-delay 2 --retry-max-time 30 \
-        -w '\n%{http_code}' "$@" "$url" 2>/dev/null) || return 1
+        -w '\n%{http_code}' "$@" "$url" 2>/dev/null) || rc=$?
+    # 22: HTTP error, read below. Anything else may have cut a 200 answer short.
+    [[ "$rc" -eq 0 || "$rc" -eq 22 ]] || return 1
     case "${out##*$'\n'}" in
         200) RELEASE_AGE_BODY="${out%$'\n'*}" ;;
         404) return 2 ;;

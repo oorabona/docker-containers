@@ -40,6 +40,8 @@ if [[ -f "$WEB/$name" ]]; then body=$(<"$WEB/$name"); else code=404; fi
 if [[ "$body" == "HTTP "* ]]; then code="${body#HTTP }"; body=""; fi
 [[ "$out" == /dev/null ]] || printf '%s' "$body"
 if [[ -n "$format" ]]; then printf "${format//%\{http_code\}/$code}"; fi
+[[ ! -f "$WEB/$name.cut" ]] || exit 28
+[[ "$code" -lt 400 ]] || exit 22
 STUB
     printf '#!/bin/sh\nexit 1\n' > "$TEST_TEMP_DIR/bin/gh"
     chmod +x "$TEST_TEMP_DIR/bin/curl" "$TEST_TEMP_DIR/bin/gh"
@@ -287,8 +289,14 @@ JSON
         expect "" "1.1 2027-01-03" "advisories of 1.1 could not be read"
     done
 
-    # The commit of the newest version cannot be found.
+    # A complete-looking answer from a transfer that was cut.
     echo '{}' | serve "osv_$B"
+    touch "$WEB/osv_$B.cut"
+    check
+    expect "" "1.1 2027-01-03" "advisories of 1.1 could not be read"
+    mv "$WEB/osv_$B.cut" "$WEB/unused"
+
+    # The commit of the newest version cannot be found.
     echo "HTTP 404" | serve "${GH}_commits_v1.1"
     check
     expect "" "1.1 2027-01-03" "advisories of 1.1 could not be read"
@@ -324,12 +332,12 @@ JSON
     run "$ROOT/scripts/check-dependency-versions.sh" demo --summary
     [ "$status" -eq 0 ]
     [[ "$output" == *"DEMO_VERSION: 1.1 waits until 2027-01-03"* ]]
-    [[ "$output" == *"No update proposed, 1 waiting."* ]]
+    [[ "$output" == *"No update proposed, 1 waiting to be 14 days old."* ]]
     [[ "${output,,}" != *"up to date"* ]]
 
     github 1.1
     run "$ROOT/scripts/check-dependency-versions.sh" demo --summary
-    [[ "$output" == *"No update proposed, 0 waiting."* ]]
+    [[ "$output" == *"No update proposed, 0 waiting to be 14 days old."* ]]
     [[ "${output,,}" != *"up to date"* ]]
 }
 
