@@ -148,7 +148,7 @@ docker run -d -p 2222:2222 \
 
 Use one volume per container. It keeps everything in `/etc/ssh`, so configuration changes in a newer image do not reach it.
 
-Images published before 2026-12-23 may contain host keys (Debian and Ubuntu variants), which are therefore public. If a volume was created with one of them, start with a new volume.
+Images published before 2026-12-23 may contain host keys (Debian and Ubuntu variants), which are therefore public. If a volume was created with one of them, pull the new image first, then start with a new volume: a new volume copies `/etc/ssh` from the image.
 
 ## Health Check
 

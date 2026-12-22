@@ -119,8 +119,10 @@ layer_report=$(docker save "$image" | python3 -c "$layer_scan" 2>&1) ||
 th_assert_eq "no image layer holds an SSH host key" \
     "$layer_report" "unread layers: 0 - host keys: none"
 
-th_assert_eq "without ENABLE_SSH, no host key is generated" \
-    "$(docker exec "$CONTAINER_NAME" find /etc/ssh -name 'ssh_host_*' 2>&1)" ""
+no_keys_check="a container started without ENABLE_SSH holds no host key"
+if th_capture "$no_keys_check" docker exec "$CONTAINER_NAME" find /etc/ssh -name 'ssh_host_*'; then
+    th_assert_eq "$no_keys_check" "$TH_OUTPUT" ""
+fi
 
 client_dir=$(mktemp -d) || exit 1
 ssh-keygen -q -t ed25519 -N '' -f "$client_dir/id"
@@ -129,11 +131,13 @@ ssh-keygen -q -t ed25519 -N '' -f "$client_dir/id"
 printf '#!/bin/sh\nprintf "%%s\\n" "$TEST_PASSWORD"\n' > "$client_dir/askpass"
 chmod 700 "$client_dir/askpass"
 
-# The process id keeps a container left by an earlier run from being tested.
-first="${CONTAINER_NAME}-ssh1-$$"
-second="${CONTAINER_NAME}-ssh2-$$"
-recreated="${CONTAINER_NAME}-ssh3-$$"
-volume="${CONTAINER_NAME}-ssh-$$"
+# Unique names keep a container or volume left by an earlier run from being used.
+run_id="$$-$RANDOM$RANDOM"
+first="${CONTAINER_NAME}-ssh1-$run_id"
+second="${CONTAINER_NAME}-ssh2-$run_id"
+recreated="${CONTAINER_NAME}-ssh3-$run_id"
+read_only="${CONTAINER_NAME}-ssh4-$run_id"
+volume="${CONTAINER_NAME}-ssh-$run_id"
 
 ssh_containers=()
 cleanup_ssh() {
@@ -218,12 +222,12 @@ th_assert_eq "SSH_PUBLIC_KEY lets the shell user log in" "$(key_login "$first")"
 th_assert_eq "SHELL_PASSWORD lets the shell user log in" \
     "$(password_login "$second" "$password")" "$shell_user"
 
-shadow_mode=$(docker exec "$first" stat -c %a /etc/shadow)
-if docker exec "$first" test -e /etc/rocky-release; then
-    th_assert_eq "/etc/shadow is readable by root only" "$shadow_mode" "400"
-else
-    th_assert_matches "/etc/shadow is closed to other users" "$shadow_mode" '^[0-7]*0$'
-fi
+# "<distribution> <owner id> <mode>"
+shadow_state=$(docker exec "$first" sh -c '. /etc/os-release && echo "$ID $(stat -c "%u %a" /etc/shadow)"')
+case "$shadow_state" in
+    rocky*) th_assert_eq "/etc/shadow is readable by root only" "$shadow_state" "rocky 0 400" ;;
+    *) th_assert_matches "/etc/shadow is closed to other users" "$shadow_state" '^[a-z]+ 0 [0-7]+0$' ;;
+esac
 
 # A password set in a container that has no SHELL_PASSWORD lasts until its next start.
 docker exec "$first" sh -c 'echo "$1" | chpasswd' _ "$shell_user:$password"
@@ -236,6 +240,8 @@ if docker restart -t 1 "$first" >/dev/null; then
         th_assert_contains "without SHELL_PASSWORD, a start disables password login" \
             "$(password_login "$first" "$guess")" "Permission denied"
     done
+    th_assert_eq "without SHELL_PASSWORD, the password field is *" \
+        "$(docker exec "$first" grep -o "^$shell_user:[^:]*" /etc/shadow)" "$shell_user:*"
 else
     th_fail "a container with SSH restarts" "docker restart failed"
 fi
@@ -246,8 +252,25 @@ th_assert_eq "a volume on /etc/ssh keeps the host keys of a recreated container"
     "$(served_host_keys "$recreated")" "$second_keys"
 th_assert_eq "SSH_PUBLIC_KEY works with the volume" "$(key_login "$recreated")" "$shell_user"
 
+# On a read-only filesystem the password cannot be disabled.
+refusal=$(timeout 60 docker run --rm --read-only -e ENABLE_SSH=true "$image" 2>&1)
+th_assert_ne "SSH does not start when the password cannot be disabled" "$?" "0"
+th_assert_contains "the refusal to start SSH is explained" "$refusal" "not starting SSH"
+
+ssh_containers+=("$read_only")
+docker run -d --read-only --name "$read_only" "$image" >/dev/null
+sleep 3
+th_assert_cmd_contains "without SSH, the terminal still starts" '"token"' \
+    docker exec "$read_only" curl -fsS --retry 5 --retry-connrefused http://localhost:7681/token
+th_assert_not_contains "a password that stays is not reported as disabled" \
+    "$(docker logs "$read_only" 2>&1)" "password login disabled"
+
 cleanup_ssh
-th_assert_eq "the SSH tests leave no container or volume" \
-    "$({ docker ps -a --format '{{.Names}}'; docker volume ls -q; } | grep -E -- "-ssh[0-9]?-$$\$")" ""
+if inventory=$(docker ps -a --format '{{.Names}}' && docker volume ls -q); then
+    th_assert_eq "the SSH tests leave nothing behind" \
+        "$(grep -F -- "-$run_id" <<<"$inventory"; ls -d "$client_dir" 2>/dev/null)" ""
+else
+    th_fail "the SSH tests leave nothing behind" "could not list containers and volumes"
+fi
 
 th_summary
