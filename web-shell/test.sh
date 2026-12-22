@@ -134,7 +134,10 @@ volume="${CONTAINER_NAME}-ssh-$$"
 
 ssh_containers=()
 cleanup_ssh() {
-    [ "${#ssh_containers[@]}" -eq 0 ] || docker stop -t 1 "${ssh_containers[@]}" >/dev/null 2>&1
+    local name
+    for name in "${ssh_containers[@]}"; do
+        docker rm -f "$name" >/dev/null 2>&1
+    done
     docker volume rm "$volume" >/dev/null 2>&1
     rm -f "$client_dir"/{id,id.pub,askpass}
     rmdir "$client_dir"
@@ -145,7 +148,7 @@ trap cleanup_ssh EXIT
 start_ssh() {
     local name=$1
     shift
-    docker run -d --rm --name "$name" -p 127.0.0.1::2222 -e ENABLE_SSH=true "$@" "$image" \
+    docker run -d --name "$name" -p 127.0.0.1::2222 -e ENABLE_SSH=true "$@" "$image" \
         >/dev/null && ssh_containers+=("$name")
 }
 
@@ -162,7 +165,7 @@ served_host_keys() {
         keys=$(ssh-keyscan -T 2 -t rsa,ecdsa,ed25519 -p "$(ssh_port "$1")" 127.0.0.1 2>/dev/null |
             awk '!/^#/ {print $2, $3}' | sort)
         [ -n "$keys" ] && { printf '%s\n' "$keys"; return 0; }
-        docker inspect "$1" >/dev/null 2>&1 || return 1  # it exited: --rm removed it
+        [ "$(docker inspect --format '{{.State.Running}}' "$1" 2>/dev/null)" = true ] || return 1
         sleep 1
     done
     return 1
