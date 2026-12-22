@@ -21,9 +21,9 @@ On Debian and Ubuntu, installing `openssh-server` generates the machine's host k
 
 SSH is off by default. With `ENABLE_SSH=true`, every container started from the same image presented the same host key, and anyone could extract the private half and impersonate the server.
 
-**Affected:** `1.7.7`, `latest`, `1.7.7-ubuntu` and `latest-ubuntu` published before 2026-12-23, when SSH is enabled.
+**Affected:** `1.7.7`, `latest`, `1.7.7-ubuntu` and `latest-ubuntu` pulled before 05:10 UTC on 22 December 2026, when SSH is enabled.
 
-The single-architecture tags from June (`1.7.7-amd64`, `1.7.7-arm64`, `1.7.7-ubuntu-amd64`, `1.7.7-ubuntu-arm64`) have the same problem and are no longer rebuilt. Use the multi-arch tags instead.
+Docker Hub also has single-architecture tags from June (`1.7.7-amd64`, `1.7.7-arm64`, `1.7.7-ubuntu-amd64`, `1.7.7-ubuntu-arm64`) with the same problem, and those are not rebuilt. Use the multi-arch tags instead.
 
 **What to do:** pull the new image and recreate the container. SSH clients will warn that the host identification has changed, which is expected this once; `ssh-keygen -R <host>` clears the old entry. If `/etc/ssh` is in a volume, that volume contains the exposed keys, so start with a new one after pulling.
 
