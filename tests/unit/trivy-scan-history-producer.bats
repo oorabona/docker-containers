@@ -143,3 +143,17 @@ assert_undated_error_record() {
     [ "$status" -eq 0 ]
     assert_undated_error_record
 }
+
+@test "bake producer warns when an image was not scanned, and only then" {
+    run run_bake_writer
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning::No usable Trivy result for test:latest (amd64): this image was not scanned"* ]]
+    assert_undated_error_record
+
+    cp "$PROJECT_ROOT/tests/fixtures/trivy-sarif-findings.json" trivy-results.sarif
+    run run_bake_writer
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"::warning::"* ]]
+    run jq -e '.status == "dirty" and .alert_count == 2' "$(scan_file)"
+    [ "$status" -eq 0 ]
+}
