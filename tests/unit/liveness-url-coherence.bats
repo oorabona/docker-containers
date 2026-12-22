@@ -50,7 +50,7 @@ _dockerfile_urls_for() {
 # Dockerfile constructs: ${RESTY_OPENSSL_URL_BASE}/openssl-${RESTY_OPENSSL_VERSION}.tar.gz
 # Where RESTY_OPENSSL_URL_BASE = "https://www.openssl.org/source" (ARG default)
 # Config liveness_url: https://www.openssl.org/source/openssl-3.5.6.tar.gz
-#
+# Config liveness_url: https://www.openssl.org/source/openssl-<version>.tar.gz
 # Mutation caught: changing the liveness_url in config to a different URL
 # (e.g., openssl-3.5.5.tar.gz or different hostname) would fail this test.
 # ---------------------------------------------------------------------------
