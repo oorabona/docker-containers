@@ -13,7 +13,6 @@ ARG REMOTE_CR=ghcr.io/oorabona
 # Ensure root for package installation (some base images set a non-root USER)
 USER root
 
-ARG VERSION
 ARG TARGETARCH
 
 @@LABELS@@
@@ -45,6 +44,10 @@ RUN echo "runner ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/runner \
 RUN groupadd -f docker && usermod -aG docker runner
 
 WORKDIR /home/runner/actions-runner
+
+# Every RUN after an ARG is cached per value of it, so VERSION is declared below
+# the OS packages: runner versions then share those layers.
+ARG VERSION
 
 # Runner agent — pre-downloaded by prepare-build-context.sh into the build context
 # (avoids network issues inside BuildKit containers hitting GitHub CDN)

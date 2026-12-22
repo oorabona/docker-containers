@@ -234,3 +234,26 @@ Compose capabilities, `no-new-privileges`, read-only root filesystems and
 HEALTHCHECKs are properties of each tested deployment profile, not a repository-wide
 rule: the compose files are documentation, and several containers document their
 runtime in `examples/` instead.
+
+## #2338 — No separate deps image for github-runner
+
+On 2026-11-19 a retained `ubuntu-2404-dev` amd64 build hit the 60-minute job
+limit because `archive.ubuntu.com` was slow. Two larger changes were considered
+and not adopted (#2345): publishing the OS packages as a `github-runner-deps`
+image, and building the retained versions through Bake.
+
+- **The slowness did not come back.** From 2026-11-20 to 2026-12-21, 13 master runs
+  built 208 Linux github-runner legs. The longest took 17 minutes and none failed.
+- **There is little to save.** At normal mirror speed the apt steps take about
+  40 seconds (base) to 90 seconds (dev) per leg. A deps image adds a container to
+  build, scan, mirror and retain, and a new failure point for every Linux variant.
+- **The layers can already be shared.** `ARG VERSION` stood above the OS packages, so
+  each runner version had its own copy of identical layers. It is now declared
+  below them.
+
+apt `Acquire::Retries` and `Acquire::http::Timeout` were left out: the timeout
+applies to a stalled connection, not to a slow one, and the file would ship in the
+published image.
+
+Reconsider when a Linux github-runner leg takes more than 30 minutes because of its
+apt steps.
