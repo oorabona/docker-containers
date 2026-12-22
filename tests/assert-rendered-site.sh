@@ -285,6 +285,19 @@ registry_button_count=$(python3 "${EXTRACTOR}" count --class registry-btn "${DAS
 [[ ${registry_button_count} -eq 0 ]] \
   || fail "${DASHBOARD_PAGE} must not contain elements whose class list contains \"registry-btn\"; found ${registry_button_count}"
 
+# The link to the image list and the list go together: a site published without
+# the list must not link to it.
+if [[ -f "${SITE_DIR}/images.json" ]]; then
+  image_list_href=$(python3 "${EXTRACTOR}" attribute href --id image-list-link "${DASHBOARD_PAGE}") \
+    || fail 'the dashboard does not link to the images.json it is published with'
+  [[ ${image_list_href} == /docker-containers/images.json ]] \
+    || fail "the dashboard links to ${image_list_href} instead of its images.json"
+else
+  image_list_links=$(python3 "${EXTRACTOR}" count --id image-list-link "${DASHBOARD_PAGE}") \
+    || fail "could not count the image list links in ${DASHBOARD_PAGE}"
+  [[ ${image_list_links} -eq 0 ]] || fail 'dashboard links to a missing images.json'
+fi
+
 dashboard_text=$(python3 "${EXTRACTOR}" text "${DASHBOARD_PAGE}") \
   || fail 'could not extract rendered dashboard text'
 assert_text_present "${dashboard_text}" \

@@ -31,6 +31,8 @@ on:
       - "*.md"
       - "*/README.md"
       - "generate-dashboard.sh"
+      - "scripts/generate-images-json.sh"
+      - "scripts/publish-images-json.sh"
       - "scripts/snapshot-stats.sh"
       - "scripts/collect-stats-snapshot.sh"
       - "scripts/commit-stats-snapshot.sh"
@@ -610,6 +612,12 @@ jobs:
         run: |
           chmod +x scripts/verify-dashboard-data.sh
           scripts/verify-dashboard-data.sh docs/site/_data/containers.yml
+
+      - name: Write the machine-readable image list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GHCR_CACHE_DIR: ${{ github.workspace }}/.ghcr-cache
+        run: ./scripts/publish-images-json.sh docs/site/_data/containers.yml docs/site/images.json
 
       - name: Check dependency versions
         env:
