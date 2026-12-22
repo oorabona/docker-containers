@@ -6,7 +6,8 @@
 # Usage:
 #   docker build -f paradedb.Dockerfile \
 #     --build-arg MAJOR_VERSION=17 \
-#     --build-arg EXT_VERSION=0.21.8 \
+#     --build-arg EXT_VERSION=0.28.3 \
+#     --build-arg EXT_REPO=paradedb/paradedb \
 #     -t paradedb-builder .
 #
 # Output: /output/ contains files to extract via docker cp
@@ -60,7 +61,7 @@ RUN git clone --branch v${EXT_VERSION} --depth 1 \
 # Install the toolchain named by rust-toolchain.toml. cargo-pgrx has a minimum Rust
 # version, so it must be installed with this toolchain too.
 WORKDIR /build/paradedb
-RUN rustup toolchain install
+RUN rustup toolchain install --no-self-update
 
 # Install pgrx - the Rust PostgreSQL extension framework
 # Version is auto-detected from ParadeDB's Cargo.toml to stay in sync
