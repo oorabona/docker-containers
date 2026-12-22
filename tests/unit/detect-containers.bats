@@ -204,38 +204,47 @@ assert_extension_scope() {
     [ ! -e "$PROJECT_ROOT/upstream-backtick-executed" ]
 }
 
+# Prints every "<container>:<os>:<variant>" cell, so that a lost or repeated one shows.
 _expanded_cells() {
     output_value_from "$EXPAND_VARIANTS_OUTPUT" builds \
-        | jq -r '[.[] | "\(.container):\(.os // "linux")"] | unique | join(" ")'
+        | jq -r '[.[] | "\(.container):\(.os // "linux"):\(.variant)"] | sort | join(" ")'
 }
 
 @test "detection fails when a container_scopes filter matches no build cell" {
-    local filter
-    for filter in '{"versions":"0.0.1"}' '{"flavors":"missing"}'; do
-        CONTAINER_SCOPES="{\"php\":$filter,\"wordpress\":{}}" run_expand_variants_step \
-            '{"php":"latest","wordpress":"latest"}' "$PROJECT_ROOT" '["php","wordpress"]'
-        [ "$status" -ne 0 ]
-        [[ "$output" == *'::error::container_scopes: the versions/flavors filter of php matches no build cell'* ]]
-        [ ! -s "$EXPAND_VARIANTS_OUTPUT" ]
+    local filter scope
+    for scope in "" windows; do
+        for filter in '{"versions":"0.0.1"}' '{"flavors":"missing"}'; do
+            BUILD_SCOPE="$scope" CONTAINER_SCOPES="{\"github-runner\":{},\"wordpress\":$filter}" run_expand_variants_step \
+                '{"github-runner":"latest","wordpress":"latest"}' "$PROJECT_ROOT" '["github-runner","wordpress"]'
+            [ "$status" -ne 0 ]
+            [ "$(grep '::error::' <<< "$output")" = "::error::container_scopes: the versions/flavors filter of wordpress matches no build cell" ]
+            [ ! -s "$EXPAND_VARIANTS_OUTPUT" ]
+        done
     done
 }
 
-@test "a global scope may leave out a container whose own version filter is valid" {
-    local version
-    version=$(yq -r '.versions[0].tag' "$PROJECT_ROOT/wordpress/variants.yaml")
-    BUILD_SCOPE=windows CONTAINER_SCOPES="{\"github-runner\":{},\"wordpress\":{\"versions\":\"$version\"}}" \
-        run_expand_variants_step '{"github-runner":"latest","wordpress":"latest"}' "$PROJECT_ROOT" '["github-runner","wordpress"]'
-    [ "$status" -eq 0 ]
-    [ "$(_expanded_cells)" = "github-runner:windows" ]
+@test "a global scope may leave out a container whose own filter is valid" {
+    local version filter
+    version=$(yq -r '.versions[0].tag' "$PROJECT_ROOT/terraform/variants.yaml")
+    for filter in "{\"versions\":\"$version\"}" '{"flavors":"aws"}'; do
+        BUILD_SCOPE=windows CONTAINER_SCOPES="{\"github-runner\":{},\"terraform\":$filter}" run_expand_variants_step \
+            '{"github-runner":"latest","terraform":"latest"}' "$PROJECT_ROOT" '["github-runner","terraform"]'
+        [ "$status" -eq 0 ]
+        [ "$(_expanded_cells)" = "github-runner:windows:windows-ltsc2022-base github-runner:windows:windows-ltsc2022-dev" ]
+    done
 }
 
-@test "a global version filter may leave out one of the containers" {
+@test "a global version or flavor filter may leave out one of the containers" {
     local version
-    version=$(yq -r '.versions[0].tag' "$PROJECT_ROOT/wordpress/variants.yaml")
-    SCOPE_VERSIONS="$version" \
-        run_expand_variants_step '{"php":"latest","wordpress":"latest"}' "$PROJECT_ROOT" '["php","wordpress"]'
+    version=$(yq -r '.versions[0].tag' "$PROJECT_ROOT/terraform/variants.yaml")
+    SCOPE_VERSIONS="$version" SCOPE_FLAVORS="" \
+        run_expand_variants_step '{"php":"latest","terraform":"latest"}' "$PROJECT_ROOT" '["php","terraform"]'
     [ "$status" -eq 0 ]
-    [ "$(_expanded_cells)" = "wordpress:linux" ]
+    [ "$(_expanded_cells)" = "terraform:linux:aws terraform:linux:azure terraform:linux:base terraform:linux:full terraform:linux:gcp" ]
+    SCOPE_VERSIONS="" SCOPE_FLAVORS=aws \
+        run_expand_variants_step '{"php":"latest","terraform":"latest"}' "$PROJECT_ROOT" '["php","terraform"]'
+    [ "$status" -eq 0 ]
+    [ "$(_expanded_cells)" = "terraform:linux:aws" ]
 }
 
 @test "changed declared extension version scopes and forces that extension" {

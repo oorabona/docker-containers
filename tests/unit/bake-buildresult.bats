@@ -672,11 +672,13 @@ _cells() {
 }
 
 # Writes to the file "step-env" the NAME=value pairs a step receives, following its
-# references to the resolver (by the resolver's own id), to the detection's cells and
-# to the job's environment. Any other expression must be listed as irrelevant here.
+# references to the resolver and to the manifest merge (by those steps' own ids), to
+# the detection's cells, to the event, to the registry and to the job's environment. Any other
+# expression must be listed as irrelevant here.
 _step_env() {
-    local name expression output resolver_id
+    local name expression output resolver_id merge_id
     resolver_id=$(jq -r '.id // ""' <<< "$2")
+    merge_id=$(_workflow_step bake-merge "$MERGE_STEP" | jq -r '.id // ""')
     : > step-env
     while IFS=$'\t' read -r name expression; do
         case "$expression" in
@@ -691,6 +693,9 @@ _step_env() {
             "\${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}")
                 expression=$([[ "$FINAL_BUILDS" != '[]' ]] && echo true || echo false)
                 ;;
+            "\${{ steps.${merge_id:-none}.outcome }}") expression="${STEP_MERGE_OUTCOME:-success}" ;;
+            "\${{ github.event_name == 'pull_request' && 'true' || 'false' }}") expression=false ;;
+            'ghcr.io/${{ github.repository_owner }}') expression=ghcr.io/oorabona ;;
             '${{ env.'*' }}')
                 output="${expression#*env.}"
                 output="${output%' }}'}"
@@ -698,8 +703,8 @@ _step_env() {
                 ;;
             *'${{'*)
                 case "$name" in
-                    # Set by _run_plan_step, or unused by the plans.
-                    IS_PR|MERGE_OUTCOME|REMOTE_CR|DOCKERHUB_USERNAME|PR_TAG_SUFFIX|REBUILD) continue ;;
+                    # Pull request tags, the replaced mirror's login, the cache choice.
+                    PR_TAG_SUFFIX|DOCKERHUB_USERNAME|REBUILD) continue ;;
                     *) echo "unresolved: $name=$expression" >&2; return 1 ;;
                 esac
                 ;;
@@ -707,6 +712,8 @@ _step_env() {
         printf '%s=%s\0' "$name" "$expression" >> step-env
     done < <(jq -r '.env // {} | to_entries[] | [.key, .value] | @tsv' <<< "$1")
 }
+
+MERGE_STEP="Canonical GHCR manifest merge (strict, fail-closed)"
 
 # Runs one step of a job in the current directory. CONTAINER_SCOPES starts as the
 # dispatched map, like the job-level variable a step sees unless it overrides it.
@@ -717,15 +724,19 @@ _run_plan_step() {
     resolver=$(_workflow_step "$job" "Resolve bake container names")
     definition=$(_workflow_step "$job" "$step")
     [[ -n "$resolver" && -n "$definition" ]] || return 90
+    # After a failed step, Actions only runs the steps whose condition is always().
+    [[ "${STEP_MERGE_OUTCOME:-success}" == "success" \
+        || "$(jq -r '.if // ""' <<< "$definition")" == 'always()' ]] || return 94
     mkdir -p runner
     export CONTAINER_SCOPES="$scopes" GITHUB_OUTPUT=outputs RUNNER_TEMP="$PWD/runner" \
-        BUILD_ALL_RETAINED="${ALL_RETAINED:-true}" REMOTE_CR=ghcr.io/oorabona \
-        IS_PR=false DRY_RUN="${STEP_DRY_RUN:-false}" DOCKER_NO_CACHE=false \
-        MERGE_OUTCOME="${STEP_MERGE_OUTCOME:-success}"
+        BUILD_ALL_RETAINED="${ALL_RETAINED:-true}" \
+        DRY_RUN="${STEP_DRY_RUN:-false}" DOCKER_NO_CACHE=false
     : > outputs
     _step_env "$resolver" '{}' || return 91
     mapfile -d '' -t step_env < step-env
-    env "${step_env[@]}" bash -c "$(jq -r .run <<< "$resolver")" >/dev/null || return 92
+    env "${step_env[@]}" bash -c "$(jq -r .run <<< "$resolver")" > resolver-log || return 92
+    # The dispatched scopes stay out of the job log.
+    [[ ! -s resolver-log ]] || return 95
     _step_env "$definition" "$resolver" || return 93
     mapfile -d '' -t step_env < step-env
     env "${step_env[@]}" bash -c "$(jq -r .run <<< "$definition")"
@@ -886,15 +897,19 @@ retained - debian' \
         'debian_new postgres_new'
 }
 
-@test "dry run: the manifest merge receives the same two requests" {
+@test "the manifest merge publishes both plans, or neither in a dry run" {
+    local dry_run
     _logging_checkout
-    STEP_DRY_RUN=true run _run_plan_step bake-merge "Canonical GHCR manifest merge (strict, fail-closed)" \
-        "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" \
-        '{"debian":{},"wordpress":{"versions":"6.9.4-alpine"}}'
-    [ "$status" -eq 0 ]
-    [ "$(cat "$PLAN_LOG")" = 'latest {"debian":{}} debian
+    for dry_run in true false; do
+        rm -f "$PLAN_LOG" "$PLAN_LOG.merge"
+        STEP_DRY_RUN=$dry_run run _run_plan_step bake-merge "$MERGE_STEP" \
+            "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" \
+            '{"debian":{},"wordpress":{"versions":"6.9.4-alpine"}}'
+        [ "$status" -eq 0 ]
+        [ "$(cat "$PLAN_LOG")" = 'latest {"debian":{}} debian
 retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
-    [ "$(cat "$PLAN_LOG.merge")" = $'dry_run=true\ndry_run=true' ]
+        [ "$(cat "$PLAN_LOG.merge")" = "dry_run=$dry_run"$'\n'"dry_run=$dry_run" ]
+    done
 }
 
 @test "failed merge: the cells of both plans are recorded as failed" {
@@ -929,12 +944,12 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
         run _run_plan_step bake-plan "Compute bake lineage plan" "$builds" "$scopes"
         echo "$output"
         [ "$status" -eq 0 ]
-        [ "$(jq -r '.[] | "\(.container):\(.tag)"' bake-plan.json)" = "$expected" ]
-        # Read by the step that writes the lineage files.
-        jq -e 'all(.[]; (.target_id | type == "string") and (.base_identity | type == "object"))' bake-plan.json
+        # The step that writes the lineage files reads the target id and the base.
+        [ "$(jq -r '.[] | "\(.container):\(.tag) \(.target_id) " + (.base_identity
+            | "\(.kind) \(.ref // .supplier.container)")' bake-plan.json)" = "$expected" ]
     done <<EOF
-{"php":{"versions":"$older_php"},"wordpress":{"versions":"$latest_wp"}}|wordpress:$latest_wp
-{"wordpress":{"versions":"$older_wp"}}|wordpress:$older_wp
-{"terraform":{"versions":"$older_tf","flavors":"aws"}}|terraform:$older_tf-aws
+{"php":{"versions":"$older_php"},"wordpress":{"versions":"$latest_wp"}}|wordpress:$latest_wp wordpress_${latest_wp//[.-]/_} sibling_target php
+{"wordpress":{"versions":"$older_wp"}}|wordpress:$older_wp wordpress_${older_wp//[.-]/_} sibling_target php
+{"terraform":{"versions":"$older_tf","flavors":"aws"}}|terraform:$older_tf-aws terraform_${older_tf//[.-]/_}_aws external ghcr.io/oorabona/hashicorp/terraform:${older_tf%-alpine}
 EOF
 }

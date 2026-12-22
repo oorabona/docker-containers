@@ -2137,7 +2137,7 @@ jobs:
             final_args=(--include-final-build)
           fi
           # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context).
-          # It is empty when every cell belongs to the retained plan.
+          # It is empty when no container belongs to the latest plan.
           cells_json='[]'
           if [[ -n "$BAKE_CONTAINERS" ]]; then
             # shellcheck disable=SC2086
@@ -2424,7 +2424,7 @@ jobs:
           fi
           bake_latest_file="${RUNNER_TEMP}/bake-amd64-latest.json"
           # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context)
-          # It is empty when every cell belongs to the retained plan.
+          # It is empty when no container belongs to the latest plan.
           if [[ -n "$BAKE_CONTAINERS" ]]; then
             # shellcheck disable=SC2086
             REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=false \
@@ -3012,7 +3012,7 @@ jobs:
           fi
           bake_latest_file="${RUNNER_TEMP}/bake-arm64-latest.json"
           # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context)
-          # It is empty when every cell belongs to the retained plan.
+          # It is empty when no container belongs to the latest plan.
           if [[ -n "$BAKE_CONTAINERS" ]]; then
             # shellcheck disable=SC2086
             REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=false \
@@ -3489,7 +3489,7 @@ jobs:
 
           # Bake defaults to latest-only.  When build_all_retained is true,
           # merge retained cells only for the retained-eligible container subset.
-          # BAKE_CONTAINERS is empty when every cell belongs to the retained plan.
+          # BAKE_CONTAINERS is empty when no container belongs to the latest plan.
           if [[ -z "$BAKE_CONTAINERS" ]]; then
             echo "::notice::no latest version to merge"
           elif [[ "$DRY_RUN" == "true" ]]; then
