@@ -60,7 +60,7 @@ docker run -d --name web-shell \
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SHELL_USER` | `debian` | User for terminal sessions |
-| `SHELL_PASSWORD` | _(locked)_ | Set user password at runtime (required for SSH/sudo) |
+| `SHELL_PASSWORD` | _(locked)_ | Set the user password at runtime (required for SSH password logins) |
 | `TTYD_PORT` | `7681` | Web terminal listen port |
 | `ENABLE_SSH` | `false` | Start SSH daemon on port 2222 |
 | `SSH_PUBLIC_KEY` | _(none)_ | Import SSH authorized key |
@@ -136,6 +136,20 @@ docker run -d -p 7681:7681 -p 2222:2222 \
 ssh -p 2222 debian@localhost
 ```
 
+The image contains no SSH host keys: each container generates its own the first time it starts with `ENABLE_SSH=true`. Restarting a container keeps its keys, recreating it changes them, and SSH clients that know the old keys then warn that the host identification has changed. To keep the same identity, put `/etc/ssh` in a named volume:
+
+```bash
+docker run -d -p 2222:2222 \
+  -v web-shell-ssh:/etc/ssh \
+  -e ENABLE_SSH=true \
+  -e SSH_PUBLIC_KEY="ssh-ed25519 AAAA... user@host" \
+  ghcr.io/oorabona/web-shell:latest
+```
+
+Use one volume per container. It keeps everything in `/etc/ssh`, so configuration changes in a newer image do not reach it.
+
+Images published before 2026-12-23 may contain host keys (Debian and Ubuntu variants), which are therefore public. If a volume was created with one of them, pull the new image first, then start with a new volume: a new volume copies `/etc/ssh` from the image.
+
 ## Health Check
 
 Built-in health check via ttyd token endpoint:
@@ -173,8 +187,9 @@ Web Shell is designed as a building block for web hosting platforms, providing b
 ## Security Considerations
 
 - Runs as root for `chpasswd` and `sshd`, but ttyd spawns shells as the configured `SHELL_USER`
-- No default password — set `SHELL_PASSWORD` at runtime (account is locked without it)
+- No default password — set `SHELL_PASSWORD` at runtime (password login is disabled without it, SSH keys still work)
 - SSH listens on port 2222 (non-standard) with root login disabled
+- SSH host keys are generated per container, never shipped in the image
 - For production: use `TTYD_CREDENTIAL` or place behind an auth reverse proxy
 - Mount TLS certificates for encrypted connections
 - The `--writable` flag enables terminal input — remove for read-only sessions

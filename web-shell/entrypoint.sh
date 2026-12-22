@@ -5,13 +5,19 @@ SHELL_USER="${SHELL_USER:?SHELL_USER env var must be set (built into image via E
 TTYD_PORT="${TTYD_PORT:-7681}"
 ENABLE_SSH="${ENABLE_SSH:-false}"
 
-# Set password from environment (required for SSH/sudo access)
+# Set password from environment (required for SSH password logins)
 if [[ -n "${SHELL_PASSWORD:-}" ]]; then
     echo "${SHELL_USER}:${SHELL_PASSWORD}" | chpasswd
 else
-    # Lock password login if no password provided (key-only or ttyd-only access)
-    passwd -l "${SHELL_USER}" 2>/dev/null || true
-    echo "⚠️  No SHELL_PASSWORD set — password login disabled (use SSH keys or ttyd)"
+    # Disable password login if no password provided (key-only or ttyd-only access).
+    # "*" matches no password. `passwd -l` writes "!", which Alpine's sshd reads as a
+    # locked account and then refuses SSH keys too.
+    if echo "${SHELL_USER}:*" | chpasswd -e; then
+        echo "⚠️  No SHELL_PASSWORD set — password login disabled (use SSH keys or ttyd)"
+    elif [[ "$ENABLE_SSH" == "true" ]]; then
+        echo "Cannot disable the password of ${SHELL_USER}: not starting SSH" >&2
+        exit 1
+    fi
 fi
 
 # Import SSH public key if provided
@@ -25,6 +31,9 @@ fi
 
 # Start SSH daemon if enabled
 if [[ "$ENABLE_SSH" == "true" ]]; then
+    # The image ships no host keys. This creates the missing ones, so each container
+    # has its own and keys kept in a volume are reused.
+    ssh-keygen -A
     /usr/sbin/sshd
     echo "SSH server started on port 2222"
 fi
