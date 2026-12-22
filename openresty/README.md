@@ -286,8 +286,8 @@ This container includes the following pinned dependencies:
 
 **Note on pinned dependencies:**
 
-- **OpenSSL 3.5.10**: Pinned to the OpenSSL 3.5 LTS series (supported to 2030-04-08). Migrated from the EOL 1.1.1w pin after openssl.org removed the 1.1.1w tarball and broke the build (#448). OpenResty's `sess_set_get_cb_yield` patch (version 3.5.5) is applied for Lua coroutine session-callback yield. The daily monitor detects new 3.5.x releases but opens no PR for them: check that the OpenResty patch still applies, then bump by hand.
-- **PCRE2 10.50**: Migrated from EOL PCRE1 8.45 (#453 volet 1). Downloaded from `github.com/PCRE2Project/pcre2/releases` and integrity-verified via SHA256 (`RESTY_PCRE_SHA256`) before extraction. `RESTY_PCRE_VERSION` now refers to a PCRE2 version (PCRE1 is retired). When bumping the version, update both `RESTY_PCRE_VERSION` and `RESTY_PCRE_SHA256` together — they are coupled to the same `.tar.gz` asset. The daily monitor detects new releases but opens no PR for them, because it does not compute the SHA256.
+- **OpenSSL 3.5.10**: Pinned to the OpenSSL 3.5 LTS series (supported to 2030-04-08). Migrated from the EOL 1.1.1w pin after openssl.org removed the 1.1.1w tarball and broke the build (#448). OpenResty's `sess_set_get_cb_yield` patch (version 3.5.5) is applied for Lua coroutine session-callback yield. The daily monitor opens a PR for each new 3.5.x release. If the OpenResty patch no longer applies, the build fails: set `RESTY_OPENSSL_PATCH_VERSION` to a newer patch file.
+- **PCRE2 10.50**: Migrated from EOL PCRE1 8.45 (#453 volet 1). Downloaded from `github.com/PCRE2Project/pcre2/releases` and integrity-verified via SHA256 (`RESTY_PCRE_SHA256`) before extraction. `RESTY_PCRE_VERSION` now refers to a PCRE2 version (PCRE1 is retired). When bumping the version, update both `RESTY_PCRE_VERSION` and `RESTY_PCRE_SHA256` together — they are coupled to the same `.tar.gz` asset. The daily monitor does both in its PRs.
 
 ## Architecture
 

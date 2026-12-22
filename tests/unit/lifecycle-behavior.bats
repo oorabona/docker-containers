@@ -283,7 +283,8 @@ EOF
 # When the workflow bumps dep N, it must find every sibling that declares
 # updates_with: N or tracks_with: N and refuse the auto-PR.
 #
-# Schema polarity (load-bearing): the coupling is declared ON THE SIBLING:
+# Schema polarity (load-bearing): the coupling is declared ON THE SIBLING, as in
+# the fixtures below:
 #   RESTY_PCRE_SHA256.updates_with: RESTY_PCRE_VERSION
 #   RESTY_OPENSSL_PATCH_VERSION.tracks_with: RESTY_OPENSSL_VERSION
 # NOT on the driving dep.  Reading .dependency_sources.${name}.updates_with
@@ -3136,4 +3137,72 @@ EOF
     raw_only_calls=$(grep -cE -- '--output raw 2>/dev/null' "$script" || true)
     [ "$raw_only_calls" -eq 0 ] || \
         { echo "check-dependency-versions.sh still has $raw_only_calls --output raw call(s) — should be 0 after atomic refactor"; return 1; }
+}
+
+# ---------------------------------------------------------------------------
+# Library bumps with a companion build_arg (openresty)
+# These run the workflow's own Prepare and Apply steps on the real config.
+# ---------------------------------------------------------------------------
+
+_run_dep_step() {
+    local body
+    body=$(yq -r ".jobs.\"create-dependency-update-prs\".steps[] | select(.name == \"$1\") | .run" \
+        "$REPO_ROOT/.github/workflows/upstream-monitor.yaml")
+    [ -n "$body" ]
+    (cd "$BATS_TEST_TMPDIR" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash -e -c "$body")
+}
+
+_openresty_bump_fixture() {
+    mkdir -p "$BATS_TEST_TMPDIR/openresty" "$BATS_TEST_TMPDIR/bin"
+    cp "$REPO_ROOT/openresty/config.yaml" "$BATS_TEST_TMPDIR/openresty/config.yaml"
+    export CONTAINER=openresty GITHUB_OUTPUT="$BATS_TEST_TMPDIR/output"
+    UPDATES='[{"name":"RESTY_OPENSSL_VERSION","current":"3.5.10","latest":"3.5.99","change_type":"patch","source_url":"https://example.invalid/o"},{"name":"RESTY_PCRE_VERSION","current":"10.50","latest":"10.99","change_type":"minor","source_url":"https://example.invalid/p"}]'
+    export UPDATES
+    # Serves the PCRE2 archive of the new version only; any other URL is a 404.
+    cat > "$BATS_TEST_TMPDIR/bin/curl" <<'STUB'
+#!/bin/bash
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift ;;
+        https://*) url="$1" ;;
+    esac
+    shift
+done
+[ "$url" = "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.99/pcre2-10.99.tar.gz" ] || exit 22
+[ -z "$SERVE_NOTHING" ] || exit 22
+printf 'pcre2 archive' > "$out"
+STUB
+    chmod +x "$BATS_TEST_TMPDIR/bin/curl"
+}
+
+@test "openresty: OpenSSL and PCRE2 bumps both reach the PR" {
+    _openresty_bump_fixture
+    DEP_INFO="[{\"container\":\"openresty\",\"updates\":$UPDATES}]"
+    export DEP_INFO
+    run _run_dep_step "Prepare dependency updates"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'update_count=2' "$GITHUB_OUTPUT"
+}
+
+@test "openresty: a PCRE2 bump writes the digest of the new archive, an OpenSSL bump keeps its patch" {
+    _openresty_bump_fixture
+    run _run_dep_step "Apply dependency updates"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    local cfg="$BATS_TEST_TMPDIR/openresty/config.yaml"
+    [ "$(yq -r '.build_args.RESTY_PCRE_VERSION' "$cfg")" = "10.99" ]
+    [ "$(yq -r '.build_args.RESTY_PCRE_SHA256' "$cfg")" = "e6330363d2ec41f580c2c32e03b2bc0eb35218906b30a34307ed1cb659b9f6b7" ]
+    [ "$(yq -r '.build_args.RESTY_OPENSSL_VERSION' "$cfg")" = "3.5.99" ]
+    [ "$(yq -r '.build_args.RESTY_OPENSSL_PATCH_VERSION' "$cfg")" = \
+        "$(yq -r '.build_args.RESTY_OPENSSL_PATCH_VERSION' "$REPO_ROOT/openresty/config.yaml")" ]
+}
+
+@test "openresty: the bump step fails when the PCRE2 archive cannot be downloaded" {
+    _openresty_bump_fixture
+    export SERVE_NOTHING=1
+    run _run_dep_step "Apply dependency updates"
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"::error::Cannot download"* ]]
 }

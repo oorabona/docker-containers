@@ -42,8 +42,7 @@ dependency_sources:
   RESTY_OPENSSL_PATCH_VERSION:
     monitor: false
     lifecycle: untracked
-    tracks_with: RESTY_OPENSSL_VERSION
-    reason: "Selects an openresty raw patch file (raw.githubusercontent.com/openresty/openresty/master/patches/openssl-VER-...); must be updated manually alongside RESTY_OPENSSL_VERSION"
+    reason: "Selects an openresty raw patch file (raw.githubusercontent.com/openresty/openresty/master/patches/openssl-VER-...). One patch file serves several OpenSSL releases; the build fails when it no longer applies, and this version must then be updated by hand"
   RESTY_PCRE_VERSION:
     monitor: false
     lifecycle: tracked
@@ -53,14 +52,15 @@ dependency_sources:
     version_extract: "^pcre2-(10\\.[0-9]+)$"
     liveness_url: "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.gz"
     liveness_url_template: "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-{version}/pcre2-{version}.tar.gz"
+    # The monitor writes the SHA256 of the new liveness_url archive to this build_arg.
+    sha256_build_arg: RESTY_PCRE_SHA256
     reason: "PCRE2 10.x (active); tracked for latest patch releases"
     artifact_urls:
       - "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${VERSION}/pcre2-${VERSION}.tar.gz"
   RESTY_PCRE_SHA256:
     monitor: false
     lifecycle: untracked
-    updates_with: RESTY_PCRE_VERSION
-    reason: "SHA256 integrity digest for RESTY_PCRE_VERSION .tar.gz; must be recomputed atomically when bumping RESTY_PCRE_VERSION"
+    reason: "SHA256 of the RESTY_PCRE_VERSION .tar.gz; the monitor recomputes it when it bumps RESTY_PCRE_VERSION"
   LUAROCKS_VERSION:
     lifecycle: tracked
     type: github-release
