@@ -6,8 +6,8 @@ base_image_cache:
   - source: library/ruby
     tags: ["${RUBY_VERSION}-alpine${ALPINE_VERSION}"]
 build_args:
-  RUBY_VERSION: "3.3"
-  ALPINE_VERSION: "3.21"
+  RUBY_VERSION: "3.4"
+  ALPINE_VERSION: "3.24"
   JEKYLL_VERSION: "4.4.1"
   BUNDLER_VERSION: "4.1.2"
   WEBRICK_VERSION: "1.9.2"
