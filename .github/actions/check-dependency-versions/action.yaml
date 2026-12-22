@@ -63,8 +63,7 @@ runs:
         set -e
 
         chmod +x scripts/check-dependency-versions.sh
-        chmod +x helpers/latest-github-release
-        chmod +x helpers/latest-pypi-version
+        chmod +x helpers/latest-github-tag helpers/latest-gitlab-tag
 
         echo "🔍 Checking 3rd party dependency versions..."
 
@@ -80,6 +79,7 @@ runs:
         # Extract containers with updates
         containers_with_updates=$(echo "$dep_info" | jq -c '[.[] | select(.update_count > 0) | .container]')
         total_updates=$(echo "$dep_info" | jq '[.[].update_count] | add // 0')
+        total_held=$(echo "$dep_info" | jq '[.[].held | length] | add // 0')
         total_errors=$(echo "$dep_info" | jq '[.[].errors | length] | add // 0')
 
         echo "📋 Found $total_updates dependency update(s) across $(echo "$containers_with_updates" | jq 'length') container(s)"
@@ -110,9 +110,18 @@ runs:
           if [ "$total_updates" -gt 0 ]; then
             echo "### Updates Available"
             echo ""
-            echo "| Container | Dependency | Current | Latest | Change |"
+            echo "| Container | Dependency | Current | Proposed | Change |"
             echo "|-----------|------------|---------|--------|--------|"
-            echo "$dep_info" | jq -r '.[] | .container as $c | .updates[] | "| \($c) | \(.name) | \(.current) | \(.latest) | \(.change_type) |"'
+            echo "$dep_info" | jq -r '.[] | .container as $c | .updates[] | "| \($c) | \(.name) | \(.current) | \(.latest) | \(.change_type)\(if .advisories then ", clears \(.advisories | length) advisories" else "" end) |"'
+          fi
+
+          if [ "$total_held" -gt 0 ]; then
+            echo ""
+            echo "### Waiting (released less than 14 days ago)"
+            echo ""
+            echo "| Container | Dependency | Current | Newest | Proposed from |"
+            echo "|-----------|------------|---------|--------|---------------|"
+            echo "$dep_info" | jq -r '.[] | .container as $c | .held[] | "| \($c) | \(.name) | \(.current) | \(.latest) | \(.available_on // "release date unknown") |"'
           fi
 
           # Report errors if any

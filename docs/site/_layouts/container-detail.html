@@ -1270,7 +1270,7 @@
             {%- if container_updates.update_count != 1 -%}{%- assign _dep_metric = _dep_metric | append: "s" -%}{%- endif -%}
             {%- assign _dep_metric = _dep_metric | append: " available" -%}
           {%- elsif container_updates -%}
-            {%- assign _dep_metric = "all up to date" -%}
+            {%- assign _dep_metric = "no update proposed" -%}
           {%- else -%}
             {%- assign _dep_metric = dm.monitored | append: " monitored" -%}
           {%- endif -%}
@@ -1286,6 +1286,7 @@
             <div class="disclosure__body">
               <section class="dep-health-section glass" aria-label="Dependency health monitoring"
                        data-dep-updates='{% if container_updates %}{{ container_updates.updates | jsonify }}{% else %}[]{% endif %}'
+                       data-dep-checked="{% if container_updates %}true{% else %}false{% endif %}"
                        data-dep-all='{% assign trackable_deps = dm.deps | where: "status", "monitored" %}{{ trackable_deps | jsonify }}'>
                 <div class="dep-health-header">
                   <i class="ti ti-heartbeat" aria-hidden="true"></i>
@@ -1293,7 +1294,7 @@
                   {% if container_updates and container_updates.update_count > 0 %}
                     <span class="dep-summary-badge dep-badge-warning">{{ container_updates.update_count }} update{% if container_updates.update_count != 1 %}s{% endif %} available</span>
                   {% elsif container_updates %}
-                    <span class="dep-summary-badge dep-badge-ok">all up to date</span>
+                    <span class="dep-summary-badge dep-badge-ok">no update proposed</span>
                   {% else %}
                     <span class="dep-summary-badge dep-badge-neutral">{{ dm.monitored }} monitored</span>
                   {% endif %}
@@ -1318,7 +1319,7 @@
                       <tr>
                         <th>Dependency</th>
                         <th>Current</th>
-                        <th>Latest</th>
+                        <th>Proposed</th>
                         <th>Type</th>
                       </tr>
                     </thead>
@@ -1369,7 +1370,7 @@
                 <details class="dep-uptodate-details">
                   <summary class="dep-uptodate-summary">
                     <i class="ti ti-check" aria-hidden="true"></i>
-                    Up-to-date dependencies
+                    No update proposed
                   </summary>
                   <div class="dep-uptodate-list">
                     {% assign deps_arr = up_to_date_deps | split: "||" %}

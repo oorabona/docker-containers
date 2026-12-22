@@ -350,6 +350,7 @@ EOF
     cp "$HELPERS_DIR/logging.sh" "$TEST_TEMP_DIR/helpers/logging.sh"
     cp "$HELPERS_DIR/collect-lines.sh" "$TEST_TEMP_DIR/helpers/collect-lines.sh"
     cp "$HELPERS_DIR/artifact-utils.sh" "$TEST_TEMP_DIR/helpers/artifact-utils.sh"
+    cp "$HELPERS_DIR/release-age.sh" "$TEST_TEMP_DIR/helpers/release-age.sh"
 
     cat > "$TEST_TEMP_DIR/helpers/latest-gitlab-tag" <<EOF
 #!/usr/bin/env bash
@@ -392,6 +393,7 @@ EOF
     cp "$HELPERS_DIR/logging.sh" "$TEST_TEMP_DIR/helpers/logging.sh"
     cp "$HELPERS_DIR/collect-lines.sh" "$TEST_TEMP_DIR/helpers/collect-lines.sh"
     cp "$HELPERS_DIR/artifact-utils.sh" "$TEST_TEMP_DIR/helpers/artifact-utils.sh"
+    cp "$HELPERS_DIR/release-age.sh" "$TEST_TEMP_DIR/helpers/release-age.sh"
 
     cat > "$TEST_TEMP_DIR/helpers/latest-gitlab-tag" <<'EOF'
 #!/usr/bin/env bash

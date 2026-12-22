@@ -45,6 +45,7 @@ dependency_sources:
     gem: jekyll-sitemap
   JEKYLL_VERSION:
     lifecycle: tracked
+    main_software: true
     type: rubygems
     gem: jekyll
 value_proposition: Jekyll runtime with native build deps pre-installed. Multi-version retention tracks Jekyll upstream daily.

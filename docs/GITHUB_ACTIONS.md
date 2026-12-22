@@ -321,8 +321,9 @@ Checks 3rd party dependency versions against upstream releases (GitHub Releases 
 
 **Key Features:**
 - Config-driven: reads `dependency_sources` section from each container's config.yaml
-- Supports GitHub releases, GitHub tags, and PyPI as sources
-- Postgres special case: delegates to `version-extension.sh`
+- Supports GitHub releases, GitHub tags, GitLab tags, PyPI and RubyGems as sources
+- Proposes a version once it is 14 days old, or at once when the pinned version has an advisory on osv.dev that the newest version no longer has (`helpers/release-age.sh`). The newest version that still waits is listed under `held` in the JSON and in the run summary, with the day it becomes eligible. `main_software: true` on a dependency and the GitLab source skip the wait
+- Postgres special case: reads `postgres/extensions/config.yaml`
 - Pre-flight validation warns about unregistered build_args (INV-05)
 - Writes GITHUB_STEP_SUMMARY with update table
 

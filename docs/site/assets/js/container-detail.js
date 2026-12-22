@@ -236,10 +236,10 @@
         if (relevantUpdates.length > 0) {
           badge.className = 'dep-summary-badge dep-badge-warning';
           badge.textContent = relevantUpdates.length + ' update' + (relevantUpdates.length !== 1 ? 's' : '') + ' available';
-        } else if (data.updates.length > 0 || relevantMonitored.length > 0) {
-          // We have update data and this variant has no updates
+        } else if (data.section.dataset.depChecked === 'true') {
+          // The check ran and proposes nothing for this variant
           badge.className = 'dep-summary-badge dep-badge-ok';
-          badge.textContent = 'all up to date';
+          badge.textContent = 'no update proposed';
         } else {
           badge.className = 'dep-summary-badge dep-badge-neutral';
           badge.textContent = relevantMonitored.length + ' monitored';
