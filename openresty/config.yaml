@@ -12,10 +12,10 @@ base_image_cache:
 artifact_url: "https://openresty.org/download/openresty-${UPSTREAM_VERSION}.tar.gz"
 build_args:
   RESTY_IMAGE_TAG: "latest"
-  RESTY_OPENSSL_VERSION: "3.5.6"
+  RESTY_OPENSSL_VERSION: "3.5.10"
   RESTY_OPENSSL_PATCH_VERSION: "3.5.5"
-  RESTY_PCRE_VERSION: "10.47"
-  RESTY_PCRE_SHA256: "c08ae2388ef333e8403e670ad70c0a11f1eed021fd88308d7e02f596fcd9dc16"
+  RESTY_PCRE_VERSION: "10.50"
+  RESTY_PCRE_SHA256: "6b82c13aec938cc8187e31d067277160ebd2262524c3ecd2dbf392511d623e4d"
   LUAROCKS_VERSION: "3.13.0"
   NGX_PROXY_CONNECT_VERSION: "0.0.7"
   RESTY_J: "4"
@@ -36,7 +36,7 @@ dependency_sources:
     version_extract: "^openssl-(3\\.5\\.[0-9]+)$"
     supported_until: "2030-04-08"
     supported_until_source: "https://www.openssl.org/policies/releasestrat.html"
-    liveness_url: "https://www.openssl.org/source/openssl-3.5.6.tar.gz"
+    liveness_url: "https://www.openssl.org/source/openssl-3.5.10.tar.gz"
     liveness_url_template: "https://www.openssl.org/source/openssl-{version}.tar.gz"
     reason: "OpenSSL 3.5 LTS (EOL 2030-04-08); pinned to 3.5.x — monitors patch releases within LTS line only"
   RESTY_OPENSSL_PATCH_VERSION:
@@ -51,7 +51,7 @@ dependency_sources:
     repo: PCRE2Project/pcre2
     tag_filter: "^pcre2-10\\."
     version_extract: "^pcre2-(10\\.[0-9]+)$"
-    liveness_url: "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.47/pcre2-10.47.tar.gz"
+    liveness_url: "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.gz"
     liveness_url_template: "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-{version}/pcre2-{version}.tar.gz"
     reason: "PCRE2 10.x (active); tracked for latest patch releases"
     artifact_urls:
