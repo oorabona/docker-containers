@@ -703,6 +703,18 @@ _declared_base_ref_has_nested_image_path() {
 }
 
 # ---------------------------------------------------------------------------
+# Whether the selected bake target of an internal container is the image a base
+# reference names. A scoped build can select an older version: that target is not
+# what ":latest" names, so the registry supplies the base. Bake contexts and
+# --cells base identities both use this decision. A container without a selected
+# target is left to the caller.
+# ---------------------------------------------------------------------------
+_selected_target_provides_ref() {
+    local container="$1" ref="$2"
+    [[ "$ref" != *:latest || "${_EC_first_target_is_latest[$container]:-true}" == "true" ]]
+}
+
+# ---------------------------------------------------------------------------
 # Return the lineage supplier object for the selected bake target of an
 # internal container.  --cells is architecture-independent, so platform is
 # deliberately absent; the lineage writer adds it for its per-platform record.
@@ -809,7 +821,8 @@ _declared_base_identity() {
         internal_container=""
     fi
 
-    if [[ -n "$internal_container" ]]; then
+    if [[ -n "$internal_container" ]] && \
+            _selected_target_provides_ref "$internal_container" "$substituted_ref"; then
         local supplier
         supplier=$(_declared_base_supplier "$internal_container" "$substituted_ref") || return 1
         jq -cn --argjson supplier "$supplier" '{kind:"sibling_target",supplier:$supplier}'
@@ -1200,9 +1213,6 @@ _resolve_cell_base_ref() {
 # bake passes the key unchanged. A key that ends in ":latest" is never found, and
 # the image is pulled from the registry instead. Other tags are kept.
 #
-# A scoped build can select an older version of the dependency. That target is
-# not what ":latest" names, so no context is emitted and the registry supplies it.
-#
 # DEFECT 2 FIX: passes is_inline through to _resolve_cell_base_ref so that
 # template cells' FROM is extracted from in-memory content.
 # ---------------------------------------------------------------------------
@@ -1234,9 +1244,7 @@ _contexts_for_cell() {
             local dep_target_id
             dep_target_id=$(jq -r --arg d "$dep" '.[$d] // ""' <<< "$dep_target_ids_json") || dep_target_id=""
             [[ -n "$dep_target_id" ]] || continue
-            if [[ "$base_ref" == *:latest && "${_EC_first_target_is_latest[$dep]:-false}" != "true" ]]; then
-                continue
-            fi
+            _selected_target_provides_ref "$dep" "$base_ref" || continue
             ctx=$(jq -cn --argjson base "$ctx" --arg k "${base_ref%:latest}" \
                 --arg v "target:${dep_target_id}" '$base + {($k): $v}')
         fi

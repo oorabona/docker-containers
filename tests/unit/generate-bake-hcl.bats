@@ -1541,32 +1541,42 @@ YAML
     [ "$wp_ctx_key" = "ghcr.io/oorabona/php" ]
 }
 
-@test "retained wordpress versions are all built on the latest php target" {
-    local latest
-    _run_generator php
-    [ "$status" -eq 0 ]
-    latest=$(jq -r '.target | keys[0]' <<< "$output")
-
-    _run_generator --all-retained wordpress php
-    [ "$status" -eq 0 ]
-    jq -e --arg target "target:$latest" '
-        [.target | to_entries[] | select(.key | startswith("wordpress_")) | .value.contexts]
-        | length > 1 and all(.[]; . == {"ghcr.io/oorabona/php": $target})' <<< "$output"
+# Prints, for each wordpress target of a bake document, its PHP_TAG and contexts.
+_wordpress_php_wiring() {
+    jq -c '.target | to_entries[] | select(.key | startswith("wordpress_"))
+        | [.value.args.PHP_TAG, .value.contexts // {}]' | sort -u
 }
 
-@test "a build scoped to an older php does not supply php:latest to wordpress" {
-    local older
-    _run_generator --cells --all-retained php
-    [ "$status" -eq 0 ]
-    older=$(jq -r 'first(.[] | select(.is_latest_version | not)) | .tag' <<< "$output")
-    [[ -n "$older" && "$older" != "null" ]]
+@test "wordpress targets map php:latest to the latest php target, with or without a scope" {
+    local latest_tag latest_target expected scope
+    latest_tag=$(yq -r '.versions[0].tag' "${PROJECT_ROOT}/php/variants.yaml")
+    latest_target="php_${latest_tag//[.-]/_}"
+    expected='["latest",{"ghcr.io/oorabona/php":"target:'"$latest_target"'"}]'
 
-    _run_generator --all-retained --container-scopes "{\"php\":{\"versions\":\"$older\"}}" wordpress php
+    for scope in '{}' \
+            "{\"php\":{\"versions\":\"$latest_tag\"}}" \
+            '{"wordpress":{"versions":"'"$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")"'"}}'; do
+        _run_generator --all-retained --container-scopes "$scope" wordpress php
+        [ "$status" -eq 0 ]
+        jq -e --arg target "$latest_target" '.target | has($target)' <<< "$output"
+        [ "$(_wordpress_php_wiring <<< "$output")" = "$expected" ]
+    done
+}
+
+@test "a build scoped to an older php leaves php:latest to the registry in both modes" {
+    local older scope
+    older=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/php/variants.yaml")
+    scope="{\"php\":{\"versions\":\"$older\"}}"
+
+    _run_generator --all-retained --container-scopes "$scope" wordpress php
     [ "$status" -eq 0 ]
-    jq -e '
-        (.target | keys | map(select(startswith("php_"))) | length) == 1
-        and ([.target | to_entries[] | select(.key | startswith("wordpress_")) | .value.contexts // {}]
-             | length > 0 and all(.[]; . == {}))' <<< "$output"
+    jq -e --arg target "php_${older//[.-]/_}" '.target | has($target)' <<< "$output"
+    [ "$(_wordpress_php_wiring <<< "$output")" = '["latest",{}]' ]
+
+    _run_generator --cells --all-retained --container-scopes "$scope" wordpress php
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '.[] | select(.container == "wordpress") | .base_identity' <<< "$output" | sort -u)" = \
+        '{"kind":"external","ref":"ghcr.io/oorabona/php:latest"}' ]
 }
 
 # ---------------------------------------------------------------------------
@@ -1780,15 +1790,11 @@ YAML
     ' | head -1)
     [[ "$tag_prefix" == example.test/x/wordpress:* ]]
 
-    # contexts key must use the override
-    local ctx_key
-    ctx_key=$(echo "$output" | jq -r '
-        .target | to_entries[]
-        | select(.key | startswith("wordpress_"))
-        | select(.value.contexts != null)
-        | .value.contexts | keys[0]
-    ' | head -1)
-    [ "$ctx_key" = "example.test/x/php" ]
+    # the contexts key must use the override and name the php target
+    echo "$output" | jq -e '
+        (.target | keys | map(select(startswith("php_")))) as $php
+        | [.target | to_entries[] | select(.key | startswith("wordpress_")) | .value.contexts]
+        | . == [{"example.test/x/php": "target:\($php[0])"}]'
 
     # No REMOTE_CR bake variable in the document
     local has_remote_cr_var
