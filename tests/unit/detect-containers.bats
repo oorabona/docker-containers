@@ -258,10 +258,14 @@ _expanded_cells() {
     [ "$(output_value force_extension_builds)" = "true" ]
 }
 
-@test "changed declared rust version scopes and forces that extension" {
+@test "removing a declared rust version scopes and forces that extension" {
     make_classifier_workspace
     workspace="$CLASSIFIER_WORKSPACE"
-    yq -i '.extensions.paradedb.rust_version = "999.0.0-test"' "$workspace/postgres/extensions/config.yaml"
+    yq -i '.extensions.paradedb.rust_version = "1.100.0"' "$workspace/postgres/extensions/config.yaml"
+    git -C "$workspace" commit -qam "baseline with a rust version"
+    TEST_BASE_SHA=$(git -C "$workspace" rev-parse HEAD)
+    TEST_HEAD_SHA="$TEST_BASE_SHA"
+    yq -i 'del(.extensions.paradedb.rust_version)' "$workspace/postgres/extensions/config.yaml"
     run_find_containers_step "postgres/extensions/config.yaml" "$workspace"
 
     [ "$status" -eq 0 ]

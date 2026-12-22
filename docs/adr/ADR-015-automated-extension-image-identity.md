@@ -45,7 +45,7 @@ The hash would cover *declared* inputs (package names, floating refs) while the 
 
 Rationale: (B) delivers the autonomy the requirement actually needs — no manual bump, no check, automatic rebuild on input change — and its only gap (a pure Alpine-toolchain micro-drift not reflected in the hash) is low-impact (the extension still works; it's just not on the newest toolchain) and is largely covered by the existing base-digest-drift plus a periodic backstop. (A)'s full bit-reproducibility is a large, complex project (per-arch hashing, resolved-closure locks, resolve-before-skip cost) for a marginal gain over (B)+base-drift+periodic. If bit-level reproducibility ever becomes a hard requirement, (A) is documented here and is a strict superset of (B).
 
-**Ship now:** only the Rust toolchain pin (the concrete, correct win). The `build_revision` work is **not merged** (it carries the rejected manual/check model) but is **retained as reference** for (B)'s threading — see Reuse.
+**Ship now:** only the Rust toolchain pin (the concrete, correct win; removed on 2026-12-22 by #2352, since ParadeDB's tag names its toolchain, so `rust_version` is no longer an input). The `build_revision` work is **not merged** (it carries the rejected manual/check model) but is **retained as reference** for (B)'s threading — see Reuse.
 
 ## Reuse map (what (B) builds on)
 

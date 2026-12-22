@@ -200,7 +200,8 @@ extension_scope_for_changes() {
         fi
 
         # Adding/removing/renaming extensions, changing any shared config, or
-        # changing an extension field other than version/rust_version cannot be
+        # changing an extension field other than version/rust_version (no longer
+        # declared, still read from an earlier config) cannot be
         # attributed safely.  Flavor composition is intentionally excluded: it
         # changes final images but does not require recompiling extensions.
         if ! jq -e --argjson previous "$previous_json" '
