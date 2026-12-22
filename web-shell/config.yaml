@@ -112,8 +112,9 @@ distros:
     shell_user: user
     user_exists: false
     shell_packages: [sudo]
-    # EPEL required for jq on Rocky — pre_install runs before main package install
-    pre_install: "dnf install -y epel-release"
+    # pre_install runs before main package install. The upgrade brings in the security
+    # updates released since the base image was built; EPEL is required for jq.
+    pre_install: "dnf upgrade -y --setopt=install_weak_deps=False && dnf install -y epel-release"
     packages:
       editors: [vim-minimal, nano]
       file-tools: [tree, file, less, findutils]
