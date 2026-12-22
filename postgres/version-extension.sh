@@ -52,11 +52,18 @@ get_ext_configured_version() {
     yq -r ".extensions.${ext_name}.version // \"\"" "$CONFIG_FILE"
 }
 
-# Get latest release version from GitHub API
+# Get the regex of releases this image cannot adopt (empty when none)
+get_ext_excluded_releases() {
+    local ext_name="$1"
+    yq -r ".extensions.${ext_name}.excluded_releases // \"\"" "$CONFIG_FILE"
+}
+
+# Get latest release version from GitHub API, skipping excluded releases
 # Delegates to helpers/latest-github-release which handles semver sorting
 get_github_latest_version() {
     local repo="$1"
-    "$SCRIPT_DIR/../helpers/latest-github-release" "$repo" --strip-v 2>/dev/null || echo ""
+    local excluded="$2"
+    "$SCRIPT_DIR/../helpers/latest-github-release" "$repo" --strip-v --exclude "$excluded" 2>/dev/null || echo ""
 }
 
 # List all extensions
@@ -76,8 +83,11 @@ get_extension_version() {
         error "Extension '$ext_name' not found in config"
     fi
 
+    local excluded
+    excluded=$(get_ext_excluded_releases "$ext_name")
+
     local latest_version
-    latest_version=$(get_github_latest_version "$repo")
+    latest_version=$(get_github_latest_version "$repo" "$excluded")
 
     if [[ -z "$latest_version" ]]; then
         error "Could not fetch latest version for $ext_name from $repo"
@@ -111,8 +121,10 @@ get_all_versions() {
     for ext in $(list_extensions); do
         local repo
         repo=$(get_ext_repo "$ext")
+        local excluded
+        excluded=$(get_ext_excluded_releases "$ext")
         local latest
-        latest=$(get_github_latest_version "$repo" 2>/dev/null || echo "")
+        latest=$(get_github_latest_version "$repo" "$excluded" 2>/dev/null || echo "")
         local configured
         configured=$(get_ext_configured_version "$ext")
 
