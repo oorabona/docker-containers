@@ -163,6 +163,7 @@ gh workflow run recreate-manifests.yaml -f container=postgres
 | `validate-version-scripts.yaml` | PR (version.sh changes) | Validate version.sh scripts can run |
 | `sync-dockerhub-readme.yaml` | push (README changes) | Sync README.md to Docker Hub descriptions |
 | `cleanup-registry.yaml` | schedule (daily), workflow_dispatch | Delete old GHCR images per retention policy |
+| `delete-dockerhub-tags.yaml` | workflow_dispatch | Delete named Docker Hub tags whose digest GHCR no longer serves; dry run by default |
 
 ## Composite Actions
 
