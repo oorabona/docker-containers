@@ -1056,7 +1056,7 @@ _bake_target_reachable_froms() {
                         "$target_id" "$ref" "$froms" >&2
                     false
                 fi
-                ! jq -e --arg ref "$ref" 'has($ref)' <<< "$contexts" >/dev/null
+                jq -e --arg ref "${ref%:latest}" 'has($ref) | not' <<< "$contexts" >/dev/null || false
                 ;;
             sibling_target)
                 supplier=$(jq -ce '.supplier' <<< "$identity") || false
@@ -1066,7 +1066,7 @@ _bake_target_reachable_froms() {
                         "$target_id" "$ref" "$froms" >&2
                     false
                 fi
-                [ "$(jq -r --arg ref "$ref" '.[$ref] // empty' <<< "$contexts")" = "target:$(jq -r '.bake_target_id' <<< "$supplier")" ]
+                [ "$(jq -r --arg ref "${ref%:latest}" '.[$ref] // empty' <<< "$contexts")" = "target:$(jq -r '.bake_target_id' <<< "$supplier")" ]
                 ;;
             no_external_base)
                 ;;
@@ -1511,12 +1511,12 @@ YAML
 
 # ---------------------------------------------------------------------------
 # F3+concrete-key — wordpress→php consumer contexts key is CONCRETE
-# (ghcr.io/oorabona/php:…), not a ${REMOTE_CR} token. (MG13)
+# (ghcr.io/oorabona/php), not a ${REMOTE_CR} token. (MG13)
 # Without the absolute-path fix, _resolve_cell_base_ref doubled the path →
 # empty base ref → no contexts. Without the concrete-key fix the key would
 # carry the unresolved "${REMOTE_CR}" token instead of the registry hostname.
 # ---------------------------------------------------------------------------
-@test "F3+concrete — wordpress contexts key is concrete ghcr.io ref, no \${ token, maps to php target" {
+@test "F3+concrete — wordpress contexts key is the php ref without :latest, maps to php target" {
     _run_generator wordpress php
     [ "$status" -eq 0 ]
 
@@ -1527,8 +1527,8 @@ YAML
 
     # At least one wordpress target must have a contexts key that:
     #   a) maps to target:php_*
-    #   b) the key starts with "ghcr.io/oorabona/php:" (concrete, not a token)
-    #   c) the key contains no "${" literal token
+    #   b) the key is concrete (no "${" token) and has no ":latest": BuildKit drops
+    #      that tag before the lookup, so a key that keeps it is never found
     local wp_ctx_key
     wp_ctx_key=$(echo "$output" | jq -r '[
         .target | to_entries[]
@@ -1538,9 +1538,102 @@ YAML
         | select(.value | startswith("target:php_"))
         | .key
     ] | first // ""')
-    [[ -n "$wp_ctx_key" ]]
-    [[ "$wp_ctx_key" == ghcr.io/oorabona/php:* ]]
-    [[ "$wp_ctx_key" != *'${'* ]]
+    [ "$wp_ctx_key" = "ghcr.io/oorabona/php" ]
+}
+
+# Prints one line per php or wordpress target of a bake document: its id, and for
+# wordpress its PHP_TAG and contexts.
+_php_wordpress_plan() {
+    jq -c '.target | to_entries | sort_by(.key)[]
+        | if .key | startswith("wordpress_")
+          then [.key, .value.args.PHP_TAG, .value.contexts // {}] else [.key] end'
+}
+
+# Prints one line per wordpress cell of a --cells plan: its id and base.
+_wordpress_cell_bases() {
+    jq -c 'sort_by(.target_id)[] | select(.container == "wordpress")
+        | [.target_id, .base_identity.kind,
+           .base_identity.ref // .base_identity.supplier.textual_ref,
+           .base_identity.supplier.bake_target_id]'
+}
+
+# Prints the bake target ids of the versions a container declares, latest first.
+_declared_target_ids() {
+    yq -r '.versions[].tag' "${PROJECT_ROOT}/$1/variants.yaml" | sed "s/[.-]/_/g; s/^/$1_/"
+}
+
+@test "wordpress targets use the latest php target, with or without a scope" {
+    local -a php wp
+    mapfile -t php < <(_declared_target_ids php)
+    mapfile -t wp < <(_declared_target_ids wordpress)
+    [ "${#php[@]}" -gt 1 ]
+    [ "${#wp[@]}" -gt 1 ]
+    local php_latest_tag wp_older_tag
+    php_latest_tag=$(yq -r '.versions[0].tag' "${PROJECT_ROOT}/php/variants.yaml")
+    wp_older_tag=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
+
+    local scope php_ids wp_ids id plan cells
+    for scope in none php wordpress; do
+        php_ids="${php[*]}" wp_ids="${wp[*]}"
+        local -a args=(--all-retained)
+        case "$scope" in
+            php)
+                php_ids="${php[0]}"
+                args+=(--container-scopes "{\"php\":{\"versions\":\"$php_latest_tag\"}}")
+                ;;
+            wordpress)
+                wp_ids="${wp[1]}"
+                args+=(--container-scopes "{\"wordpress\":{\"versions\":\"$wp_older_tag\"}}")
+                ;;
+        esac
+        plan=$(
+            for id in $php_ids; do printf '["%s"]\n' "$id"; done | sort
+            for id in $wp_ids; do
+                printf '["%s","latest",{"ghcr.io/oorabona/php":"target:%s"}]\n' "$id" "${php[0]}"
+            done | sort
+        )
+        cells=$(for id in $wp_ids; do
+            printf '["%s","sibling_target","ghcr.io/oorabona/php:latest","%s"]\n' "$id" "${php[0]}"
+        done | sort)
+
+        _run_generator "${args[@]}" wordpress php
+        [ "$status" -eq 0 ]
+        [ "$(_php_wordpress_plan <<< "$output")" = "$plan" ]
+
+        _run_generator --cells "${args[@]}" wordpress php
+        [ "$status" -eq 0 ]
+        [ "$(_wordpress_cell_bases <<< "$output")" = "$cells" ]
+    done
+
+    # php is only a dependency here
+    _run_generator --cells --all-retained wordpress
+    [ "$status" -eq 0 ]
+    [ "$(_wordpress_cell_bases <<< "$output")" = "$(for id in "${wp[@]}"; do
+        printf '["%s","sibling_target","ghcr.io/oorabona/php:latest","%s"]\n' "$id" "${php[0]}"
+    done | sort)" ]
+}
+
+@test "a build scoped to an older php leaves php:latest to the registry in both modes" {
+    local -a php wp
+    mapfile -t php < <(_declared_target_ids php)
+    mapfile -t wp < <(_declared_target_ids wordpress)
+    [ "${#wp[@]}" -gt 1 ]
+    local older scope id
+    older=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/php/variants.yaml")
+    scope="{\"php\":{\"versions\":\"$older\"}}"
+
+    _run_generator --all-retained --container-scopes "$scope" wordpress php
+    [ "$status" -eq 0 ]
+    [ "$(_php_wordpress_plan <<< "$output")" = "$(
+        printf '["%s"]\n' "${php[1]}"
+        for id in "${wp[@]}"; do printf '["%s","latest",{}]\n' "$id"; done | sort
+    )" ]
+
+    _run_generator --cells --all-retained --container-scopes "$scope" wordpress php
+    [ "$status" -eq 0 ]
+    [ "$(_wordpress_cell_bases <<< "$output")" = "$(for id in "${wp[@]}"; do
+        printf '["%s","external","ghcr.io/oorabona/php:latest",null]\n' "$id"
+    done | sort)" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -1645,11 +1738,11 @@ YAML
     php_targets=$(echo "$bake_out" | jq '[.target | to_entries[] | select(.key | startswith("php_"))] | length')
     [ "$php_targets" -gt 0 ]
 
-    # wordpress target still carries a contexts map (base-ref to php dep)
-    local wp_has_contexts
-    wp_has_contexts=$(echo "$bake_out" | jq \
-        '[.target | to_entries[] | select(.key | startswith("wordpress_")) | select(.value.contexts != null)] | length')
-    [ "$wp_has_contexts" -gt 0 ]
+    # every wordpress target maps its base to the php target of this document
+    echo "$bake_out" | jq -e '
+        (.target | keys | map(select(startswith("php_")))) as $php
+        | [.target | to_entries[] | select(.key | startswith("wordpress_")) | .value.contexts]
+        | . == [{"ghcr.io/oorabona/php": "target:\($php[0])"}]'
 
     # --cells wordpress must NOT include php
     _run_generator --cells wordpress
@@ -1754,15 +1847,11 @@ YAML
     ' | head -1)
     [[ "$tag_prefix" == example.test/x/wordpress:* ]]
 
-    # contexts key must use the override
-    local ctx_key
-    ctx_key=$(echo "$output" | jq -r '
-        .target | to_entries[]
-        | select(.key | startswith("wordpress_"))
-        | select(.value.contexts != null)
-        | .value.contexts | keys[0]
-    ' | head -1)
-    [[ "$ctx_key" == example.test/x/php:* ]]
+    # the contexts key must use the override and name the php target
+    echo "$output" | jq -e '
+        (.target | keys | map(select(startswith("php_")))) as $php
+        | [.target | to_entries[] | select(.key | startswith("wordpress_")) | .value.contexts]
+        | . == [{"example.test/x/php": "target:\($php[0])"}]'
 
     # No REMOTE_CR bake variable in the document
     local has_remote_cr_var
