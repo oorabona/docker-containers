@@ -215,8 +215,9 @@ release_age_decide() {
     RELEASE_AGE_VERSION="" RELEASE_AGE_TAG="" RELEASE_AGE_CLEARED="[]"
     RELEASE_AGE_HELD="" RELEASE_AGE_HELD_UNTIL="" RELEASE_AGE_ERRORS=()
 
-    # From the highest version down to the first one old enough. The versions
-    # below that one are only checked for a missing date, without a request.
+    # From the highest version down to the first one old enough. Below
+    # that one, a version the list gave without a date is reported; the date of
+    # a tag, which needs a request, is not looked up.
     while IFS=$'\t' read -r version tag date; do
         _release_age_version_gt "$version" "$pin" || break
         if [[ "$exempt" == "true" ]]; then
