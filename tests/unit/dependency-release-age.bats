@@ -44,7 +44,8 @@ if [[ -n "$format" ]]; then printf "${format//%\{http_code\}/$code}"; fi
 [[ "$code" -lt 400 ]] || exit 22
 STUB
     printf '#!/bin/sh\nexit 1\n' > "$TEST_TEMP_DIR/bin/gh"
-    chmod +x "$TEST_TEMP_DIR/bin/curl" "$TEST_TEMP_DIR/bin/gh"
+    cp "$TEST_TEMP_DIR/bin/gh" "$TEST_TEMP_DIR/bin/git"
+    chmod +x "$TEST_TEMP_DIR/bin/"{curl,gh,git}
     export WEB PATH="$TEST_TEMP_DIR/bin:$PATH"
     RELEASE_AGE_NOW=$(jq -rn --arg t "$NOW" '$t | fromdateiso8601')
     export RELEASE_AGE_NOW
@@ -158,11 +159,11 @@ expect() {
     commit jq-1.6 $A
     commit jq-1.7 cccccccccccccccccccccccccccccccccccccccc
     commit jq-1.8 $B
-    advisories $A OSV-1 OSV-2
+    advisories $A OSV-1 OSV-2 OSV-3
     advisories $B OSV-2
     check
     expect "1.6>1.8" "" ""
-    [ "$(jq -c '.[0].updates[0].advisories' <<< "$RESULT")" = '["OSV-1"]' ]
+    [ "$(jq -c '.[0].updates[0].advisories' <<< "$RESULT")" = '["OSV-1","OSV-3"]' ]
 
     # Without an aged release, and with a pinned version that left the list.
     releases jq-1.8 2026-12-20T00:00:00Z
@@ -193,6 +194,15 @@ expect() {
         check
         expect "" "" ""
     done
+}
+
+@test "a version older than the pinned one is not a fallback for a young one" {
+    gem 4.1.2
+    echo '[{"number":"4.1.3","prerelease":false,"created_at":"2026-12-20T00:00:00.000Z"},
+           {"number":"4.1.1","prerelease":false,"created_at":"2026-01-01T00:00:00.000Z"}]' \
+        | serve rubygems.org_api_v1_versions_demo.json
+    check
+    expect "" "4.1.3 2027-01-03" ""
 }
 
 @test "the main software of an image does not wait, but still needs its assets" {
@@ -259,6 +269,9 @@ JSON
     check
     expect "1.0>1.1" "1.2 2027-01-03" ""
     [ "$(jq -r '.[0].updates[0].source_url' <<< "$RESULT")" = "https://github.com/acme/demo/tree/demo-1.1" ]
+    echo '{"published_at":"2026-01-01T00:00:00Z","prerelease":true}' | serve "${GH}_releases_tags_demo-1.2"
+    check
+    expect "1.0>1.1" "" ""
 }
 
 @test "a repository that publishes only tags is dated by its commits" {
@@ -303,6 +316,14 @@ JSON
     [ "$(jq '.[0].held[0].available_on' <<< "$RESULT" | jq -r type)" = null ]
 }
 
+@test "a missing date is reported even below the proposed version" {
+    pypi 1.0
+    echo '{"releases":{"1.2":[{"yanked":false,"upload_time_iso_8601":"2026-01-01T00:00:00Z"}],"1.1":[{"yanked":false}]}}' \
+        | serve pypi.org_pypi_demo_json
+    check
+    expect "1.0>1.2" "" "release date of 1.1 is unknown"
+}
+
 @test "RubyGems: pre-releases are skipped, and an advisory of the pinned gem lifts the wait" {
     gem 4.1.1
     serve rubygems.org_api_v1_versions_demo.json <<'JSON'
@@ -333,7 +354,7 @@ JSON
     done
 
     advisories $A OSV-1
-    for answer in "HTTP 503" '{"next_page_token":"x"}' '{"code":3,"message":"unavailable"}' '{"vulns":false}' ""; do
+    for answer in "HTTP 503" '{"next_page_token":"x"}' '{"code":3,"message":"unavailable"}' '{"vulns":false}' '{"vulns":[{}]}' ""; do
         echo "$answer" | serve "osv_$B"
         check
         expect "" "1.1 2027-01-03" "advisories of 1.1 could not be read"
@@ -372,7 +393,7 @@ JSON
     echo '[{"name":"v1.1.0"}]' | serve "${GH}_tags"
     commit v1.1.0 $B
     local answer
-    for answer in "HTTP 503" '{"message":"unexpected"}' '[{"tag_name"' ""; do
+    for answer in "HTTP 503" '{"message":"unexpected"}' '[{"tag_name"' '[{"tag_name":"v1.1.0"}]' ""; do
         echo "$answer" | serve "${GH}_releases"
         check
         expect "" "" "GitHub API error"

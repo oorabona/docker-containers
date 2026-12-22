@@ -83,6 +83,7 @@ release_age_list_github_release() {
     rows=$(jq -r --arg re "$RELEASE_AGE_TAG_REGEX" --arg ex "$exclude" "$RELEASE_AGE_JQ"'
         ("" | test($ex)) as $valid_regex
         | if type == "array" then .[] else error("not a list") end
+        | if [.prerelease, .draft] | all(type == "boolean") then . else error("no status") end
         | select(.prerelease == false and .draft == false)
         | select(.tag_name | test($re))
         | [(.tag_name | sub("^[^0-9]*"; "")), .tag_name, ([.published_at] | newest_epoch)]
@@ -154,7 +155,8 @@ _release_age_version_gt() {
     [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]
 }
 
-# _release_age_tag_date <owner/repo> <tag>: epoch or "unknown" in RELEASE_AGE_DATE.
+# _release_age_tag_date <owner/repo> <tag>: epoch, "unknown", or "prerelease"
+# in RELEASE_AGE_DATE.
 # The commit dates a tag only when GitHub answers that the tag has no release.
 _release_age_tag_date() {
     local repo="$1" tag rc=0 field=".published_at"
@@ -167,7 +169,7 @@ _release_age_tag_date() {
         _release_age_github "repos/${repo}/commits/${tag}" || rc=$?
     fi
     [[ "$rc" -eq 0 ]] || return 0
-    RELEASE_AGE_DATE=$(jq -r "$RELEASE_AGE_JQ [$field] | newest_epoch" <<< "$RELEASE_AGE_BODY" 2>/dev/null) \
+    RELEASE_AGE_DATE=$(jq -r "$RELEASE_AGE_JQ if .prerelease == true then \"prerelease\" else [$field] | newest_epoch end" <<< "$RELEASE_AGE_BODY" 2>/dev/null) \
         || RELEASE_AGE_DATE="unknown"
 }
 
@@ -213,16 +215,22 @@ release_age_decide() {
     RELEASE_AGE_VERSION="" RELEASE_AGE_TAG="" RELEASE_AGE_CLEARED="[]"
     RELEASE_AGE_HELD="" RELEASE_AGE_HELD_UNTIL="" RELEASE_AGE_ERRORS=()
 
-    # From the highest version down to the first one old enough.
+    # From the highest version down to the first one old enough. The versions
+    # below that one are only checked for a missing date, without a request.
     while IFS=$'\t' read -r version tag date; do
         _release_age_version_gt "$version" "$pin" || break
         if [[ "$exempt" == "true" ]]; then
             RELEASE_AGE_VERSION="$version" RELEASE_AGE_TAG="$tag"
             return 0
         fi
+        if [[ -n "$RELEASE_AGE_VERSION" ]]; then
+            [[ "$date" != "unknown" ]] || RELEASE_AGE_ERRORS+=("release date of ${version} is unknown")
+            continue
+        fi
         if [[ "$date" == "lookup" ]]; then
             _release_age_tag_date "$source" "$tag"
             date="$RELEASE_AGE_DATE"
+            [[ "$date" != "prerelease" ]] || continue
         fi
         if [[ -z "$newest" ]]; then
             newest="$version" newest_tag="$tag" newest_date="$date"
@@ -231,7 +239,6 @@ release_age_decide() {
             RELEASE_AGE_ERRORS+=("release date of ${version} is unknown")
         elif [[ "$date" -le $((RELEASE_AGE_NOW - wait)) ]]; then
             RELEASE_AGE_VERSION="$version" RELEASE_AGE_TAG="$tag"
-            break
         fi
     done < <(sort -t $'\t' -k1,1Vr <<< "$RELEASE_AGE_LIST")
 

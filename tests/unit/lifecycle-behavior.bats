@@ -3116,18 +3116,6 @@ EOF
         { echo "helper still uses hardcoded github.com in ls-remote URL"; return 1; }
 }
 
-@test "harden: latest-github-tag --output both returns atomic version<TAB>raw_tag" {
-    # Mutation trace: remove the --output both case from the helper and the test
-    # goes RED. That a proposed version keeps its own tag is covered end to end
-    # by dependency-release-age.bats.
-    local helper="$REPO_ROOT/helpers/latest-github-tag"
-
-    grep -q '"--output both"\|--output both' "$helper" || \
-        { echo "helper missing --output both branch"; return 1; }
-    grep -qF "printf '%s\\t%s\\n' \"\$best_version\" \"\$best_raw_tag\"" "$helper" || \
-        { echo "helper --output both emit form is wrong (expected TAB separator)"; return 1; }
-}
-
 # ---------------------------------------------------------------------------
 # Library bumps with a companion build_arg (openresty)
 # These run the workflow's own Prepare and Apply steps on the real config.
