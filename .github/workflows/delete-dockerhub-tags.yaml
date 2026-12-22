@@ -46,5 +46,5 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           # -d '' reads every line; read then returns 1 at the end of the input.
-          read -r -d '' -a tags <<< "$TAGS" || true
+          read -r -d '' -a tags <<< "${TAGS//$'\r'/}" || true
           ./scripts/delete-dockerhub-tags.sh "$CONTAINER" "${tags[@]}"

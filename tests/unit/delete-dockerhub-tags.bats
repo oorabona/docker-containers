@@ -6,15 +6,17 @@
 
 setup() {
     PROJECT_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
-    export CALLS="$BATS_TEST_TMPDIR/deletes" READS="$BATS_TEST_TMPDIR/reads"
+    export CALLS="$BATS_TEST_TMPDIR/deletes" READS="$BATS_TEST_TMPDIR/reads" REQUESTS="$BATS_TEST_TMPDIR/requests"
     : > "$CALLS"
     : > "$READS"
+    : > "$REQUESTS"
     mkdir "$BATS_TEST_TMPDIR/bin"
     cat > "$BATS_TEST_TMPDIR/bin/curl" <<'STUB'
 #!/bin/bash
 stale=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 other=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 current=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+echo "$*" >> "$REQUESTS"
 url="" headers="" method=GET previous=""
 for arg in "$@"; do
     [[ "$arg" == https://* ]] && url="$arg"
@@ -119,14 +121,14 @@ https://hub.docker.com/v2/repositories/hubuser/app/tags/old-arm64/" ]
     [ "$status" -eq 64 ]
     DRY_RUN=no delete_tags app old-amd64
     [ "$status" -eq 64 ]
-    [ ! -s "$READS" ]
+    [ ! -s "$REQUESTS" ]
 }
 
 @test "the workflow step passes every tag, on one line or several" {
     local workflow="$PROJECT_ROOT/.github/workflows/delete-dockerhub-tags.yaml" step
     step="$(yq -r '.jobs.delete.steps[] | select(.name == "Delete the named tags") | .run' "$workflow")"
     cd "$PROJECT_ROOT"
-    CONTAINER=app TAGS=$'old-amd64\nold-arm64 old-x' DRY_RUN=false run bash -eo pipefail -c "$step"
+    CONTAINER=app TAGS=$'old-amd64\r\nold-arm64 old-x' DRY_RUN=false run bash -eo pipefail -c "$step"
     [ "$status" -eq 0 ]
     [ "$(sort "$CALLS")" = "https://hub.docker.com/v2/repositories/hubuser/app/tags/old-amd64/
 https://hub.docker.com/v2/repositories/hubuser/app/tags/old-arm64/
@@ -144,5 +146,5 @@ https://hub.docker.com/v2/repositories/hubuser/app/tags/old-x/" ]
     [ "$status" -eq 64 ]
     DRY_RUN=false delete_tags "app/../other" old-amd64
     [ "$status" -eq 64 ]
-    [ ! -s "$READS" ]
+    [ ! -s "$REQUESTS" ]
 }

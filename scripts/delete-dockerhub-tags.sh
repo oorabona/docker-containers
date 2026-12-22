@@ -4,8 +4,8 @@
 #
 # A tag is deleted only when GHCR no longer serves its digest. Every tag is
 # checked before the first deletion, and a refusal at that stage deletes nothing.
-# A failure later can leave part of the list deleted: run again with the tags
-# reported as kept or failed.
+# A failure later can leave part of the list deleted: look at which tags are
+# still on Docker Hub, and run again with those, since a missing tag is refused.
 # Required env vars: GH_TOKEN, OWNER, DOCKERHUB_USERNAME, DOCKERHUB_TOKEN
 # Optional env vars: DRY_RUN (default: true; exactly true or false)
 #
