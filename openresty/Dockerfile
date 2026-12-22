@@ -104,7 +104,9 @@ RUN set -ex \
     && cd openssl-${RESTY_OPENSSL_VERSION} \
     && if [ $(echo ${RESTY_OPENSSL_VERSION} | cut -c 1-2) = "3." ] ; then \
         echo 'patching OpenSSL 3.x for OpenResty' \
-        && curl -s https://raw.githubusercontent.com/openresty/openresty/master/patches/openssl-${RESTY_OPENSSL_PATCH_VERSION}-sess_set_get_cb_yield.patch | patch -p1 ; \
+        && curl -fSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 30 "https://raw.githubusercontent.com/openresty/openresty/master/patches/openssl-${RESTY_OPENSSL_PATCH_VERSION}-sess_set_get_cb_yield.patch" -o /tmp/openssl.patch \
+        && test -s /tmp/openssl.patch \
+        && patch -p1 < /tmp/openssl.patch ; \
     fi \
     && ./config \
       no-threads shared zlib -g \

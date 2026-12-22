@@ -1519,6 +1519,17 @@ jobs:
                 new_url="${template//\{version\}/$latest}"
                 YQ_DEP="$name" YQ_URL="$new_url" yq -i '.dependency_sources[strenv(YQ_DEP)].liveness_url = strenv(YQ_URL)' "${CONTAINER}/config.yaml"
                 echo "  Synced ${CONTAINER}/${name} liveness_url to ${new_url}"
+
+                # A Dockerfile that verifies the archive needs its new digest too.
+                sha_arg=$(YQ_DEP="$name" yq -r '.dependency_sources[strenv(YQ_DEP)].sha256_build_arg // ""' "${CONTAINER}/config.yaml")
+                if [[ -n "$sha_arg" ]]; then
+                  archive=$(mktemp)
+                  curl -fsSL --retry 3 --connect-timeout 30 --max-time 300 "$new_url" -o "$archive" || { echo "::error::Cannot download $(_gha_escape "${new_url}") to compute $(_gha_escape "${sha_arg}")"; exit 1; }
+                  sha256=$(sha256sum "$archive") || exit 1
+                  rm -f "$archive"
+                  YQ_ARG="$sha_arg" YQ_SHA="${sha256%% *}" yq -i '.build_args[strenv(YQ_ARG)] = strenv(YQ_SHA)' "${CONTAINER}/config.yaml"
+                  echo "  Updated ${CONTAINER} build_arg ${sha_arg}"
+                fi
               fi
             done < <(echo "$UPDATES" | jq -c '.[]')
           fi
