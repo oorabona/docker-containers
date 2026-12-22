@@ -656,8 +656,10 @@ _emit_retained_terraform() {
 # manifest merge and the mirror are replaced.
 #
 # The replacements log each request as "<latest|retained> <scopes> <containers>
-# <other options>". The generator plans the tag "new" for the latest plan, and "new"
-# and "old" for the retained plan, as the real one does.
+# <other options>", with the scope map's keys sorted. They do not apply filters: the
+# generator plans the tag "new" for the latest plan, and "new" and "old" for the
+# retained plan, so that a lost or duplicated plan shows. The last test covers which
+# cells the real generator selects.
 # ---------------------------------------------------------------------------
 _workflow_step() {
     yq -o=json ".jobs.\"$1\".steps[] | select(.name == \"$2\")" \
@@ -669,24 +671,40 @@ _cells() {
     printf '%s\n' "$@" | jq -Rc 'split(":") | {container: .[0], tag: .[1], is_latest_version: (.[2] == "true")}' | jq -sc .
 }
 
-# Prints the NAME=value pairs a step receives, following its references to the
-# resolver's outputs and to the detection's cells.
+# Writes to the file "step-env" the NAME=value pairs a step receives, following its
+# references to the resolver (by the resolver's own id), to the detection's cells and
+# to the job's environment. Any other expression must be listed as irrelevant here.
 _step_env() {
-    local name expression output
+    local name expression output resolver_id
+    resolver_id=$(jq -r '.id // ""' <<< "$2")
+    : > step-env
     while IFS=$'\t' read -r name expression; do
         case "$expression" in
-            '${{ steps.bake-containers.outputs.'*' }}')
-                output="${expression#'${{ steps.bake-containers.outputs.'}"
+            "\${{ steps.${resolver_id:-none}.outputs."*' }}')
+                output="${expression#*.outputs.}"
                 output="${output%' }}'}"
                 grep -q "^${output}=" outputs || return 1
-                printf '%s=%s\0' "$name" "$(sed -n "s/^${output}=//p" outputs)"
+                expression=$(sed -n "s/^${output}=//p" outputs)
                 ;;
-            '${{ needs.detect-containers.outputs.bake_builds }}') printf '%s=%s\0' "$name" "$builds" ;;
-            '${{ needs.detect-containers.outputs.bake_final_builds }}') printf '%s=%s\0' "$name" "$FINAL_BUILDS" ;;
+            '${{ needs.detect-containers.outputs.bake_builds }}') expression="$builds" ;;
+            '${{ needs.detect-containers.outputs.bake_final_builds }}') expression="$FINAL_BUILDS" ;;
             "\${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}")
-                printf '%s=%s\0' "$name" "$([[ "$FINAL_BUILDS" != '[]' ]] && echo true || echo false)"
+                expression=$([[ "$FINAL_BUILDS" != '[]' ]] && echo true || echo false)
+                ;;
+            '${{ env.'*' }}')
+                output="${expression#*env.}"
+                output="${output%' }}'}"
+                expression="${!output}"
+                ;;
+            *'${{'*)
+                case "$name" in
+                    # Set by _run_plan_step, or unused by the plans.
+                    IS_PR|MERGE_OUTCOME|REMOTE_CR|DOCKERHUB_USERNAME|PR_TAG_SUFFIX|REBUILD) continue ;;
+                    *) echo "unresolved: $name=$expression" >&2; return 1 ;;
+                esac
                 ;;
         esac
+        printf '%s=%s\0' "$name" "$expression" >> step-env
     done < <(jq -r '.env // {} | to_entries[] | [.key, .value] | @tsv' <<< "$1")
 }
 
@@ -702,11 +720,14 @@ _run_plan_step() {
     mkdir -p runner
     export CONTAINER_SCOPES="$scopes" GITHUB_OUTPUT=outputs RUNNER_TEMP="$PWD/runner" \
         BUILD_ALL_RETAINED="${ALL_RETAINED:-true}" REMOTE_CR=ghcr.io/oorabona \
-        IS_PR=false DRY_RUN="${STEP_DRY_RUN:-false}" DOCKER_NO_CACHE=false MERGE_OUTCOME=success
+        IS_PR=false DRY_RUN="${STEP_DRY_RUN:-false}" DOCKER_NO_CACHE=false \
+        MERGE_OUTCOME="${STEP_MERGE_OUTCOME:-success}"
     : > outputs
-    mapfile -d '' -t step_env < <(_step_env "$resolver")
-    env "${step_env[@]}" bash -c "$(jq -r .run <<< "$resolver")" >/dev/null || return 91
-    mapfile -d '' -t step_env < <(_step_env "$definition")
+    _step_env "$resolver" '{}' || return 91
+    mapfile -d '' -t step_env < step-env
+    env "${step_env[@]}" bash -c "$(jq -r .run <<< "$resolver")" >/dev/null || return 92
+    _step_env "$definition" "$resolver" || return 93
+    mapfile -d '' -t step_env < step-env
     env "${step_env[@]}" bash -c "$(jq -r .run <<< "$definition")"
 }
 
@@ -731,7 +752,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --all-retained) plan=retained ;;
         --cells) output=cells ;;
-        --container-scopes) scopes="$2"; shift ;;
+        --container-scopes) scopes=$(jq -cS . <<< "$2"); shift ;;
         --scope*) options+=("$1=$2"); shift ;;
         --*) options+=("$1") ;;
         *) containers+=("$1") ;;
@@ -749,7 +770,11 @@ jq -cn --arg output "$output" --argjson tags "$tags" '
 EOF
     chmod +x scripts/log-request.sh
     cp scripts/log-request.sh scripts/generate-bake-hcl.sh
-    cp scripts/log-request.sh scripts/bake-merge-manifests.sh
+    {
+        cat scripts/log-request.sh
+        echo 'echo "dry_run=${DRY_RUN:-false}" >> "$PLAN_LOG.merge"'
+    } > scripts/bake-merge-manifests.sh
+    chmod +x scripts/bake-merge-manifests.sh
     echo 'mirror_to_dockerhub() { bash scripts/log-request.sh "$@"; }' > helpers/mirror-dockerhub.sh
     # docker buildx bake -f <file> ...: records the targets it is asked to build.
     printf '%s\n' '#!/bin/sh' '[ "$1 $2 $3" = "buildx bake -f" ] || exit 1' \
@@ -777,7 +802,8 @@ _delivered_cells() {
     case "$1" in
         Compute*) jq -r '.[] | "\(.container)_\(.tag)"' bake-plan.json ;;
         Generate*) cat built-targets ;;
-        Emit*) jq -r '"\(.container)_\(.tag)"' .build-lineage/build-result-*.json ;;
+        Emit*) jq -r '"\(.container)_\(.tag)\(if .result == "success" then "" else ":" + .result end)"' \
+            .build-lineage/build-result-*.json ;;
     esac | sort | paste -sd' '
 }
 
@@ -787,6 +813,10 @@ _assert_every_step_requests() {
     while IFS='|' read -r job step; do
         : > "$PLAN_LOG"
         rm -rf .build-lineage runner bake-plan.json built-targets
+        # Each architecture's build leaves its own metadata; the other file is absent.
+        mkdir runner
+        jq -cn '[$ARGS.positional[] | {(.): {"containerimage.digest": "sha256:0"}}] | add' \
+            --args $expected_cells > "runner/bake-metadata-${job##*-}.json"
         run _run_plan_step "$job" "$step" "$builds" "$scopes"
         cells="$expected_cells"
         case "$step" in
@@ -816,7 +846,7 @@ _assert_every_step_requests() {
     _assert_every_step_requests \
         "$(_cells terraform:1.17.2-alpine:false)" \
         '{"terraform":{"versions":"1.17.2-alpine","flavors":"aws"}}' \
-        'retained {"terraform":{"versions":"1.17.2-alpine","flavors":"aws"}} terraform' \
+        'retained {"terraform":{"flavors":"aws","versions":"1.17.2-alpine"}} terraform' \
         'terraform_new terraform_old'
 }
 
@@ -864,13 +894,23 @@ retained - debian' \
     [ "$status" -eq 0 ]
     [ "$(cat "$PLAN_LOG")" = 'latest {"debian":{}} debian
 retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
+    [ "$(cat "$PLAN_LOG.merge")" = $'dry_run=true\ndry_run=true' ]
 }
 
-@test "scoped run: the real generator plans exactly the cells routed to bake" {
-    local older_php older_wp latest_wp
+@test "failed merge: the cells of both plans are recorded as failed" {
+    _logging_checkout
+    STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" \
+        "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" ''
+    [ "$status" -eq 0 ]
+    [ "$(_delivered_cells Emit)" = "debian_new:failure wordpress_new:failure wordpress_old:failure" ]
+}
+
+@test "scoped run: the real generator plans the cells the dispatch asked for" {
+    local older_php older_wp latest_wp older_tf
     older_php=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/php/variants.yaml")
     latest_wp=$(yq -r '.versions[0].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
     older_wp=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
+    older_tf=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/terraform/variants.yaml")
     _logging_checkout
     printf '#!/bin/sh\ncd "%s" && exec ./scripts/generate-bake-hcl.sh "$@"\n' "$PROJECT_ROOT" \
         > scripts/generate-bake-hcl.sh
@@ -882,7 +922,7 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
     while IFS='|' read -r scopes expected; do
         # The cells detection routes to bake for this scope.
         builds=$(cd "$PROJECT_ROOT" && expand_variants_for_containers "$(jq -c keys <<< "$scopes")" \
-            '{"php":"latest","wordpress":"latest"}' '{"php":"true","wordpress":"true"}' "$scopes" "" "" "" 2>/dev/null)
+            '{"php":"latest","terraform":"latest","wordpress":"latest"}' '{}' "$scopes" "" "" "" 2>/dev/null)
         builds=$(cd "$PROJECT_ROOT" && partition_builds "$builds" false true)
         builds=$(jq -c .bake <<< "$builds")
 
@@ -890,8 +930,11 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
         echo "$output"
         [ "$status" -eq 0 ]
         [ "$(jq -r '.[] | "\(.container):\(.tag)"' bake-plan.json)" = "$expected" ]
+        # Read by the step that writes the lineage files.
+        jq -e 'all(.[]; (.target_id | type == "string") and (.base_identity | type == "object"))' bake-plan.json
     done <<EOF
 {"php":{"versions":"$older_php"},"wordpress":{"versions":"$latest_wp"}}|wordpress:$latest_wp
 {"wordpress":{"versions":"$older_wp"}}|wordpress:$older_wp
+{"terraform":{"versions":"$older_tf","flavors":"aws"}}|terraform:$older_tf-aws
 EOF
 }

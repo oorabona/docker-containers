@@ -2084,7 +2084,7 @@ jobs:
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" | tee -a "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
 
       - name: Download declared extension lineage
         id: download-extension-lineage
@@ -2137,7 +2137,7 @@ jobs:
             final_args=(--include-final-build)
           fi
           # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context).
-          # It is empty when only retained versions are built.
+          # It is empty when every cell belongs to the retained plan.
           cells_json='[]'
           if [[ -n "$BAKE_CONTAINERS" ]]; then
             # shellcheck disable=SC2086
@@ -2273,7 +2273,7 @@ jobs:
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" | tee -a "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve github-runner version from bake set
         id: resolve-gh-version
@@ -2424,7 +2424,7 @@ jobs:
           fi
           bake_latest_file="${RUNNER_TEMP}/bake-amd64-latest.json"
           # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context)
-          # It is empty when only retained versions are built.
+          # It is empty when every cell belongs to the retained plan.
           if [[ -n "$BAKE_CONTAINERS" ]]; then
             # shellcheck disable=SC2086
             REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=false \
@@ -2880,7 +2880,7 @@ jobs:
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" | tee -a "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve github-runner version from bake set
         id: resolve-gh-version
@@ -3012,7 +3012,7 @@ jobs:
           fi
           bake_latest_file="${RUNNER_TEMP}/bake-arm64-latest.json"
           # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context)
-          # It is empty when only retained versions are built.
+          # It is empty when every cell belongs to the retained plan.
           if [[ -n "$BAKE_CONTAINERS" ]]; then
             # shellcheck disable=SC2086
             REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=false \
@@ -3446,7 +3446,7 @@ jobs:
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" | tee -a "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
 
       - name: Canonical GHCR manifest merge (strict, fail-closed)
         id: bake-merge-step
@@ -3489,7 +3489,7 @@ jobs:
 
           # Bake defaults to latest-only.  When build_all_retained is true,
           # merge retained cells only for the retained-eligible container subset.
-          # BAKE_CONTAINERS is empty when only retained versions are built.
+          # BAKE_CONTAINERS is empty when every cell belongs to the retained plan.
           if [[ -z "$BAKE_CONTAINERS" ]]; then
             echo "::notice::no latest version to merge"
           elif [[ "$DRY_RUN" == "true" ]]; then

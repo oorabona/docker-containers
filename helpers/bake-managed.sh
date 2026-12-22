@@ -414,9 +414,9 @@ partition_builds() {
 #   containers, container_scopes                     latest plan
 #   retained_containers, retained_container_scopes   retained plan
 #
-# A container with only retained cells is absent from the latest plan. The
-# latest plan already holds every version of a build.always_all_versions
-# container, so such a container is only listed there.
+# The latest plan already holds every version of a build.always_all_versions
+# container, so such a container is only listed there. Any other container is
+# listed in each plan for which it has a cell.
 # ---------------------------------------------------------------------------
 bake_plan_outputs() {
     local bake_builds="$1" container_scopes="${2:-}"

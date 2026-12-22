@@ -169,11 +169,11 @@ _expand_scoped() {
 @test "container_scopes rejects a version or flavor filter that matches no build cell" {
     run --separate-stderr _expand_scoped '{"debian":{},"postgres":{"versions":"9.9"}}'
     [ "$status" -eq 1 ]
-    [[ "$stderr" == *'::error::container_scopes entry {"postgres":{"versions":"9.9"}} matches no build cell'* ]]
+    [[ "$stderr" == *'::error::container_scopes: the versions/flavors filter of postgres matches no build cell'* ]]
 
     run --separate-stderr _expand_scoped '{"debian":{},"postgres":{"flavors":"missing"}}'
     [ "$status" -eq 1 ]
-    [[ "$stderr" == *'::error::container_scopes entry {"postgres":{"flavors":"missing"}} matches no build cell'* ]]
+    [[ "$stderr" == *'::error::container_scopes: the versions/flavors filter of postgres matches no build cell'* ]]
 }
 
 @test "container_scopes accepts an extensions-only entry as an unfiltered container" {

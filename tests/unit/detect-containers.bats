@@ -122,11 +122,11 @@ run_expand_variants_step() {
     : > "$EXPAND_VARIANTS_OUTPUT"
     GITHUB_ACTION_PATH="$PROJECT_ROOT/.github/actions/detect-containers" \
         GITHUB_OUTPUT="$EXPAND_VARIANTS_OUTPUT" \
-        SCOPE_VERSIONS="" \
-        SCOPE_FLAVORS="" \
-        BUILD_SCOPE="" \
+        SCOPE_VERSIONS="${SCOPE_VERSIONS:-}" \
+        SCOPE_FLAVORS="${SCOPE_FLAVORS:-}" \
+        BUILD_SCOPE="${BUILD_SCOPE:-}" \
         EXPAND_RETAINED_MAP="{}" \
-        CONTAINER_SCOPES="" \
+        CONTAINER_SCOPES="${CONTAINER_SCOPES:-}" \
         CONTAINERS_JSON="$containers_json" \
         VERSIONS_JSON="$versions_json" \
         run bash -c 'cd "$1" || exit 1; exec bash "$2"' _ "$workspace" "$script"
@@ -202,6 +202,40 @@ assert_extension_scope() {
     [ ! -e "$VERSION_WORKSPACE/upstream-backtick-executed" ]
     [ ! -e "$PROJECT_ROOT/upstream-expression-executed" ]
     [ ! -e "$PROJECT_ROOT/upstream-backtick-executed" ]
+}
+
+_expanded_cells() {
+    output_value_from "$EXPAND_VARIANTS_OUTPUT" builds \
+        | jq -r '[.[] | "\(.container):\(.os // "linux")"] | unique | join(" ")'
+}
+
+@test "detection fails when a container_scopes filter matches no build cell" {
+    local filter
+    for filter in '{"versions":"0.0.1"}' '{"flavors":"missing"}'; do
+        CONTAINER_SCOPES="{\"php\":$filter,\"wordpress\":{}}" run_expand_variants_step \
+            '{"php":"latest","wordpress":"latest"}' "$PROJECT_ROOT" '["php","wordpress"]'
+        [ "$status" -ne 0 ]
+        [[ "$output" == *'::error::container_scopes: the versions/flavors filter of php matches no build cell'* ]]
+        [ ! -s "$EXPAND_VARIANTS_OUTPUT" ]
+    done
+}
+
+@test "a global scope may leave out a container whose own version filter is valid" {
+    local version
+    version=$(yq -r '.versions[0].tag' "$PROJECT_ROOT/wordpress/variants.yaml")
+    BUILD_SCOPE=windows CONTAINER_SCOPES="{\"github-runner\":{},\"wordpress\":{\"versions\":\"$version\"}}" \
+        run_expand_variants_step '{"github-runner":"latest","wordpress":"latest"}' "$PROJECT_ROOT" '["github-runner","wordpress"]'
+    [ "$status" -eq 0 ]
+    [ "$(_expanded_cells)" = "github-runner:windows" ]
+}
+
+@test "a global version filter may leave out one of the containers" {
+    local version
+    version=$(yq -r '.versions[0].tag' "$PROJECT_ROOT/wordpress/variants.yaml")
+    SCOPE_VERSIONS="$version" \
+        run_expand_variants_step '{"php":"latest","wordpress":"latest"}' "$PROJECT_ROOT" '["php","wordpress"]'
+    [ "$status" -eq 0 ]
+    [ "$(_expanded_cells)" = "wordpress:linux" ]
 }
 
 @test "changed declared extension version scopes and forces that extension" {
