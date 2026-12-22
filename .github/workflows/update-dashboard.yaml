@@ -557,12 +557,23 @@ jobs:
             ./scripts/audit-base-image-cache.sh --summary
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The archive holds only perarch/, so without this step the restore would
+      # create .ghcr-cache with the default mode, and registry-utils.sh refuses
+      # any cache directory that is not 0700.
+      - name: Create the private GHCR cache directory
+        run: install -d -m 700 .ghcr-cache
+
       - name: Restore GHCR per-arch manifest cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.ghcr-cache/perarch
           key: ghcr-perarch-never-exact-match
           restore-keys: ghcr-perarch-
+
+      # Entries never expire by themselves and each run saves what it restored.
+      # A manifest still in use is fetched again and cached for another 30 days.
+      - name: Drop GHCR manifests cached more than 30 days ago
+        run: find .ghcr-cache -type f -mtime +30 -delete
 
       - name: Generate dashboard data
         env:
