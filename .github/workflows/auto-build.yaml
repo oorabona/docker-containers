@@ -4602,6 +4602,11 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    # Restores the whole build-lineage cache, then saves it back: every job that
+    # does so shares this group, so none saves a copy that misses another's records.
+    concurrency:
+      group: build-lineage-cache
+      cancel-in-progress: false
     # Headroom above the 25-min SBOM step budget so the save steps always run.
     timeout-minutes: 45
     steps:

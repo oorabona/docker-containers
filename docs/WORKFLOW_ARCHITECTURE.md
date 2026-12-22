@@ -298,7 +298,7 @@ cache-lineage          → download SBOM artifacts
                        → compare with cached SBOM → changelog
                        → extract summary → append to history
                        → cache all in .build-lineage/
-update-dashboard       → restore cache
+update-dashboard       → restore cache (read only, never saved back)
                        → generate-dashboard.sh reads SBOM data
                        → dashboard shows package summary, changelog, history
 ```

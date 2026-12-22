@@ -201,6 +201,11 @@ jobs:
       inputs.generate_sboms == true &&
       needs.create-manifest.result != 'cancelled'
     runs-on: ubuntu-latest
+    # Restores the whole build-lineage cache, then saves it back: every job that
+    # does so shares this group, so none saves a copy that misses another's records.
+    concurrency:
+      group: build-lineage-cache
+      cancel-in-progress: false
     timeout-minutes: 30
     steps:
       - name: Checkout repository
