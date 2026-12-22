@@ -1056,7 +1056,7 @@ _bake_target_reachable_froms() {
                         "$target_id" "$ref" "$froms" >&2
                     false
                 fi
-                ! jq -e --arg ref "$ref" 'has($ref)' <<< "$contexts" >/dev/null
+                jq -e --arg ref "${ref%:latest}" 'has($ref) | not' <<< "$contexts" >/dev/null || false
                 ;;
             sibling_target)
                 supplier=$(jq -ce '.supplier' <<< "$identity") || false
@@ -1541,6 +1541,34 @@ YAML
     [ "$wp_ctx_key" = "ghcr.io/oorabona/php" ]
 }
 
+@test "retained wordpress versions are all built on the latest php target" {
+    local latest
+    _run_generator php
+    [ "$status" -eq 0 ]
+    latest=$(jq -r '.target | keys[0]' <<< "$output")
+
+    _run_generator --all-retained wordpress php
+    [ "$status" -eq 0 ]
+    jq -e --arg target "target:$latest" '
+        [.target | to_entries[] | select(.key | startswith("wordpress_")) | .value.contexts]
+        | length > 1 and all(.[]; . == {"ghcr.io/oorabona/php": $target})' <<< "$output"
+}
+
+@test "a build scoped to an older php does not supply php:latest to wordpress" {
+    local older
+    _run_generator --cells --all-retained php
+    [ "$status" -eq 0 ]
+    older=$(jq -r 'first(.[] | select(.is_latest_version | not)) | .tag' <<< "$output")
+    [[ -n "$older" && "$older" != "null" ]]
+
+    _run_generator --all-retained --container-scopes "{\"php\":{\"versions\":\"$older\"}}" wordpress php
+    [ "$status" -eq 0 ]
+    jq -e '
+        (.target | keys | map(select(startswith("php_"))) | length) == 1
+        and ([.target | to_entries[] | select(.key | startswith("wordpress_")) | .value.contexts // {}]
+             | length > 0 and all(.[]; . == {}))' <<< "$output"
+}
+
 # ---------------------------------------------------------------------------
 # F4 — default mode emits ONE version per retained container (MG14)
 # github-runner has 3 retained versions; default mode should emit only
@@ -1643,11 +1671,11 @@ YAML
     php_targets=$(echo "$bake_out" | jq '[.target | to_entries[] | select(.key | startswith("php_"))] | length')
     [ "$php_targets" -gt 0 ]
 
-    # wordpress target still carries a contexts map (base-ref to php dep)
-    local wp_has_contexts
-    wp_has_contexts=$(echo "$bake_out" | jq \
-        '[.target | to_entries[] | select(.key | startswith("wordpress_")) | select(.value.contexts != null)] | length')
-    [ "$wp_has_contexts" -gt 0 ]
+    # every wordpress target maps its base to the php target of this document
+    echo "$bake_out" | jq -e '
+        (.target | keys | map(select(startswith("php_")))) as $php
+        | [.target | to_entries[] | select(.key | startswith("wordpress_")) | .value.contexts]
+        | . == [{"ghcr.io/oorabona/php": "target:\($php[0])"}]'
 
     # --cells wordpress must NOT include php
     _run_generator --cells wordpress
@@ -1760,7 +1788,7 @@ YAML
         | select(.value.contexts != null)
         | .value.contexts | keys[0]
     ' | head -1)
-    [[ "$ctx_key" == example.test/x/php:* ]]
+    [ "$ctx_key" = "example.test/x/php" ]
 
     # No REMOTE_CR bake variable in the document
     local has_remote_cr_var

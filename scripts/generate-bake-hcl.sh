@@ -1200,6 +1200,9 @@ _resolve_cell_base_ref() {
 # bake passes the key unchanged. A key that ends in ":latest" is never found, and
 # the image is pulled from the registry instead. Other tags are kept.
 #
+# A scoped build can select an older version of the dependency. That target is
+# not what ":latest" names, so no context is emitted and the registry supplies it.
+#
 # DEFECT 2 FIX: passes is_inline through to _resolve_cell_base_ref so that
 # template cells' FROM is extracted from in-memory content.
 # ---------------------------------------------------------------------------
@@ -1231,6 +1234,9 @@ _contexts_for_cell() {
             local dep_target_id
             dep_target_id=$(jq -r --arg d "$dep" '.[$d] // ""' <<< "$dep_target_ids_json") || dep_target_id=""
             [[ -n "$dep_target_id" ]] || continue
+            if [[ "$base_ref" == *:latest && "${_EC_first_target_is_latest[$dep]:-false}" != "true" ]]; then
+                continue
+            fi
             ctx=$(jq -cn --argjson base "$ctx" --arg k "${base_ref%:latest}" \
                 --arg v "target:${dep_target_id}" '$base + {($k): $v}')
         fi
@@ -1292,10 +1298,11 @@ _validate_internal_dependency_base_refs() {
 # Sets shell variables (in caller's scope via eval-free pattern):
 #   _EC_CLOSURE_CONTAINERS  — nameref or positional array not available in bash 4
 #   We use a global-ish approach: caller passes arrays by reference via
-#   _enumerate_cells_init which populates two associative arrays in the
+#   _enumerate_cells_init which populates three associative arrays in the
 #   caller's scope:
 #     _EC_all_matrix_json[container]        — list_build_matrix JSON array
 #     _EC_first_target_per_container[c]     — first target ID (for dep-contexts)
+#     _EC_first_target_is_latest[c]         — whether that target is the latest version
 #   and one indexed array:
 #     _EC_closure_containers[...]           — topological order
 #
@@ -1423,6 +1430,7 @@ _enumerate_cells_init() {
                 ftid="$(_target_id "${c}_${_EC_cell_version}_${_EC_cell_variant}")"
             fi
             _EC_first_target_per_container[$c]="$ftid"
+            _EC_first_target_is_latest[$c]="$_EC_cell_is_latest_version"
         fi
     done
 }
@@ -1628,6 +1636,7 @@ _build_bake_json() {
     declare -a _EC_closure_containers=()
     declare -A _EC_all_matrix_json=()
     declare -A _EC_first_target_per_container=()
+    declare -A _EC_first_target_is_latest=()
     declare -A _EC_scope_active=()
     if ! _enumerate_cells_init "${requested_containers[@]}"; then
         return 1
@@ -1815,6 +1824,7 @@ _emit_cells_json() {
     declare -a _EC_closure_containers=()
     declare -A _EC_all_matrix_json=()
     declare -A _EC_first_target_per_container=()
+    declare -A _EC_first_target_is_latest=()
     declare -A _EC_scope_active=()
     if ! _enumerate_cells_init "${requested_containers[@]}"; then
         return 1
