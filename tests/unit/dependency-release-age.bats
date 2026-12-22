@@ -63,7 +63,7 @@ dep() {
 }
 
 github() { dep "$1" "{type: github-release, repo: acme/demo${2:+, $2}}"; }
-tags() { dep "$1" '{type: github-tag, repo: acme/demo, tag_filter: "^demo-[0-9.]+$", version_extract: "^demo-([0-9.]+)$"}'; }
+tags() { dep "$1" '{type: github-tag, repo: acme/demo, tag_filter: "^demo-[0-9.]+$", version_extract: "([0-9.]+)$"}'; }
 gem() { dep "$1" '{type: rubygems, gem: demo}'; }
 pypi() { dep "$1" '{type: pypi, package: demo}'; }
 
@@ -94,6 +94,7 @@ advisories() {
 
 check() {
     RESULT="$("$ROOT/scripts/check-dependency-versions.sh" demo --json 2>/dev/null)"
+    jq -e '.[0] | .container == "demo" and ([.updates, .held, .errors] | all(type == "array"))' <<< "$RESULT" > /dev/null
     UPDATES="$(jq -r '.[0].updates[] | "\(.current)>\(.latest)"' <<< "$RESULT")"
     HELD="$(jq -r '.[0].held[] | "\(.latest) \(.available_on)"' <<< "$RESULT")"
     ERRORS="$(jq -r '.[0].errors[]' <<< "$RESULT")"
@@ -129,6 +130,14 @@ expect() {
     expect "" "1.1.0 2026-12-22" ""
 }
 
+@test "a release a fraction of a second younger waits" {
+    pypi 1.0
+    echo '{"releases":{"1.1":[{"yanked":false,"upload_time_iso_8601":"2026-12-08T12:00:00.123456Z"}]}}' \
+        | serve pypi.org_pypi_demo_json
+    check
+    expect "" "1.1 2026-12-22" ""
+}
+
 @test "the aged release is proposed with its own link and asset check while the newest waits" {
     github 1.6 'artifact_urls: ["https://dl.example/demo-${VERSION}.zip"]'
     releases jq-1.8 2026-12-20T00:00:00Z jq-1.7 2026-11-01T00:00:00Z jq-1.6 2026-01-01T00:00:00Z
@@ -138,18 +147,27 @@ expect() {
     check
     expect "1.6>1.7" "1.8 2027-01-03" ""
     [ "$(jq -r '.[0].updates[0].source_url' <<< "$RESULT")" = "https://github.com/acme/demo/releases/tag/jq-1.7" ]
+    echo "HTTP 404" | serve "dl.example_demo-1.7.zip"
+    check
+    expect "" "1.8 2027-01-03" ""
 }
 
 @test "a young release that clears an advisory is proposed even when an aged one exists" {
     github 1.6
     releases jq-1.8 2026-12-20T00:00:00Z jq-1.7 2026-11-01T00:00:00Z jq-1.6 2026-01-01T00:00:00Z
     commit jq-1.6 $A
+    commit jq-1.7 cccccccccccccccccccccccccccccccccccccccc
     commit jq-1.8 $B
     advisories $A OSV-1 OSV-2
     advisories $B OSV-2
     check
     expect "1.6>1.8" "" ""
     [ "$(jq -c '.[0].updates[0].advisories' <<< "$RESULT")" = '["OSV-1"]' ]
+
+    # Without an aged release, and with a pinned version that left the list.
+    releases jq-1.8 2026-12-20T00:00:00Z
+    check
+    expect "1.6>1.8" "" ""
 }
 
 @test "a young release that keeps the advisory waits" {
@@ -193,9 +211,23 @@ expect() {
 }
 
 @test "jekyll and ttyd are declared main software, bundler is not" {
-    [ "$(yq '.dependency_sources.JEKYLL_VERSION.main_software' "$PROJECT_ROOT/jekyll/config.yaml")" = true ]
-    [ "$(yq '.dependency_sources.TTYD_VERSION.main_software' "$PROJECT_ROOT/web-shell/config.yaml")" = true ]
-    [ "$(yq '.dependency_sources.BUNDLER_VERSION.main_software' "$PROJECT_ROOT/jekyll/config.yaml")" = null ]
+    local gem
+    for gem in bundler webrick jekyll jekyll-feed jekyll-seo-tag jekyll-sitemap; do
+        echo '[{"number":"99.0.0","prerelease":false,"created_at":"2026-12-20T00:00:00.000Z"}]' \
+            | serve "rubygems.org_api_v1_versions_${gem}.json"
+    done
+    cp "$PROJECT_ROOT/jekyll/config.yaml" "$ROOT/demo/config.yaml"
+    check
+    [ "$(jq -c '[.[0].updates[].name]' <<< "$RESULT")" = '["JEKYLL_VERSION"]' ]
+    [ "$(jq -c '.[0].held | map(.name) | index("BUNDLER_VERSION") != null' <<< "$RESULT")" = true ]
+
+    echo '[{"tag_name":"99.0.0","prerelease":false,"draft":false,"published_at":"2026-12-20T00:00:00Z"}]' \
+        | serve api.github.com_repos_tsl0922_ttyd_releases
+    echo asset | serve github.com_tsl0922_ttyd_releases_download_99.0.0_ttyd.x86_64
+    echo asset | serve github.com_tsl0922_ttyd_releases_download_99.0.0_ttyd.aarch64
+    cp "$PROJECT_ROOT/web-shell/config.yaml" "$ROOT/demo/config.yaml"
+    check
+    [ "$(jq -c '[.[0].updates[].name]' <<< "$RESULT")" = '["TTYD_VERSION"]' ]
 }
 
 @test "GitHub releases: drafts and pre-releases are skipped, the higher aged version wins over a later one" {
@@ -208,11 +240,18 @@ expect() {
 JSON
     check
     expect "1.0.0>1.10.0" "" ""
+
+    # A repository with a pre-release only: its tag must not bring it back.
+    echo '[{"tag_name":"v3.0.0","prerelease":true,"draft":false,"published_at":"2026-01-05T00:00:00Z"}]' | serve "${GH}_releases"
+    echo '[{"name":"v3.0.0"},{"name":"v1.0.0"}]' | serve "${GH}_tags"
+    commit v3.0.0 $B
+    check
+    expect "" "" ""
 }
 
 @test "GitHub tags: the release date counts, the commit date only without a release" {
     tags 1.0
-    echo '[{"name":"demo-1.2"},{"name":"demo-1.1"},{"name":"demo-1.0"}]' | serve "${GH}_tags"
+    echo '[{"name":"other-9.9"},{"name":"demo-1.2"},{"name":"demo-1.1"},{"name":"demo-1.0"}]' | serve "${GH}_tags"
     commit demo-1.0 $A
     commit demo-1.1 $A 2026-11-01T00:00:00Z
     commit demo-1.2 $B 2026-01-02T00:00:00Z
@@ -245,6 +284,11 @@ JSON
 JSON
     check
     expect "1.0>1.3.post1" "1.4 2027-01-03" ""
+    advisories PyPI_demo_1.0 PYSEC-1 PYSEC-2
+    advisories PyPI_demo_1.4 PYSEC-2
+    check
+    expect "1.0>1.4" "" ""
+    [ "$(jq -c '.[0].updates[0].advisories' <<< "$RESULT")" = '["PYSEC-1"]' ]
 }
 
 @test "PyPI: a version with one undated file has no date" {
@@ -256,6 +300,7 @@ JSON
 JSON
     check
     expect "1.0>1.1" "1.2 null" "release date of 1.2 is unknown"
+    [ "$(jq '.[0].held[0].available_on' <<< "$RESULT" | jq -r type)" = null ]
 }
 
 @test "RubyGems: pre-releases are skipped, and an advisory of the pinned gem lifts the wait" {
@@ -270,6 +315,9 @@ JSON
     advisories RubyGems_demo_4.1.1 GHSA-1
     check
     expect "4.1.1>4.1.3" "" ""
+    advisories RubyGems_demo_4.1.3 GHSA-1
+    check
+    expect "4.1.1>4.1.2" "4.1.3 2027-01-05" ""
 }
 
 @test "an advisory answer that fails or is incomplete keeps the version waiting and is reported" {
@@ -277,13 +325,15 @@ JSON
     releases v1.1 2026-12-20T00:00:00Z v1.0 2026-01-01T00:00:00Z
     commit v1.0 $A
     commit v1.1 $B
-    echo "HTTP 503" | serve "osv_$A"
-    check
-    expect "" "1.1 2027-01-03" "advisories of 1.0 could not be read"
+    local answer
+    for answer in "HTTP 503" '{"vulns":[{"id":"OSV-1"}],"next_page_token":"x"}'; do
+        echo "$answer" | serve "osv_$A"
+        check
+        expect "" "1.1 2027-01-03" "advisories of 1.0 could not be read"
+    done
 
     advisories $A OSV-1
-    local answer
-    for answer in "HTTP 503" '{"next_page_token":"x"}' '{"vulns":false}' ""; do
+    for answer in "HTTP 503" '{"next_page_token":"x"}' '{"code":3,"message":"unavailable"}' '{"vulns":false}' ""; do
         echo "$answer" | serve "osv_$B"
         check
         expect "" "1.1 2027-01-03" "advisories of 1.1 could not be read"
@@ -300,6 +350,11 @@ JSON
     echo "HTTP 404" | serve "${GH}_commits_v1.1"
     check
     expect "" "1.1 2027-01-03" "advisories of 1.1 could not be read"
+
+    # An aged release stays proposed.
+    releases v1.1 2026-12-20T00:00:00Z v1.0.5 2026-11-01T00:00:00Z v1.0 2026-01-01T00:00:00Z
+    check
+    expect "1.0>1.0.5" "1.1 2027-01-03" "advisories of 1.1 could not be read"
 }
 
 @test "a tag whose release cannot be read has no date, even with an old commit" {
@@ -324,6 +379,21 @@ JSON
     done
 }
 
+@test "an unreadable tag, PyPI or RubyGems list is reported and proposes nothing" {
+    tags 1.0
+    echo "HTTP 503" | serve "${GH}_tags"
+    check
+    expect "" "" "GitHub tag API error"
+    pypi 1.0
+    echo "HTTP 503" | serve pypi.org_pypi_demo_json
+    check
+    expect "" "" "PyPI API error"
+    gem 1.0
+    echo "HTTP 503" | serve rubygems.org_api_v1_versions_demo.json
+    check
+    expect "" "" "RubyGems API error"
+}
+
 @test "a tag source whose pattern extracts no version is an error, never a waiting version" {
     dep 1.0 '{type: github-tag, repo: acme/demo, tag_filter: "^demo-[0-9.]+$", version_extract: "^(demo-[0-9.]+)$"}'
     echo '[{"name":"demo-2.0"}]' | serve "${GH}_tags"
@@ -339,7 +409,7 @@ JSON
     commit v1.1 $B
     run "$ROOT/scripts/check-dependency-versions.sh" demo --summary
     [ "$status" -eq 0 ]
-    [[ "$output" == *"DEMO_VERSION: 1.1 waits until 2027-01-03"* ]]
+    [[ "$output" == *"Container: demo"*"DEMO_VERSION: 1.1 waits until 2027-01-03"* ]]
     [[ "$output" == *"No update proposed, 1 waiting to be 14 days old."* ]]
     [[ "${output,,}" != *"up to date"* ]]
 
@@ -347,6 +417,12 @@ JSON
     run "$ROOT/scripts/check-dependency-versions.sh" demo --summary
     [[ "$output" == *"No update proposed, 0 waiting to be 14 days old."* ]]
     [[ "${output,,}" != *"up to date"* ]]
+
+    # Next to a proposal, and with an unknown date.
+    github 1.0
+    releases v1.2 "" v1.1 2026-11-01T00:00:00Z v1.0 2026-01-01T00:00:00Z
+    run "$ROOT/scripts/check-dependency-versions.sh" demo --summary
+    [[ "$output" == *"DEMO_VERSION: 1.0 → 1.1 (minor)"*"DEMO_VERSION: 1.2 waits until its release date is known"* ]]
 }
 
 @test "the action summary lists proposed and waiting versions apart" {
@@ -364,7 +440,14 @@ JSON
     grep -qF '| demo | DEMO_VERSION | 1.0 | 1.2 | 2027-01-03 |' summary
 
     : > summary
+    : > out
     releases v1.2 2026-12-20T00:00:00Z v1.0 2026-01-01T00:00:00Z
     bash ./step.sh
     grep -qF '| demo | DEMO_VERSION | 1.0 | 1.2 | 2027-01-03 |' summary
+    grep -qxF 'dep_update_count=0' out
+    grep -qxF 'containers_with_dep_updates=[]' out
+
+    releases v1.2 "" v1.0 2026-01-01T00:00:00Z
+    bash ./step.sh
+    grep -qF '| demo | DEMO_VERSION | 1.0 | 1.2 | release date unknown |' summary
 }

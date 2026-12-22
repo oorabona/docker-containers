@@ -1265,11 +1265,14 @@
               {%- assign container_updates = entry -%}
             {%- endif -%}
           {%- endfor -%}
+          {%- comment -%} A failed lookup leaves the result unknown: claim nothing then. {%- endcomment -%}
+          {%- assign _dep_checked = false -%}
+          {%- if container_updates and container_updates.errors.size == 0 -%}{%- assign _dep_checked = true -%}{%- endif -%}
           {%- if container_updates and container_updates.update_count > 0 -%}
             {%- assign _dep_metric = container_updates.update_count | append: " update" -%}
             {%- if container_updates.update_count != 1 -%}{%- assign _dep_metric = _dep_metric | append: "s" -%}{%- endif -%}
             {%- assign _dep_metric = _dep_metric | append: " available" -%}
-          {%- elsif container_updates -%}
+          {%- elsif _dep_checked -%}
             {%- assign _dep_metric = "no update proposed" -%}
           {%- else -%}
             {%- assign _dep_metric = dm.monitored | append: " monitored" -%}
@@ -1286,14 +1289,14 @@
             <div class="disclosure__body">
               <section class="dep-health-section glass" aria-label="Dependency health monitoring"
                        data-dep-updates='{% if container_updates %}{{ container_updates.updates | jsonify }}{% else %}[]{% endif %}'
-                       data-dep-checked="{% if container_updates %}true{% else %}false{% endif %}"
+                       data-dep-checked="{{ _dep_checked }}"
                        data-dep-all='{% assign trackable_deps = dm.deps | where: "status", "monitored" %}{{ trackable_deps | jsonify }}'>
                 <div class="dep-health-header">
                   <i class="ti ti-heartbeat" aria-hidden="true"></i>
                   <h3>Dependency Health</h3>
                   {% if container_updates and container_updates.update_count > 0 %}
                     <span class="dep-summary-badge dep-badge-warning">{{ container_updates.update_count }} update{% if container_updates.update_count != 1 %}s{% endif %} available</span>
-                  {% elsif container_updates %}
+                  {% elsif _dep_checked %}
                     <span class="dep-summary-badge dep-badge-ok">no update proposed</span>
                   {% else %}
                     <span class="dep-summary-badge dep-badge-neutral">{{ dm.monitored }} monitored</span>
@@ -1370,7 +1373,7 @@
                 <details class="dep-uptodate-details">
                   <summary class="dep-uptodate-summary">
                     <i class="ti ti-check" aria-hidden="true"></i>
-                    {% if container_updates %}No update proposed{% else %}Monitored dependencies{% endif %}
+                    {% if _dep_checked %}No update proposed{% else %}Monitored dependencies{% endif %}
                   </summary>
                   <div class="dep-uptodate-list">
                     {% assign deps_arr = up_to_date_deps | split: "||" %}

@@ -237,7 +237,7 @@
           badge.className = 'dep-summary-badge dep-badge-warning';
           badge.textContent = relevantUpdates.length + ' update' + (relevantUpdates.length !== 1 ? 's' : '') + ' available';
         } else if (data.section.dataset.depChecked === 'true') {
-          // The check ran and proposes nothing for this variant
+          // The check ran without error and proposes nothing for this variant
           badge.className = 'dep-summary-badge dep-badge-ok';
           badge.textContent = 'no update proposed';
         } else {

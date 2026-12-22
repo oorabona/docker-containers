@@ -60,12 +60,12 @@ config() {
     fi
 }
 
-# check: sets UPDATES ("current>latest" lines), HELD (versions) and ERRORS (count)
+# check: sets UPDATES ("current>latest" lines), HELD (version and day) and ERRORS (count)
 check() {
     local out
     out="$("$ROOT/scripts/check-dependency-versions.sh" postgres --json 2>/dev/null)"
     UPDATES="$(jq -r '.[0].updates[] | "\(.current)>\(.latest)"' <<< "$out")"
-    HELD="$(jq -r '.[0].held[].latest' <<< "$out")"
+    HELD="$(jq -r '.[0].held[] | "\(.latest) \(.available_on)"' <<< "$out")"
     ERRORS="$(jq -r '[.. | objects | .errors? // empty | .[]] | length' <<< "$out")"
 }
 
@@ -94,7 +94,7 @@ JSON
     clock 2026-12-28T00:00:00Z
     check
     [ "$UPDATES" = "13.5.0>14.4.1" ]
-    [ "$HELD" = "15.0.0" ]
+    [ "$HELD" = "15.0.0 2026-12-30" ]
     [ "$ERRORS" = 0 ]
 }
 
@@ -137,6 +137,14 @@ JSON
     config 0.8.7 '^1\.0\.0$'
     check
     [ "$UPDATES" = "0.8.7>1.0.1" ]
+}
+
+@test "an unreadable release list names the extension" {
+    echo '{"message":"unexpected"}' > "$API/releases"
+    config 14.4.1
+    local out
+    out="$("$ROOT/scripts/check-dependency-versions.sh" postgres --json 2>/dev/null)"
+    [ "$(jq -c '.[0] | [.updates, .held, .errors]' <<< "$out")" = '[[],[],["demo: failed to fetch latest version"]]' ]
 }
 
 @test "an invalid regex is reported and never lets a release through" {

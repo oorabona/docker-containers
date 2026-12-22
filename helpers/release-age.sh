@@ -27,7 +27,9 @@ RELEASE_AGE_TAG_REGEX='^([a-zA-Z]+-|v)?[0-9]+(\.([0-9]+|windows|linux|darwin|mac
 
 # shellcheck disable=SC2016  # jq variables, not shell ones
 RELEASE_AGE_JQ='
-    def epoch: try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) catch null;
+    # A fraction of a second counts as a full one: never early.
+    def epoch: try ((if test("\\.0*[1-9]") then 1 else 0 end) as $up
+        | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601 + $up) catch null;
     def newest_epoch: map(. // "" | epoch) | if length > 0 and all(. != null) then max else "unknown" end;
 '
 
@@ -38,7 +40,7 @@ _release_age_get() {
     shift
     RELEASE_AGE_BODY=""
     # -f: a retried error page must not end up in front of the final answer.
-    out=$(curl -fsSL --proto-redir '=https' --connect-timeout 10 --max-time 15 \
+    out=$(curl -fsSL --proto '=https' --connect-timeout 10 --max-time 15 \
         --retry 2 --retry-delay 2 --retry-max-time 30 \
         -w '\n%{http_code}' "$@" "$url" 2>/dev/null) || rc=$?
     # 22: HTTP error, read below. Anything else may have cut a 200 answer short.
@@ -72,7 +74,8 @@ _release_age_urlencode() {
 }
 
 # release_age_list_github_release <owner/repo> [tag_pattern] [exclude_regex]
-# The 100 most recent releases; the tags when that list holds no release.
+# The 100 most recent releases. When none can be used, the tags that are not
+# among them: a repository may publish tags only.
 release_age_list_github_release() {
     local repo="$1" tag_pattern="${2:-}" exclude="${3:-}" rows
     RELEASE_AGE_LIST=""
@@ -87,10 +90,13 @@ release_age_list_github_release() {
         | @tsv' <<< "$RELEASE_AGE_BODY" 2>/dev/null) || return 1
 
     if [[ -z "$rows" ]]; then
+        local listed
+        listed=$(jq -c '[.[].tag_name]' <<< "$RELEASE_AGE_BODY") || return 1
         rows=$("$RELEASE_AGE_HELPERS/latest-github-tag" "$repo" --output all \
             --tag-filter "$RELEASE_AGE_TAG_REGEX" --version-extract '^[^0-9]*([0-9].*)$' 2>/dev/null) || return 1
-        rows=$(jq -Rr --arg ex "$exclude" '
-            split("\t") | select($ex == "" or (.[0] | test($ex) | not)) | . + ["lookup"] | @tsv' <<< "$rows") || return 1
+        rows=$(jq -Rr --arg ex "$exclude" --argjson listed "$listed" '
+            split("\t") | select(.[1] | IN($listed[]) | not)
+            | select($ex == "" or (.[0] | test($ex) | not)) | . + ["lookup"] | @tsv' <<< "$rows") || return 1
     fi
 
     if [[ -n "$tag_pattern" ]]; then
@@ -185,7 +191,8 @@ _release_age_advisories() {
     _release_age_get "${OSV_API_URL:-https://api.osv.dev}/v1/query" \
         -H "Content-Type: application/json" --data "$query" || return 1
     RELEASE_AGE_IDS=$(jq -r '
-        if type != "object" or has("next_page_token") then error("incomplete") else . end
+        # Any other key is a further page or an error message.
+        if type != "object" or (keys - ["vulns"]) != [] then error("incomplete") else . end
         | if has("vulns") then .vulns else [] end
         | if type == "array" then map(.id) else error("no list") end
         | if all(test("^[A-Za-z0-9._:-]+$")) then unique[] else error("bad id") end' \
@@ -232,6 +239,8 @@ release_age_decide() {
 
     if [[ "$newest_date" != "unknown" ]]; then
         pin_tag=$(awk -F '\t' -v pin="$pin" '($1 "") == (pin "") { print $2; exit }' <<< "$RELEASE_AGE_LIST")
+        # An old pinned version may have left the list: same tag prefix.
+        [[ -n "$pin_tag" || "$newest_tag" != *"$newest" ]] || pin_tag="${newest_tag%"$newest"}${pin}"
         if ! _release_age_advisories "$ecosystem" "$source" "$pin" "$pin_tag"; then
             RELEASE_AGE_ERRORS+=("advisories of ${pin} could not be read")
         elif [[ -n "$RELEASE_AGE_IDS" ]]; then
