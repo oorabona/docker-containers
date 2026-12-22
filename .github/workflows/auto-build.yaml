@@ -4602,8 +4602,9 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    # Restores the whole build-lineage cache, then saves it back: every job that
-    # does so shares this group, so none saves a copy that misses another's records.
+    # Restores the whole build-lineage cache, then saves it back: the jobs that do
+    # so share this group, so that one waits for the other to save. GitHub keeps
+    # only one job waiting: a third one cancels it.
     concurrency:
       group: build-lineage-cache
       cancel-in-progress: false
