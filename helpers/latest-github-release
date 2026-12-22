@@ -4,6 +4,9 @@
 # Follows the same pattern as latest-docker-tag and latest-git-tag
 #
 # Usage: latest-github-release <owner/repo> [--strip-v] [--tag-pattern REGEX]
+#                              [--exclude REGEX]
+#   --exclude REGEX  skip releases whose version (tag without its non-digit
+#                    prefix) matches, and return the highest remaining version
 # Output: version string to stdout (e.g., "0.60.0")
 # Exit 0: success
 # Exit 1: failure (API error, no releases found)
@@ -65,6 +68,7 @@ latest-github-release() {
     local repo=""
     local strip_v=false
     local tag_pattern=""
+    local exclude=""
 
     # Parse arguments
     while [[ $# -gt 0 ]]; do
@@ -75,6 +79,10 @@ latest-github-release() {
                 ;;
             --tag-pattern)
                 tag_pattern="$2"
+                shift 2
+                ;;
+            --exclude)
+                exclude="$2"
                 shift 2
                 ;;
             -*)
@@ -94,7 +102,17 @@ latest-github-release() {
     done
 
     if [[ -z "$repo" ]]; then
-        log_error "Usage: latest-github-release <owner/repo> [--strip-v] [--tag-pattern REGEX]"
+        log_error "Usage: latest-github-release <owner/repo> [--strip-v] [--tag-pattern REGEX] [--exclude REGEX]"
+        return 1
+    fi
+
+    # An invalid regex makes [[ =~ ]] return 2, which reads as "no match" below
+    # and would let an excluded release through.
+    local exclude_rc=0
+    # shellcheck disable=SC2319  # the status of the condition is what is wanted
+    [[ "" =~ $exclude ]] || exclude_rc=$?
+    if [[ "$exclude_rc" -gt 1 ]]; then
+        log_error "Invalid --exclude regex: ${exclude}"
         return 1
     fi
 
@@ -127,7 +145,9 @@ latest-github-release() {
 
         if [[ -n "$tag_name" && "$is_prerelease" != "true" && "$is_draft" != "true" ]]; then
             # Validate tag matches our version whitelist (clean version, no rc/alpha/etc)
-            if [[ "$tag_name" =~ $TAG_WHITELIST ]]; then
+            if [[ -n "$exclude" && "${tag_name#"${tag_name%%[0-9]*}"}" =~ $exclude ]]; then
+                log_info "Latest release '${tag_name}' is excluded — falling back to releases list"
+            elif [[ "$tag_name" =~ $TAG_WHITELIST ]]; then
                 version="$tag_name"
             else
                 log_info "Latest release tag '${tag_name}' is not a clean version — falling back to releases list"
@@ -135,14 +155,24 @@ latest-github-release() {
         fi
     fi
 
+    # With --exclude, "most recently published" is not "highest": a project can
+    # publish a maintenance release of an older line after a newer one, so the
+    # list is then ordered by version.
+    # shellcheck disable=SC2016  # jq variables, not shell ones
+    local JQ_DEFS='
+        def bare: sub("^[^0-9]*"; "");
+        def allowed: $ex == "" or (bare | test($ex) | not);
+        def by_version: bare | split(".") | map(tonumber? // 0);
+    '
+
     # Strategy 2: If /latest failed or returned pre-release, scan releases list
     if [[ -z "$version" ]]; then
         log_info "No latest release for ${repo}, scanning releases list..."
         if response=$(_get_releases "$repo" 2>/dev/null); then
-            version=$(echo "$response" | jq -r --arg re "$TAG_WHITELIST" '
+            version=$(echo "$response" | jq -r --arg re "$TAG_WHITELIST" --arg ex "$exclude" "$JQ_DEFS"'
                 [.[] | select(.prerelease == false and .draft == false)
-                     | select(.tag_name | test($re))]
-                | sort_by(.published_at)
+                     | select(.tag_name | test($re) and allowed)]
+                | sort_by(if $ex == "" then .published_at else (.tag_name | by_version) end)
                 | last
                 | .tag_name // empty
             ')
@@ -153,8 +183,8 @@ latest-github-release() {
     if [[ -z "$version" ]]; then
         log_info "No releases for ${repo}, falling back to tags..."
         if response=$(_get_tags "$repo" 2>/dev/null); then
-            version=$(echo "$response" | jq -r --arg re "$TAG_WHITELIST" '
-                [.[] | .name | select(test($re))]
+            version=$(echo "$response" | jq -r --arg re "$TAG_WHITELIST" --arg ex "$exclude" "$JQ_DEFS"'
+                [.[] | .name | select(test($re) and allowed)]
                 | sort_by(split(".") | map(ltrimstr("v") | tonumber? // 0))
                 | last // empty
             ')

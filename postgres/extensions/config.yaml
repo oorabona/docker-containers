@@ -21,6 +21,10 @@ release_prefix: "extensions-pg"
 extensions:
   pgvector:
     version: "0.8.7"
+    # Regex of upstream releases the dependency monitor skips. 1.0.0 does not
+    # compile on Alpine arm64 (FLT16_MAX undeclared, pgvector/pgvector#1087);
+    # later releases are offered normally.
+    excluded_releases: '^1\.0\.0$'
     description: "Vector similarity search for AI/RAG applications"
     repo: "pgvector/pgvector"
     build_deps:
@@ -93,6 +97,9 @@ extensions:
     # If build fails, re-add disabled: true and fall back to Debian-based build
   citus:
     version: "14.4.1"
+    # Citus 15 supports PostgreSQL 17 to 19 only, and one version is built for
+    # every entry of pg_versions. Remove this once "16" leaves pg_versions.
+    excluded_releases: '^(1[5-9]|[2-9][0-9])\.'
     description: "Distributed PostgreSQL for horizontal scaling"
     repo: "citusdata/citus"
     license: "AGPL-3.0"
