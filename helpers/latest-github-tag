@@ -194,6 +194,8 @@ latest-github-tag() {
     #                             caller does not race two independent calls
     #                             (which could pick different tags if upstream
     #                             changes between the two invocations).
+    # --output all:               print every matching "VERSION<TAB>RAW_TAG",
+    #                             lowest version first.
     local output_mode="version"
 
     # Parse arguments
@@ -317,10 +319,21 @@ latest-github-tag() {
 
     # 4. Sort semver-style: sort by each dot-separated numeric component
     #    Use sort -t. -k1,1n -k2,2n -k3,3n on the version part (first field)
-    local best_line
-    best_line=$(echo "$versions_with_tags" | \
-        sort -t "$candidate_separator" -k1,1 --version-sort | \
-        tail -1)
+    local sorted_lines best_line
+    sorted_lines=$(echo "$versions_with_tags" | \
+        sort -t "$candidate_separator" -k1,1 --version-sort)
+    if [[ "$output_mode" == "all" ]]; then
+        # Same validation as step 5, line by line.
+        local printed=1
+        while IFS=$'\t' read -r extracted tag; do
+            if [[ "$extracted" =~ $SAFE_VERSION_REGEX ]]; then
+                printf '%s\t%s\n' "$extracted" "$tag"
+                printed=0
+            fi
+        done <<< "$sorted_lines"
+        return "$printed"
+    fi
+    best_line=$(tail -1 <<< "$sorted_lines")
 
     local best_version best_raw_tag
     IFS=$'\t' read -r best_version best_raw_tag <<< "$best_line"
@@ -358,7 +371,7 @@ latest-github-tag() {
             printf '%s\t%s\n' "$best_version" "$best_raw_tag"
             ;;
         *)
-            log_error "Unknown --output mode '${output_mode}': use 'version', 'raw', or 'both'" >&2
+            log_error "Unknown --output mode '${output_mode}': use 'version', 'raw', 'both' or 'all'" >&2
             return 1
             ;;
     esac

@@ -14,6 +14,11 @@
 #
 # Exit code: always 0 (errors collected in output, not fatal)
 #
+# A version is proposed once it is 14 days old, or at once when it clears an
+# advisory of the pinned version (helpers/release-age.sh). The newest version
+# that still waits is listed under `held` with the day it becomes eligible.
+# `main_software: true` on a dependency, and the gitlab-tags type, skip the wait.
+#
 # lifecycle: field dispatch:
 #   untracked   → skip silently (declared, not silent boolean)
 #   eol-migrate → LOUD surfaced signal every run (never continue-skipped)
@@ -31,6 +36,8 @@ source "$PROJECT_ROOT/helpers/logging.sh"
 source "$PROJECT_ROOT/helpers/collect-lines.sh"
 # shellcheck source=../helpers/artifact-utils.sh
 source "$PROJECT_ROOT/helpers/artifact-utils.sh"
+# shellcheck source=../helpers/release-age.sh
+source "$PROJECT_ROOT/helpers/release-age.sh"
 
 # Named constant: days before supported_until to emit a ::warning:: countdown
 # Configurable via env; named so it is never a magic number.
@@ -102,8 +109,9 @@ classify_version_change() {
 
 # Build source URL for a dependency update
 # Args: type source version [raw_tag] [source_host]
-#   raw_tag: optional 4th argument for github-tag and gitlab-tags types.
-#     For github-release: raw_tag unused; v${version} path is always correct.
+#   raw_tag: optional 4th argument for the github-release, github-tag and
+#     gitlab-tags types.
+#     For github-release: the tag of the release. Falls back to v${version}.
 #     For github-tag: use /tree/${raw_tag} (the git ref always resolves; no
 #       dependence on a release being published). Falls back to v${version}
 #       when raw_tag is empty.
@@ -116,7 +124,7 @@ build_source_url() {
 
     case "$type" in
         github-release)
-            echo "https://github.com/${source}/releases/tag/v${version}"
+            echo "https://github.com/${source}/releases/tag/${raw_tag:-v${version}}"
             ;;
         github-tag)
             # Use /tree/ ref path — works for any git tag without requiring a
@@ -213,19 +221,76 @@ preflight_check() {
     fi
 }
 
+# Decide what to propose for one dependency from RELEASE_AGE_LIST, and append to
+# the caller's updates_json, held_json and errors_json.
+# Args: container config dep_name dep_type ecosystem source current exempt web_host
+#   config: file whose artifact_urls gate the proposal; empty for none
+_decide_dependency() {
+    local container="$1" config="$2" dep_name="$3" dep_type="$4" ecosystem="$5"
+    local source_ref="$6" current_version="$7" exempt="$8" source_web_host="$9"
+
+    release_age_decide "$ecosystem" "$source_ref" "$current_version" "$exempt"
+
+    local error
+    for error in "${RELEASE_AGE_ERRORS[@]}"; do
+        errors_json=$(echo "$errors_json" | jq --arg msg "${dep_name}: ${error}" '. + [$msg]')
+    done
+    if [[ -n "$RELEASE_AGE_HELD" ]]; then
+        held_json=$(echo "$held_json" | jq \
+            --arg name "$dep_name" \
+            --arg current "$current_version" \
+            --arg latest "$RELEASE_AGE_HELD" \
+            --arg day "$RELEASE_AGE_HELD_UNTIL" \
+            '. + [{name: $name, current: $current, latest: $latest, available_on: (if $day == "" then null else $day end)}]')
+    fi
+
+    local proposed="$RELEASE_AGE_VERSION"
+    [[ -n "$proposed" ]] || return 0
+
+    # Optional asset gate (dependency_sources.<dep>.artifact_urls): hold the
+    # bump back until the release assets answer 2xx. Pending is not an error;
+    # an invalid declaration is.
+    if [[ -n "$config" ]]; then
+        local gate_rc=0
+        dep_artifact_ready "$config" "$dep_name" "$proposed" || gate_rc=$?
+        if [[ "$gate_rc" -eq 2 ]]; then
+            errors_json=$(echo "$errors_json" | jq --arg msg "${dep_name}: invalid artifact_urls declaration" '. + [$msg]')
+            return 0
+        elif [[ "$gate_rc" -eq 1 ]]; then
+            log_warning "${container}/${dep_name}: ${proposed} held back, release assets not downloadable yet (status ${ARTIFACT_PENDING_STATUS}): ${ARTIFACT_PENDING_URLS}"
+            return 0
+        fi
+    fi
+
+    local change_type source_url
+    change_type=$(classify_version_change "$current_version" "$proposed")
+    source_url=$(build_source_url "$dep_type" "$source_ref" "$proposed" "$RELEASE_AGE_TAG" "$source_web_host")
+
+    updates_json=$(echo "$updates_json" | jq \
+        --arg name "$dep_name" \
+        --arg current "$current_version" \
+        --arg latest "$proposed" \
+        --arg source_url "$source_url" \
+        --arg change_type "$change_type" \
+        --argjson advisories "$RELEASE_AGE_CLEARED" \
+        '. + [{name: $name, current: $current, latest: $latest, source_url: $source_url, change_type: $change_type}
+              + (if $advisories == [] then {} else {advisories: $advisories} end)]')
+}
+
 # Check dependencies for a container using dependency_sources config
 check_container_deps() {
     local container="$1"
     local config="$PROJECT_ROOT/${container}/config.yaml"
 
     local updates_json="[]"
+    local held_json="[]"
     local errors_json="[]"
 
     # Read dependency_sources entries
     local dep_names
     dep_names=$(yq -r '.dependency_sources // {} | keys | .[]' "$config" 2>/dev/null) || {
         errors_json=$(echo "$errors_json" | jq --arg msg "Failed to read dependency_sources from ${container}/config.yaml" '. + [$msg]')
-        _emit_container_result "$container" "$updates_json" "$errors_json"
+        _emit_container_result "$container" "$updates_json" "$errors_json" "$held_json"
         return
     }
 
@@ -329,25 +394,22 @@ check_container_deps() {
             continue
         fi
 
-        # Query latest version based on type
-        local latest_version=""
+        # List the candidate versions based on type (into RELEASE_AGE_LIST)
+        local ecosystem="github"
+        local exempt
+        exempt=$(YQ_DEP="$dep_name" yq -r '.dependency_sources[strenv(YQ_DEP)].main_software == true' "$config")
         local source_ref=""
-        local latest_raw_tag=""  # raw tag for github-tag type (used in URL builder)
         local source_web_host=""
 
         case "$dep_type" in
             github-release)
-                local repo strip_v tag_pattern
+                local repo tag_pattern
                 repo=$(YQ_DEP="$dep_name" yq -r '.dependency_sources[strenv(YQ_DEP)].repo // ""' "$config")
-                strip_v=$(YQ_DEP="$dep_name" yq -r '.dependency_sources[strenv(YQ_DEP)].strip_v // false' "$config")
                 tag_pattern=$(YQ_DEP="$dep_name" yq -r '.dependency_sources[strenv(YQ_DEP)].tag_pattern // ""' "$config")
                 source_ref="$repo"
 
-                local helper_args=("$repo")
-                [[ "$strip_v" == "true" ]] && helper_args+=("--strip-v")
-                [[ -n "$tag_pattern" && "$tag_pattern" != "null" ]] && helper_args+=("--tag-pattern" "$tag_pattern")
-
-                latest_version=$("$PROJECT_ROOT/helpers/latest-github-release" "${helper_args[@]}" 2>/dev/null) || {
+                [[ "$tag_pattern" == "null" ]] && tag_pattern=""
+                release_age_list_github_release "$repo" "$tag_pattern" || {
                     errors_json=$(echo "$errors_json" | jq --arg msg "${dep_name}: GitHub API error for ${repo}" '. + [$msg]')
                     continue
                 }
@@ -370,21 +432,10 @@ check_container_deps() {
                     continue
                 fi
 
-                # Single atomic call returning both version and raw tag. A two-call
-                # form (--output version then --output raw) could pick different
-                # tags if upstream changed between the two invocations, and would
-                # silently desync source_url from the version reported in the PR.
-                _gh_both=$("$PROJECT_ROOT/helpers/latest-github-tag" "$repo" \
-                    --tag-filter "$tag_filter" \
-                    --version-extract "$version_extract" \
-                    --output both 2>/dev/null) || {
+                release_age_list_github_tag "$repo" "$tag_filter" "$version_extract" || {
                     errors_json=$(echo "$errors_json" | jq --arg msg "${dep_name}: GitHub tag API error for ${repo}" '. + [$msg]')
                     continue
                 }
-                # Tab-separated: VERSION<TAB>RAW_TAG (e.g. "10.47\tpcre2-10.47")
-                latest_version="${_gh_both%%$'\t'*}"
-                latest_raw_tag="${_gh_both##*$'\t'}"
-                unset _gh_both
                 ;;
             gitlab-tags)
                 local project_path tag_filter version_extract web_host api_host gitlab_api_url
@@ -428,8 +479,9 @@ check_container_deps() {
                     continue
                 }
                 rm -f "$gitlab_helper_stderr"
-                latest_version="${_gl_both%%$'\t'*}"
-                latest_raw_tag="${_gl_both##*$'\t'}"
+                # shellcheck disable=SC2034  # read by release_age_decide
+                RELEASE_AGE_LIST="${_gl_both}"$'\tunknown'
+                exempt=true
                 unset _gl_both
                 ;;
             pypi)
@@ -437,7 +489,8 @@ check_container_deps() {
                 package=$(YQ_DEP="$dep_name" yq -r '.dependency_sources[strenv(YQ_DEP)].package // ""' "$config")
                 source_ref="$package"
 
-                latest_version=$("$PROJECT_ROOT/helpers/latest-pypi-version" "$package" 2>/dev/null) || {
+                ecosystem="PyPI"
+                release_age_list_pypi "$package" || {
                     errors_json=$(echo "$errors_json" | jq --arg msg "${dep_name}: PyPI API error for ${package}" '. + [$msg]')
                     continue
                 }
@@ -447,7 +500,8 @@ check_container_deps() {
                 gem=$(YQ_DEP="$dep_name" yq -r '.dependency_sources[strenv(YQ_DEP)].gem // ""' "$config")
                 source_ref="$gem"
 
-                latest_version=$("$PROJECT_ROOT/helpers/latest-rubygems-version" "$gem" 2>/dev/null) || {
+                ecosystem="RubyGems"
+                release_age_list_rubygems "$gem" || {
                     errors_json=$(echo "$errors_json" | jq --arg msg "${dep_name}: RubyGems API error for ${gem}" '. + [$msg]')
                     continue
                 }
@@ -466,89 +520,41 @@ check_container_deps() {
                 ;;
         esac
 
-        # Compare versions
-        if [[ -z "$latest_version" ]]; then
-            errors_json=$(echo "$errors_json" | jq --arg msg "${dep_name}: empty version returned" '. + [$msg]')
-            continue
-        fi
-
-        if [[ "$current_version" != "$latest_version" ]]; then
-            # Optional asset gate (dependency_sources.<dep>.artifact_urls): hold the
-            # bump back until the release assets answer 2xx. Pending is not an error;
-            # an invalid declaration is.
-            local gate_rc=0
-            dep_artifact_ready "$config" "$dep_name" "$latest_version" || gate_rc=$?
-            if [[ "$gate_rc" -eq 2 ]]; then
-                errors_json=$(echo "$errors_json" | jq --arg msg "${dep_name}: invalid artifact_urls declaration" '. + [$msg]')
-                continue
-            elif [[ "$gate_rc" -eq 1 ]]; then
-                log_warning "${container}/${dep_name}: ${latest_version} held back, release assets not downloadable yet (status ${ARTIFACT_PENDING_STATUS}): ${ARTIFACT_PENDING_URLS}"
-                continue
-            fi
-            local change_type
-            change_type=$(classify_version_change "$current_version" "$latest_version")
-            local source_url
-            source_url=$(build_source_url "$dep_type" "$source_ref" "$latest_version" "$latest_raw_tag" "$source_web_host")
-
-            updates_json=$(echo "$updates_json" | jq \
-                --arg name "$dep_name" \
-                --arg current "$current_version" \
-                --arg latest "$latest_version" \
-                --arg source_url "$source_url" \
-                --arg change_type "$change_type" \
-                '. + [{"name": $name, "current": $current, "latest": $latest, "source_url": $source_url, "change_type": $change_type}]')
-        fi
+        _decide_dependency "$container" "$config" "$dep_name" "$dep_type" "$ecosystem" \
+            "$source_ref" "$current_version" "$exempt" "$source_web_host"
     done <<< "$dep_names"
 
-    _emit_container_result "$container" "$updates_json" "$errors_json"
+    _emit_container_result "$container" "$updates_json" "$errors_json" "$held_json"
 }
 
-# Check postgres extensions via version-extension.sh
+# Check postgres extensions declared in postgres/extensions/config.yaml
 check_postgres_deps() {
     local updates_json="[]"
+    local held_json="[]"
     local errors_json="[]"
 
-    local ext_output
-    if ! ext_output=$("$PROJECT_ROOT/postgres/version-extension.sh" --all --json 2>/dev/null); then
-        errors_json=$(echo "$errors_json" | jq '. + ["version-extension.sh --all --json failed"]')
-        _emit_container_result "postgres" "$updates_json" "$errors_json"
+    local config="$PROJECT_ROOT/postgres/extensions/config.yaml"
+    local ext_names
+    if ! ext_names=$(yq -r '.extensions | keys | .[]' "$config" 2>/dev/null) || [[ -z "$ext_names" ]]; then
+        errors_json=$(echo "$errors_json" | jq '. + ["Failed to read postgres/extensions/config.yaml"]')
+        _emit_container_result "postgres" "$updates_json" "$errors_json" "$held_json"
         return
     fi
 
-    # Parse the JSON array from version-extension.sh
-    local count
-    count=$(echo "$ext_output" | jq 'length' 2>/dev/null) || {
-        errors_json=$(echo "$errors_json" | jq '. + ["Failed to parse version-extension.sh JSON output"]')
-        _emit_container_result "postgres" "$updates_json" "$errors_json"
-        return
-    }
-
-    for ((i = 0; i < count; i++)); do
-        local ext_name configured latest needs_update repo
-        ext_name=$(echo "$ext_output" | jq -r ".[$i].extension")
-        configured=$(echo "$ext_output" | jq -r ".[$i].configured")
-        latest=$(echo "$ext_output" | jq -r ".[$i].latest")
-        needs_update=$(echo "$ext_output" | jq -r ".[$i].needs_update")
-        repo=$(echo "$ext_output" | jq -r ".[$i].repo")
-
-        if [[ "$needs_update" == "true" && -n "$latest" && "$latest" != "unknown" ]]; then
-            local change_type
-            change_type=$(classify_version_change "$configured" "$latest")
-            local source_url="https://github.com/${repo}/releases/tag/v${latest}"
-
-            updates_json=$(echo "$updates_json" | jq \
-                --arg name "$ext_name" \
-                --arg current "$configured" \
-                --arg latest "$latest" \
-                --arg source_url "$source_url" \
-                --arg change_type "$change_type" \
-                '. + [{"name": $name, "current": $current, "latest": $latest, "source_url": $source_url, "change_type": $change_type}]')
-        elif [[ "$latest" == "unknown" || -z "$latest" ]]; then
+    local ext_name repo configured excluded
+    while IFS= read -r ext_name; do
+        repo=$(YQ_EXT="$ext_name" yq -r '.extensions[strenv(YQ_EXT)].repo // ""' "$config")
+        configured=$(YQ_EXT="$ext_name" yq -r '.extensions[strenv(YQ_EXT)].version // ""' "$config")
+        excluded=$(YQ_EXT="$ext_name" yq -r '.extensions[strenv(YQ_EXT)].excluded_releases // ""' "$config")
+        if ! release_age_list_github_release "$repo" "" "$excluded"; then
             errors_json=$(echo "$errors_json" | jq --arg msg "${ext_name}: failed to fetch latest version" '. + [$msg]')
+            continue
         fi
-    done
+        _decide_dependency "postgres" "" "$ext_name" "github-release" "github" \
+            "$repo" "$configured" "false" ""
+    done <<< "$ext_names"
 
-    _emit_container_result "postgres" "$updates_json" "$errors_json"
+    _emit_container_result "postgres" "$updates_json" "$errors_json" "$held_json"
 }
 
 # Emit a container result JSON object
@@ -556,33 +562,38 @@ _emit_container_result() {
     local container="$1"
     local updates="$2"
     local errors="$3"
+    local held="$4"
     local update_count
     update_count=$(echo "$updates" | jq 'length')
 
     jq -n \
         --arg container "$container" \
         --argjson updates "$updates" \
+        --argjson held "$held" \
         --argjson errors "$errors" \
         --argjson update_count "$update_count" \
-        '{container: $container, updates: $updates, errors: $errors, update_count: $update_count}'
+        '{container: $container, updates: $updates, held: $held, errors: $errors, update_count: $update_count}'
 }
 
 # Format results as human-readable summary table
 format_summary() {
     local results="$1"
-    local total_updates total_errors
+    local total_updates total_held total_errors
 
     total_updates=$(echo "$results" | jq '[.[].update_count] | add // 0')
+    total_held=$(echo "$results" | jq '[.[].held | length] | add // 0')
     total_errors=$(echo "$results" | jq '[.[].errors | length] | add // 0')
 
     echo ""
     echo "=== Dependency Version Check ==="
     echo ""
 
-    echo "$results" | jq -r '.[] | select(.update_count > 0 or (.errors | length) > 0) |
+    echo "$results" | jq -r '.[] | select(.update_count > 0 or (.held | length) > 0 or (.errors | length) > 0) |
         "Container: \(.container)",
         "  Updates: \(.update_count)",
-        (.updates[] | "    \(.name): \(.current) → \(.latest) (\(.change_type))"),
+        (.updates[] | "    \(.name): \(.current) → \(.latest) (\(.change_type))"
+            + (if .advisories then " clears \(.advisories | length) advisories: \(.advisories[:3] | join(", "))" else "" end)),
+        (.held[] | "    \(.name): \(.latest) waits until \(.available_on // "its release date is known")"),
         (if (.errors | length) > 0 then
             "  Errors:",
             (.errors[] | "    ⚠ \(.)")
@@ -591,9 +602,9 @@ format_summary() {
 
     # Summary line
     if [[ "$total_updates" -eq 0 && "$total_errors" -eq 0 ]]; then
-        echo "✅ All dependencies are up to date."
+        echo "✅ No update proposed, ${total_held} waiting to be 14 days old."
     else
-        echo "Summary: ${total_updates} update(s) available, ${total_errors} error(s)"
+        echo "Summary: ${total_updates} update(s) available, ${total_held} waiting to be 14 days old, ${total_errors} error(s)"
     fi
     echo ""
 }

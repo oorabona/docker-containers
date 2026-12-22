@@ -12,6 +12,7 @@ build_args:
 dependency_sources:
   TTYD_VERSION:
     lifecycle: tracked
+    main_software: true
     type: github-release
     repo: tsl0922/ttyd
     artifact_urls:
