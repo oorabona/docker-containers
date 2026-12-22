@@ -136,6 +136,18 @@ docker run -d -p 7681:7681 -p 2222:2222 \
 ssh -p 2222 debian@localhost
 ```
 
+The image contains no SSH host keys: each container generates its own the first time it starts with `ENABLE_SSH=true`. Restarting a container keeps its keys, recreating it changes them, and SSH clients then warn that the host identification has changed. To keep the same identity, mount a key you generated:
+
+```bash
+ssh-keygen -t ed25519 -N '' -f ./ssh_host_ed25519_key
+sudo chown root:root ./ssh_host_ed25519_key
+
+docker run -d -p 7681:7681 -p 2222:2222 \
+  -e ENABLE_SSH=true \
+  -v "$PWD/ssh_host_ed25519_key:/etc/ssh/ssh_host_ed25519_key:ro" \
+  ghcr.io/oorabona/web-shell:latest
+```
+
 ## Health Check
 
 Built-in health check via ttyd token endpoint:
@@ -175,6 +187,7 @@ Web Shell is designed as a building block for web hosting platforms, providing b
 - Runs as root for `chpasswd` and `sshd`, but ttyd spawns shells as the configured `SHELL_USER`
 - No default password — set `SHELL_PASSWORD` at runtime (account is locked without it)
 - SSH listens on port 2222 (non-standard) with root login disabled
+- SSH host keys are generated per container, never shipped in the image
 - For production: use `TTYD_CREDENTIAL` or place behind an auth reverse proxy
 - Mount TLS certificates for encrypted connections
 - The `--writable` flag enables terminal input — remove for read-only sessions

@@ -133,6 +133,9 @@ install_block+="${install_cmd} \\"$'\n'"${pkg_lines}"
 if [[ -n "$cleanup_cmd" ]]; then
     install_block+=" \\"$'\n'"    && ${cleanup_cmd}"
 fi
+# Debian and Ubuntu create SSH host keys when openssh-server is installed. They are
+# deleted in the same RUN: a later one would leave them readable in this layer.
+install_block+=" \\"$'\n'"    && rm -f /etc/ssh/ssh_host_*"
 install_block+=$'\n'
 
 # ============================================================
@@ -174,12 +177,15 @@ RUN useradd -m -s /bin/bash ${SHELL_USER} \
     && chmod 0440 /etc/sudoers.d/${SHELL_USER}'
             ;;
         dnf)
-            # Rocky: useradd, wheel group
+            # Rocky: useradd, wheel group. Rocky ships /etc/shadow with mode 0000, which
+            # PAM's helper cannot read with a container's default capabilities: SSH logins
+            # are then refused. 0400 keeps it readable by root only.
             user_block+='# Create user with home directory and bash shell
 RUN useradd -m -s /bin/bash ${SHELL_USER} \
     && usermod -aG wheel ${SHELL_USER} \
     && echo "${SHELL_USER} ALL=(ALL) NOPASSWD: ALL" > /etc/sudoers.d/${SHELL_USER} \
-    && chmod 0440 /etc/sudoers.d/${SHELL_USER}'
+    && chmod 0440 /etc/sudoers.d/${SHELL_USER} \
+    && chmod 0400 /etc/shadow'
             ;;
     esac
 fi

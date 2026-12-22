@@ -90,4 +90,81 @@ for tool in bash git curl jq htop; do
     fi
 done
 
+th_group "SSH host keys"
+
+# A key in any layer is public, even when a later layer deletes the file, so
+# this reads every layer of the image rather than the container's filesystem.
+image=$(docker inspect --format '{{.Image}}' "$CONTAINER_NAME")
+layer_scan='
+import sys, tarfile
+layers, keys = 0, set()
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as image:
+    for blob in image:
+        if not blob.isfile():
+            continue
+        try:
+            names = [m.name for m in tarfile.open(fileobj=image.extractfile(blob), mode="r|*")]
+        except tarfile.ReadError:
+            continue
+        layers += 1
+        keys.update(n for n in names if "etc/ssh/ssh_host_" in n)
+print("layers read:", "some" if layers else "none", "- host keys:", " ".join(sorted(keys)) or "none")
+'
+layer_report=$(docker save "$image" | python3 -c "$layer_scan")
+th_assert_eq "no image layer holds an SSH host key" \
+    "$layer_report" "layers read: some - host keys: none"
+
+# Two containers from one image, each with the documented ENABLE_SSH=true and
+# SSH_PUBLIC_KEY, and no password.
+ssh_containers=()
+client_dir=$(mktemp -d)
+ssh-keygen -q -t ed25519 -N '' -f "$client_dir/id"
+cleanup_ssh() {
+    [ "${#ssh_containers[@]}" -eq 0 ] || docker stop -t 1 "${ssh_containers[@]}" >/dev/null 2>&1
+    rm -f "$client_dir/id" "$client_dir/id.pub"
+    rmdir "$client_dir"
+}
+trap cleanup_ssh EXIT
+
+# Prints the ed25519 key the server presents, read over the network.
+served_host_key() {
+    local port key
+    for _ in $(seq 1 15); do
+        port=$(docker port "$1" 2222/tcp 2>/dev/null | head -n1)
+        key=$(ssh-keyscan -T 2 -t ed25519 -p "${port##*:}" 127.0.0.1 2>/dev/null | awk '{print $3}')
+        [ -n "$key" ] && { printf '%s\n' "$key"; return 0; }
+        docker inspect "$1" >/dev/null 2>&1 || return 1  # it exited: --rm removed it
+        sleep 1
+    done
+    return 1
+}
+
+host_keys=()
+for n in 1 2; do
+    name="${CONTAINER_NAME}-ssh${n}"
+    if docker run -d --rm --name "$name" -p 127.0.0.1::2222 \
+            -e ENABLE_SSH=true -e SSH_PUBLIC_KEY="$(<"$client_dir/id.pub")" "$image" >/dev/null; then
+        ssh_containers+=("$name")
+    fi
+    host_keys+=("$(served_host_key "$name")")
+    th_assert_not_empty "container $n answers on SSH with a host key" "${host_keys[-1]}"
+done
+
+if [ -n "${host_keys[0]}" ] && [ -n "${host_keys[1]}" ]; then
+    th_assert_ne "two containers have different host keys" "${host_keys[0]}" "${host_keys[1]}"
+else
+    th_skip "two containers have different host keys" "a container did not serve a key"
+fi
+
+port=$(docker port "${CONTAINER_NAME}-ssh1" 2222/tcp 2>/dev/null | head -n1)
+if [ -z "$shell_user" ] || [ -z "$port" ]; then
+    th_skip "SSH_PUBLIC_KEY lets the shell user log in" "no shell user or no SSH port"
+else
+    # The last line only: the image's .bashrc prints a banner first.
+    login=$(ssh -i "$client_dir/id" -p "${port##*:}" -o IdentitiesOnly=yes -o BatchMode=yes \
+        -o ConnectTimeout=15 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o LogLevel=ERROR "${shell_user}@127.0.0.1" whoami 2>&1 | tail -n1)
+    th_assert_eq "SSH_PUBLIC_KEY lets the shell user log in" "$login" "$shell_user"
+fi
+
 th_summary
