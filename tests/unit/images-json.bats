@@ -171,3 +171,52 @@ JSON
 .[0].versions[0].variants = [] | .[0].current_version = "9.9"@default tag 9.9 is not a tag of tor
 CASES
 }
+
+# --- publication ------------------------------------------------------------
+
+ONLINE=oorabona.github.io/docker-containers/images.json
+
+# publish_with_online <body>: the site already serves <body> as its list.
+publish_with_online() {
+    mkdir -p "$STUB_ROOT/$(dirname "$ONLINE")"
+    printf '%s' "$1" > "$STUB_ROOT/$ONLINE"
+    publish
+}
+
+publish() {
+    run "$REPO_ROOT/scripts/publish-images-json.sh" "$LIST" "$OUT"
+}
+
+@test "publishes the new list when it is complete" {
+    full_registry
+    publish_with_online '{"format":1,"date":"2026-12-20T07:00:00Z","images":[{"name":"old"}]}'
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"::warning::"* ]]
+    [ "$(jq -c '[.images[].name]' "$OUT")" = '["tor","debian"]' ]
+}
+
+@test "keeps the published file when the build fails" {
+    # The registry answers nothing here, so the list cannot be built.
+    publish_with_online '{"format":1,"date":"2026-12-20T07:00:00Z","images":[{"name":"tor"}]}'
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .date "$OUT")" = 2026-12-20T07:00:00Z ]
+    [[ "$output" == *"::warning::"*"2026-12-20T07:00:00Z"* ]]
+}
+
+@test "publishes nothing at first failure" {
+    publish
+    [ "$status" -eq 0 ]
+    [ ! -e "$OUT" ]
+    [ "$(grep -c '^::warning::' <<<"$output")" -eq 1 ]
+}
+
+@test "refuses an invalid online file" {
+    local body
+    for body in '<!DOCTYPE html><title>Not found</title>' '{"format":1,"images":[]}' '{"format":2,"images":[{}]}'; do
+        publish_with_online "$body"
+        echo "$body -> $output"
+        [ "$status" -eq 0 ]
+        [ ! -e "$OUT" ]
+        [ "$(grep -c '^::warning::' <<<"$output")" -eq 1 ]
+    done
+}

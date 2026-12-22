@@ -30,6 +30,7 @@ index.md
 docs/site/_data/containers.yml
 docs/site/_data/stats.yml
 docs/site/_containers/
+docs/site/images.json
 
 # OS generated files
 .DS_Store
