@@ -34,6 +34,7 @@ RUN set -ex \
 		freetype-dev \
 		libjpeg-turbo-dev \
 		libpng-dev \
+		oniguruma-dev \
 	&& docker-php-ext-configure gd --with-freetype --with-jpeg \
 # OPcache is NOT in this list on purpose: PHP 8.5 makes it non-optional and the
 # official image builds it statically, so asking docker-php-ext-install for it
@@ -45,6 +46,11 @@ RUN set -ex \
 # assumption about an input rather than a fact, so it is asserted explicitly
 # further down instead of being trusted.
 	&& docker-php-ext-install -j$(nproc) gd mysqli zip \
+# mbstring is static in the official images up to 8.5 and absent from 8.6, where
+# docker-library/php leaves it to the consumer (docker-library/php#1720). Build
+# it only where the base lacks it: loading it twice makes PHP warn at startup.
+	&& { php -r 'exit(extension_loaded("mbstring") ? 0 : 1);' \
+		|| docker-php-ext-install -j$(nproc) mbstring; } \
 # apcu is built from its release tag with phpize instead of `pecl install`:
 # the php:8.6 image no longer ships pecl/pear (docker-library/php dropped
 # --with-pear), so `pecl` is "not found" there. phpize works on every PHP
@@ -73,7 +79,7 @@ RUN set -ex \
 		# It says nothing about one that was never there, so assert the set this
 		# image promises — including OPcache, which comes from the base image
 		# rather than from any step here.
-		for ext in gd mysqli zip apcu "Zend OPcache"; do \
+		for ext in gd mbstring mysqli zip apcu "Zend OPcache"; do \
 			php -r "exit(extension_loaded(\$argv[1]) ? 0 : 1);" "$ext" \
 				|| { echo "missing extension: $ext" >&2; exit 1; }; \
 		done \
