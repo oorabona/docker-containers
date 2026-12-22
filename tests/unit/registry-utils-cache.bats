@@ -2310,3 +2310,56 @@ CURL_MISMATCH_R13C
         return 1
     }
 }
+
+# ---------------------------------------------------------------------------
+# Dashboard workflow: the manifests that actions/cache restores must be used.
+#
+# The archive holds only .ghcr-cache/perarch, so tar creates the missing parent
+# directory with the default mode, and the trust check then refuses it.
+# Runs the workflow's own cache steps, in the workflow's order, replacing only
+# the restore action by the tar extraction it performs.
+# ---------------------------------------------------------------------------
+
+@test "dashboard workflow — restored manifests are served without a registry call, old ones are dropped" {
+    source "$REPO_ROOT/helpers/registry-utils.sh"
+
+    local key_amd64 key_arm64
+    key_amd64="$(_ghcr_keyfile "oorabona/postgres@sha256:c3dcb30ac02018335b76e7619cbd56c644122cd6357ba6ad92515e7a6f74ef57").body"
+    key_arm64="$(_ghcr_keyfile "oorabona/postgres@sha256:13fe4dc6162b562798c5b0b086a021e4169a4f546ff9159de84a5a7837d23439").body"
+
+    # What a previous run saved: two manifests in use, one written 40 days ago.
+    local saved="${WORK_DIR}/saved/.ghcr-cache/perarch"
+    ( umask 077; mkdir -p "$saved" )
+    printf '%s' "$_PER_ARCH_MANIFEST_AMD64" > "$saved/$key_amd64"
+    printf '%s' "$_PER_ARCH_MANIFEST_ARM64" > "$saved/$key_arm64"
+    printf '%s' '{}' > "$saved/retired.body"
+    touch -d '40 days ago' "$saved/retired.body"
+    tar -C "${WORK_DIR}/saved" -cf "${WORK_DIR}/cache.tar" .ghcr-cache/perarch
+
+    local workflow="$REPO_ROOT/.github/workflows/update-dashboard.yaml"
+    local workspace="${WORK_DIR}/workspace" steps count i restored=0
+    mkdir -p "$workspace"
+    umask 022
+    steps="$(yq -o=json '.jobs.build.steps' "$workflow" | jq -c '
+        .[:(map(.name) | index("Generate dashboard data"))]
+        | map(select(((.run // "") + (.with.path // "")) | contains(".ghcr-cache")))')"
+    count="$(jq 'length' <<<"$steps")"
+    for (( i = 0; i < count; i++ )); do
+        if jq -e ".[$i] | has(\"uses\")" <<<"$steps" >/dev/null; then
+            tar -C "$workspace" -xf "${WORK_DIR}/cache.tar"
+            restored=1
+        else
+            ( cd "$workspace" && bash -e -o pipefail -c "$(jq -r ".[$i].run" <<<"$steps")" )
+        fi
+    done
+    [ "$restored" -eq 1 ]
+
+    export GHCR_CACHE_DIR="$workspace/.ghcr-cache"
+    run --separate-stderr ghcr_get_manifest_sizes "oorabona/postgres" "18-alpine"
+
+    [ "$status" -eq 0 ]
+    [ "$output" = $'amd64:600\narm64:750' ]
+    [ -z "$stderr" ]
+    run ! grep -q PERARCH "$CALLS"
+    [ ! -e "$GHCR_CACHE_DIR/perarch/retired.body" ]
+}
