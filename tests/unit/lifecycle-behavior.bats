@@ -3149,16 +3149,17 @@ _run_dep_step() {
     body=$(yq -r ".jobs.\"create-dependency-update-prs\".steps[] | select(.name == \"$1\") | .run" \
         "$REPO_ROOT/.github/workflows/upstream-monitor.yaml")
     [ -n "$body" ]
-    (cd "$BATS_TEST_TMPDIR" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash -e -c "$body")
+    (cd "$BATS_TEST_TMPDIR" && TMPDIR="$BATS_TEST_TMPDIR" PATH="$BATS_TEST_TMPDIR/bin:$PATH" bash -e -c "$body")
 }
 
-_openresty_bump_fixture() {
+# Runs Prepare on the given updates, then Apply on what Prepare hands over.
+_openresty_bump() {
+    CFG="$BATS_TEST_TMPDIR/openresty/config.yaml"
     mkdir -p "$BATS_TEST_TMPDIR/openresty" "$BATS_TEST_TMPDIR/bin"
-    cp "$REPO_ROOT/openresty/config.yaml" "$BATS_TEST_TMPDIR/openresty/config.yaml"
-    export CONTAINER=openresty GITHUB_OUTPUT="$BATS_TEST_TMPDIR/output"
-    UPDATES='[{"name":"RESTY_OPENSSL_VERSION","current":"3.5.10","latest":"3.5.99","change_type":"patch","source_url":"https://example.invalid/o"},{"name":"RESTY_PCRE_VERSION","current":"10.50","latest":"10.99","change_type":"minor","source_url":"https://example.invalid/p"}]'
-    export UPDATES
-    # Serves the PCRE2 archive of the new version only; any other URL is a 404.
+    cp "$REPO_ROOT/openresty/config.yaml" "$CFG"
+    yq -i '.build_args.RESTY_OPENSSL_VERSION = "3.5.1" | .build_args.RESTY_OPENSSL_PATCH_VERSION = "3.5.0" |
+        .build_args.RESTY_PCRE_VERSION = "10.1" | .build_args.RESTY_PCRE_SHA256 = "old-digest"' "$CFG"
+    # Serves the PCRE2 archive of the new version only; any other URL fails.
     cat > "$BATS_TEST_TMPDIR/bin/curl" <<'STUB'
 #!/bin/bash
 while [ $# -gt 0 ]; do
@@ -3173,36 +3174,39 @@ done
 printf 'pcre2 archive' > "$out"
 STUB
     chmod +x "$BATS_TEST_TMPDIR/bin/curl"
-}
 
-@test "openresty: OpenSSL and PCRE2 bumps both reach the PR" {
-    _openresty_bump_fixture
-    DEP_INFO="[{\"container\":\"openresty\",\"updates\":$UPDATES}]"
+    export CONTAINER=openresty GITHUB_OUTPUT="$BATS_TEST_TMPDIR/output"
+    DEP_INFO="[{\"container\":\"openresty\",\"updates\":$1}]"
     export DEP_INFO
-    run _run_dep_step "Prepare dependency updates"
-    echo "$output"
-    [ "$status" -eq 0 ]
-    grep -qx 'update_count=2' "$GITHUB_OUTPUT"
+    _run_dep_step "Prepare dependency updates"
+    UPDATES=$(sed -n '/^updates<<EOF$/,/^EOF$/p' "$GITHUB_OUTPUT" | sed '1d;$d')
+    export UPDATES
+    _run_dep_step "Apply dependency updates"
 }
 
-@test "openresty: a PCRE2 bump writes the digest of the new archive, an OpenSSL bump keeps its patch" {
-    _openresty_bump_fixture
-    run _run_dep_step "Apply dependency updates"
-    echo "$output"
-    [ "$status" -eq 0 ]
-    local cfg="$BATS_TEST_TMPDIR/openresty/config.yaml"
-    [ "$(yq -r '.build_args.RESTY_PCRE_VERSION' "$cfg")" = "10.99" ]
-    [ "$(yq -r '.build_args.RESTY_PCRE_SHA256' "$cfg")" = "e6330363d2ec41f580c2c32e03b2bc0eb35218906b30a34307ed1cb659b9f6b7" ]
-    [ "$(yq -r '.build_args.RESTY_OPENSSL_VERSION' "$cfg")" = "3.5.99" ]
-    [ "$(yq -r '.build_args.RESTY_OPENSSL_PATCH_VERSION' "$cfg")" = \
-        "$(yq -r '.build_args.RESTY_OPENSSL_PATCH_VERSION' "$REPO_ROOT/openresty/config.yaml")" ]
+OPENSSL_UPDATE='{"name":"RESTY_OPENSSL_VERSION","current":"3.5.1","latest":"3.5.99","change_type":"patch","source_url":"https://example.invalid/o"}'
+PCRE_UPDATE='{"name":"RESTY_PCRE_VERSION","current":"10.1","latest":"10.99","change_type":"minor","source_url":"https://example.invalid/p"}'
+
+@test "openresty: an OpenSSL release alone is applied and keeps its patch version" {
+    _openresty_bump "[$OPENSSL_UPDATE]"
+    [ "$(yq -r '.build_args.RESTY_OPENSSL_VERSION' "$CFG")" = "3.5.99" ]
+    [ "$(yq -r '.build_args.RESTY_OPENSSL_PATCH_VERSION' "$CFG")" = "3.5.0" ]
+    [ "$(yq -r '.dependency_sources.RESTY_OPENSSL_VERSION.liveness_url' "$CFG")" = \
+        "https://www.openssl.org/source/openssl-3.5.99.tar.gz" ]
+    [ "$(yq -r '.build_args.RESTY_PCRE_SHA256' "$CFG")" = "old-digest" ]
 }
 
-@test "openresty: the bump step fails when the PCRE2 archive cannot be downloaded" {
-    _openresty_bump_fixture
+@test "openresty: a PCRE2 release alone is applied with the digest of its archive" {
+    _openresty_bump "[$PCRE_UPDATE]"
+    [ "$(yq -r '.build_args.RESTY_PCRE_VERSION' "$CFG")" = "10.99" ]
+    [ "$(yq -r '.build_args.RESTY_PCRE_SHA256' "$CFG")" = "e6330363d2ec41f580c2c32e03b2bc0eb35218906b30a34307ed1cb659b9f6b7" ]
+    [ "$(yq -r '.dependency_sources.RESTY_PCRE_VERSION.liveness_url' "$CFG")" = \
+        "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.99/pcre2-10.99.tar.gz" ]
+}
+
+@test "openresty: the bump fails when the PCRE2 archive cannot be downloaded" {
     export SERVE_NOTHING=1
-    run _run_dep_step "Apply dependency updates"
-    echo "$output"
+    run _openresty_bump "[$PCRE_UPDATE]"
     [ "$status" -ne 0 ]
     [[ "$output" == *"::error::Cannot download"* ]]
 }

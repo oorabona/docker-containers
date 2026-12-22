@@ -1525,9 +1525,9 @@ jobs:
                 if [[ -n "$sha_arg" ]]; then
                   archive=$(mktemp)
                   curl -fsSL --retry 3 --connect-timeout 30 --max-time 300 "$new_url" -o "$archive" || { echo "::error::Cannot download $(_gha_escape "${new_url}") to compute $(_gha_escape "${sha_arg}")"; exit 1; }
-                  sha256=$(sha256sum "$archive" | cut -d' ' -f1)
+                  sha256=$(sha256sum "$archive") || exit 1
                   rm -f "$archive"
-                  YQ_ARG="$sha_arg" YQ_SHA="$sha256" yq -i '.build_args[strenv(YQ_ARG)] = strenv(YQ_SHA)' "${CONTAINER}/config.yaml"
+                  YQ_ARG="$sha_arg" YQ_SHA="${sha256%% *}" yq -i '.build_args[strenv(YQ_ARG)] = strenv(YQ_SHA)' "${CONTAINER}/config.yaml"
                   echo "  Updated ${CONTAINER} build_arg ${sha_arg}"
                 fi
               fi

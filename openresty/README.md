@@ -139,9 +139,9 @@ install into the system tree is the simpler path.
 | `RESTY_IMAGE_BASE` | Base image name | alpine |
 | `RESTY_IMAGE_TAG` | Base image tag | latest |
 | `RESTY_VERSION` | OpenResty version (same as VERSION) | ${VERSION} |
-| `RESTY_OPENSSL_VERSION` | OpenSSL version (3.5 LTS) | 3.5.10 |
+| `RESTY_OPENSSL_VERSION` | OpenSSL version (3.5 LTS) | (see config.yaml) |
 | `RESTY_OPENSSL_PATCH_VERSION` | OpenResty OpenSSL patch version | 3.5.5 |
-| `RESTY_PCRE_VERSION` | PCRE2 version | 10.50 |
+| `RESTY_PCRE_VERSION` | PCRE2 version | (see config.yaml) |
 | `RESTY_PCRE_SHA256` | SHA256 digest for the PCRE2 .tar.gz (must match `RESTY_PCRE_VERSION`; update both together) | (see config.yaml) |
 | `RESTY_J` | Parallel build jobs | 4 |
 | `RESTY_CONFIG_OPTIONS` | Nginx build options | (see Dockerfile) |
@@ -279,22 +279,22 @@ This container includes the following pinned dependencies:
 |------------|---------|-------------------|-------|
 | Alpine Linux | latest | Active | Base image |
 | OpenResty | (from version.sh) | Active | Main application |
-| OpenSSL | 3.5.10 | Pinned (3.5 LTS) | LTS, supported to 2030-04-08; migrated from EOL 1.1.1w (#448) |
-| PCRE2 | 10.50 | Active (pinned) | Migrated from EOL PCRE1 8.45 (#453 volet 1) |
+| OpenSSL | 3.5.x (see config.yaml) | Pinned (3.5 LTS) | LTS, supported to 2030-04-08; migrated from EOL 1.1.1w (#448) |
+| PCRE2 | 10.x (see config.yaml) | Active (pinned) | Migrated from EOL PCRE1 8.45 (#453 volet 1) |
 | LuaRocks | 3.13.0 | Active | Lua package manager |
 | ngx_http_proxy_connect_module | 0.0.7 | Active | Optional forward proxy support |
 
 **Note on pinned dependencies:**
 
-- **OpenSSL 3.5.10**: Pinned to the OpenSSL 3.5 LTS series (supported to 2030-04-08). Migrated from the EOL 1.1.1w pin after openssl.org removed the 1.1.1w tarball and broke the build (#448). OpenResty's `sess_set_get_cb_yield` patch (version 3.5.5) is applied for Lua coroutine session-callback yield. The daily monitor opens a PR for each new 3.5.x release. If the OpenResty patch no longer applies, the build fails: set `RESTY_OPENSSL_PATCH_VERSION` to a newer patch file.
-- **PCRE2 10.50**: Migrated from EOL PCRE1 8.45 (#453 volet 1). Downloaded from `github.com/PCRE2Project/pcre2/releases` and integrity-verified via SHA256 (`RESTY_PCRE_SHA256`) before extraction. `RESTY_PCRE_VERSION` now refers to a PCRE2 version (PCRE1 is retired). When bumping the version, update both `RESTY_PCRE_VERSION` and `RESTY_PCRE_SHA256` together — they are coupled to the same `.tar.gz` asset. The daily monitor does both in its PRs.
+- **OpenSSL 3.5.x**: Pinned to the OpenSSL 3.5 LTS series (supported to 2030-04-08). Migrated from the EOL 1.1.1w pin after openssl.org removed the 1.1.1w tarball and broke the build (#448). OpenResty's `sess_set_get_cb_yield` patch (version 3.5.5) is applied for Lua coroutine session-callback yield. The daily monitor proposes the latest 3.5.x release in a PR. If the OpenResty patch no longer applies, the build fails: set `RESTY_OPENSSL_PATCH_VERSION` to a newer patch file.
+- **PCRE2 10.x**: Migrated from EOL PCRE1 8.45 (#453 volet 1). Downloaded from `github.com/PCRE2Project/pcre2/releases` and integrity-verified via SHA256 (`RESTY_PCRE_SHA256`) before extraction. `RESTY_PCRE_VERSION` now refers to a PCRE2 version (PCRE1 is retired). When bumping the version, update both `RESTY_PCRE_VERSION` and `RESTY_PCRE_SHA256` together — they are coupled to the same `.tar.gz` asset. The daily monitor changes both in its PR.
 
 ## Architecture
 
 ### Build Process
 
 1. **Bootstrap**: Downloads and compiles OpenSSL 3.5.x with OpenResty patches
-2. **PCRE2 Compilation**: Downloads, SHA256-verifies, and builds PCRE2 10.50 with JIT support
+2. **PCRE2 Compilation**: Downloads, SHA256-verifies, and builds PCRE2 10.x with JIT support
 3. **Optional Module**: Downloads ngx_http_proxy_connect_module if enabled
 4. **OpenResty Build**: Configures and compiles OpenResty with all modules
 5. **LuaRocks Installation**: Installs Lua package manager
