@@ -606,6 +606,7 @@ EOF
     cd "$TEST_TEMP_DIR"
     run build_container "testcontainer" "1.0.0" "1.0.0" "" "testcontainer/Dockerfile"
 
+    [ "$status" -eq 0 ]
     grep -q -- "--build-arg OS_UPDATES_DATE=2026-12-23 " "$TEST_TEMP_DIR/docker_calls.log"
 }
 
