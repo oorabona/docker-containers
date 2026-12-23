@@ -67,36 +67,69 @@ setup() {
 
 # ── postgres: legitimate major -> specific version tag must be preserved ──
 
-# Publishes one runner cell through the entry point the workflows call, and
-# prints the arguments docker received.
-_publish_runner_cell() {
-  export TAG="$1" VERSION="$2" FULL_VERSION="$2" VARIANT="$3" IS_DEFAULT="$4" IS_LATEST_VERSION="$5"
+# Publishes one cell through the entry point the workflows call, and prints
+# the arguments docker received, one per line.
+_publish_cell() {
+  export TAG="$1" VERSION="$2" FULL_VERSION="$3" VARIANT="$4" IS_DEFAULT="$5" IS_LATEST_VERSION="$6"
   export DOCKER_ARGS_FILE="$BATS_TEST_TMPDIR/docker-args"
   : > "$DOCKER_ARGS_FILE"
-  record_docker_args() { printf '%s\n' "$*" >> "$DOCKER_ARGS_FILE"; }
+  record_docker_args() { printf '%s\n' "$@" >> "$DOCKER_ARGS_FILE"; }
   DOCKER=record_docker_args
-  create_registry_manifest "ghcr.io/o/runner" "ghcr.io/o/runner" >/dev/null 2>&1 || return 1
+  create_registry_manifest "ghcr.io/o/image" "ghcr.io/o/image" >/dev/null 2>&1 || return 1
   cat "$DOCKER_ARGS_FILE"
 }
 
 @test "a retained runner version publishes only its own tag" {
-  run _publish_runner_cell "2.339.0" "2.339.0" "ubuntu-2404" "true" "false"
-  [ "$status" -eq 0 ]
-  [ "$output" = "buildx imagetools create -t ghcr.io/o/runner:2.339.0 ghcr.io/o/runner:2.339.0-amd64 ghcr.io/o/runner:2.339.0-arm64" ]
+  # recreate-manifests.yaml leaves FULL_VERSION empty when it asks for latest.
+  local full_version
+  for full_version in "2.339.0" ""; do
+    run _publish_cell "2.339.0" "2.339.0" "$full_version" "ubuntu-2404" "true" "false"
+    [ "$status" -eq 0 ]
+    [ "$output" = "buildx
+imagetools
+create
+-t
+ghcr.io/o/image:2.339.0
+ghcr.io/o/image:2.339.0-amd64
+ghcr.io/o/image:2.339.0-arm64" ]
 
-  run _publish_runner_cell "2.339.0-dev" "2.339.0" "ubuntu-2404-dev" "false" "false"
-  [ "$status" -eq 0 ]
-  [ "$output" = "buildx imagetools create -t ghcr.io/o/runner:2.339.0-dev ghcr.io/o/runner:2.339.0-dev-amd64 ghcr.io/o/runner:2.339.0-dev-arm64" ]
+    run _publish_cell "2.339.0-dev" "2.339.0" "$full_version" "ubuntu-2404-dev" "false" "false"
+    [ "$status" -eq 0 ]
+    [ "$output" = "buildx
+imagetools
+create
+-t
+ghcr.io/o/image:2.339.0-dev
+ghcr.io/o/image:2.339.0-dev-amd64
+ghcr.io/o/image:2.339.0-dev-arm64" ]
+  done
 }
 
-@test "the newest runner version publishes its own tag and its latest alias, no major tag" {
-  run _publish_runner_cell "2.339.1" "2.339.1" "ubuntu-2404" "true" "true"
+@test "the newest version publishes its own tag and its latest alias, no major tag" {
+  run _publish_cell "2.339.1" "2.339.1" "2.339.1" "ubuntu-2404" "true" "true"
   [ "$status" -eq 0 ]
-  [ "$output" = "buildx imagetools create -t ghcr.io/o/runner:2.339.1 -t ghcr.io/o/runner:latest ghcr.io/o/runner:2.339.1-amd64 ghcr.io/o/runner:2.339.1-arm64" ]
+  [ "$output" = "buildx
+imagetools
+create
+-t
+ghcr.io/o/image:2.339.1
+-t
+ghcr.io/o/image:latest
+ghcr.io/o/image:2.339.1-amd64
+ghcr.io/o/image:2.339.1-arm64" ]
 
-  run _publish_runner_cell "2.339.1-dev" "2.339.1" "ubuntu-2404-dev" "false" "true"
+  # web-shell
+  run _publish_cell "1.7.7-alpine" "1.7.7" "1.7.7" "alpine" "false" "true"
   [ "$status" -eq 0 ]
-  [ "$output" = "buildx imagetools create -t ghcr.io/o/runner:2.339.1-dev -t ghcr.io/o/runner:latest-ubuntu-2404-dev ghcr.io/o/runner:2.339.1-dev-amd64 ghcr.io/o/runner:2.339.1-dev-arm64" ]
+  [ "$output" = "buildx
+imagetools
+create
+-t
+ghcr.io/o/image:1.7.7-alpine
+-t
+ghcr.io/o/image:latest-alpine
+ghcr.io/o/image:1.7.7-alpine-amd64
+ghcr.io/o/image:1.7.7-alpine-arm64" ]
 }
 
 @test "postgres rolling major cell still gets the specific version tag" {
