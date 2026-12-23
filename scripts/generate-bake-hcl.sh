@@ -923,7 +923,8 @@ _df_declares_arg() {
 
 # ---------------------------------------------------------------------------
 # Compute the complete build-args JSON object for one build cell.
-# Replicates helpers/build-args-utils.sh::prepare_build_args exactly:
+# Replicates helpers/build-args-utils.sh::prepare_build_args, except OS_UPDATES_DATE,
+# which only the bake document receives (see _on_cell_bake):
 #
 #   1. config.yaml build_args entries (base layer)
 #   2. VERSION=<version>
