@@ -29,6 +29,15 @@ th_group "Environment"
 th_assert_cmd_contains "a UTF-8 locale is configured" "UTF-8" \
     docker exec "$CONTAINER_NAME" locale
 
+# An upgrade of the locales package runs locale-gen, which deletes every locale missing
+# from /etc/locale.gen.
+if docker exec -u root "$CONTAINER_NAME" locale-gen >/dev/null 2>&1; then
+    th_assert_cmd_contains "en_US.utf8 survives locale-gen" "en_US.utf8" \
+        docker exec "$CONTAINER_NAME" locale -a
+else
+    th_fail "en_US.utf8 survives locale-gen" "locale-gen failed"
+fi
+
 # Also a warning. The image ships a default unprivileged user; if it stops, every
 # downstream USER directive naming it breaks.
 if docker exec "$CONTAINER_NAME" id debian >/dev/null 2>&1; then

@@ -47,7 +47,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 COPY --from=builder $VIRTUAL_ENV $VIRTUAL_ENV
 
 # Install only runtime dependencies
-RUN apt-get update -y && apt-get -y dist-upgrade \
+RUN apt-get update -y \
     && apt-get install -y --no-install-recommends \
         python3 inotify-tools dnsutils sudo curl vim \
         openssh-client openssl boxes libsodium23 \
@@ -72,6 +72,15 @@ LABEL org.opencontainers.image.title="Ansible" \
       org.opencontainers.image.source="https://github.com/oorabona/docker-containers" \
       org.opencontainers.image.vendor="oorabona" \
       org.opencontainers.image.licenses="MIT"
+
+# Apply the distribution's current package updates. OS_UPDATES_DATE is the UTC day the
+# build was prepared: a new day makes this step run again instead of being reused from
+# the cache. Keep it below the slow steps, since every RUN under an ARG is cached per value.
+ARG OS_UPDATES_DATE
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs \
+        -o Dpkg::Options::=--force-confold \
+    && rm -rf /var/lib/apt/lists/*
 
 USER ansible
 WORKDIR /home/ansible/playbook

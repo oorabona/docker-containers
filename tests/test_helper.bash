@@ -293,3 +293,18 @@ get_output() {
 
 # Export variables
 export PROJECT_ROOT SCRIPTS_DIR HELPERS_DIR TESTS_DIR FIXTURES_DIR
+
+# A clock on which it is 23 December in UTC and still 22 December locally. Every other
+# date call goes to the real command. Put "$TEST_TEMP_DIR/clock" first in PATH.
+make_clock_before_utc_midnight() {
+    mkdir -p "$TEST_TEMP_DIR/clock"
+    cat > "$TEST_TEMP_DIR/clock/date" << 'EOF'
+#!/bin/bash
+case "$*" in
+    "-u +%F") echo 2026-12-23 ;;
+    "+%F") echo 2026-12-22 ;;
+    *) PATH="${PATH#*/clock:}" exec date "$@" ;;
+esac
+EOF
+    chmod +x "$TEST_TEMP_DIR/clock/date"
+}

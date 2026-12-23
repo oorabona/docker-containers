@@ -186,6 +186,12 @@ LABEL org.opencontainers.image.title="OpenTofu" \
       org.opencontainers.image.vendor="oorabona" \
       org.opencontainers.image.licenses="MPL-2.0"
 
+# Apply the distribution's current package updates. OS_UPDATES_DATE is the UTC day the
+# build was prepared: a new day makes this step run again instead of being reused from
+# the cache. Keep it below the slow steps, since every RUN under an ARG is cached per value.
+ARG OS_UPDATES_DATE
+RUN apk upgrade --no-cache
+
 USER tofu
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \

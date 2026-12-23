@@ -11,6 +11,9 @@ ARG FLAVOR=default
 ARG TOR_VERSION
 ARG LYREBIRD_VERSION
 ARG NYX_VERSION
+# UTC day the build was prepared: a new day makes the RUN below apply the current Alpine
+# updates instead of being reused from the cache.
+ARG OS_UPDATES_DATE
 
 RUN set -eu; \
     apk_upstream_version() { \
@@ -37,6 +40,7 @@ RUN set -eu; \
     }; \
     : "${TOR_VERSION:?required}" "${LYREBIRD_VERSION:?required}"; \
     nyx_installed_version=""; \
+    apk upgrade --no-cache; \
     apk add --no-cache \
         bash \
         busybox \

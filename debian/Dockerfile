@@ -8,9 +8,22 @@ ARG HOME=/home/${USER}
 ARG SHELL=/bin/bash
 
 # Install locales and sudo
-RUN apt-get update && apt-get dist-upgrade -y && apt-get install -y locales sudo aptitude ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y locales sudo aptitude ca-certificates && rm -rf /var/lib/apt/lists/*
+
+# Apply the distribution's current package updates. OS_UPDATES_DATE is the UTC day the
+# build was prepared: a new day makes this step run again instead of being reused from
+# the cache. Keep it below the slow steps, since every RUN under an ARG is cached per value.
+ARG OS_UPDATES_DATE
+RUN apt-get update -o APT::Update::Error-Mode=any \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs \
+        -o Dpkg::Options::=--force-confold \
+    && rm -rf /var/lib/apt/lists/*
+
+# An upgrade of the locales package, here or in an image built on this one, keeps only
+# the locales listed in /etc/locale.gen.
 RUN for l in ${LOCALES}; do \
     localedef -i $l -c -f UTF-8 -A /usr/share/locale/locale.alias ${l}.UTF-8; \
+    echo "${l}.UTF-8 UTF-8" >> /etc/locale.gen; \
     done
 
 # Use the first locale as the default

@@ -8,6 +8,7 @@
 # Markers expanded:
 #   @@BASE_IMAGE@@          Distro-specific ARGs + FROM instruction
 #   @@INSTALL_PACKAGES@@    Package installation (install_cmd + packages + cleanup)
+#   @@UPGRADE_PACKAGES@@    Package upgrade (upgrade_cmd + cleanup)
 #   @@SSH_SETUP@@           SSH server configuration
 #   @@USER_SETUP@@          User creation + sudo + bashrc
 
@@ -32,6 +33,7 @@ validate_distro "$config" "$distro" || exit 1
 
 # --- Read distro config ---
 install_cmd=$(  distro_property "$config" "$distro" "install_cmd")
+upgrade_cmd=$(  distro_property "$config" "$distro" "upgrade_cmd")
 cleanup_cmd=$(  distro_property "$config" "$distro" "cleanup_cmd" "")
 shell_user=$(   distro_property "$config" "$distro" "shell_user")
 user_exists=$(  distro_property "$config" "$distro" "user_exists" "false")
@@ -139,6 +141,17 @@ install_block+=" \\"$'\n'"    && rm -f /etc/ssh/ssh_host_*"
 install_block+=$'\n'
 
 # ============================================================
+# @@UPGRADE_PACKAGES@@ — Current package updates of the distro
+# An openssh-server upgrade creates host keys again, so this RUN deletes them too.
+# ============================================================
+upgrade_block="RUN ${upgrade_cmd}"
+if [[ -n "$cleanup_cmd" ]]; then
+    upgrade_block+=" \\"$'\n'"    && ${cleanup_cmd}"
+fi
+upgrade_block+=" \\"$'\n'"    && rm -f /etc/ssh/ssh_host_*"
+upgrade_block+=$'\n'
+
+# ============================================================
 # @@SSH_SETUP@@ — SSH server configuration (same for all distros)
 # ============================================================
 read -r -d '' ssh_block <<'BLOCK' || true
@@ -201,5 +214,6 @@ user_block+=$'\n'
 expand_template "$template" \
     "BASE_IMAGE" "$base_block" \
     "INSTALL_PACKAGES" "$install_block" \
+    "UPGRADE_PACKAGES" "$upgrade_block" \
     "SSH_SETUP" "$ssh_block" \
     "USER_SETUP" "$user_block"

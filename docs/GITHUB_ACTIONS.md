@@ -42,7 +42,7 @@ graph TD
 ```
 
 **Key Principles:**
-- **🔄 Single Source of Truth**: upstream-monitor is the only scheduled workflow
+- **🔄 Single Source of Truth**: upstream-monitor is the only workflow that looks for new upstream versions
 - **⚡ Optimized Flow**: Removed redundant version checking in build-container  
 - **🎯 Hybrid Triggers**: workflow_call for upstream changes, path filtering for code changes
 - **📋 Matrix Strategy**: upstream-monitor calls auto-build once per updated container
@@ -59,7 +59,7 @@ The **core scheduler** that monitors upstream sources and initiates the entire a
 **Status**: ✅ **Recently Fixed** - JSON parsing errors resolved, matrix strategy optimized
 
 **Triggers:**
-- **🕕 Schedule**: 6 AM UTC daily (**ONLY** workflow with schedule triggers)
+- **🕕 Schedule**: 6 AM UTC daily
 - **⚙️ Manual**: `gh workflow run upstream-monitor.yaml`
 
 **Responsibilities:**
@@ -499,7 +499,7 @@ Our optimized architecture follows this pattern for reliable automation:
 name: Upstream Monitor
 on:
   schedule:
-    - cron: '0 6 * * *'  # Only workflow with schedule (6 AM UTC daily)
+    - cron: '0 6 * * *'  # 6 AM UTC daily
   workflow_dispatch:
     inputs:
       container: { type: string }
@@ -662,7 +662,7 @@ touching any of the thirteen reaches this.
 ### Workflow Architecture Issues
 
 **Scheduling Conflicts (RESOLVED):**
-- ✅ **Fixed**: Only `upstream-monitor.yaml` has schedule triggers
+- ✅ **Fixed**: Only `upstream-monitor.yaml` looks for new upstream versions on a schedule
 - ✅ **Fixed**: `auto-build.yaml` uses `workflow_call` instead of schedule
 - ✅ **Fixed**: Clean trigger chain eliminates race conditions
 
@@ -737,7 +737,7 @@ secrets: inherit  # Required for cross-workflow secrets
 - Redundant container detection logic
 
 **After Optimization:**
-- Single scheduled entry point (`upstream-monitor`)
+- Single scheduled entry point for version updates (`upstream-monitor`)
 - Sequential workflow execution via `workflow_call`
 - Shared container detection and build logic
 - Reduced GitHub Actions minutes usage

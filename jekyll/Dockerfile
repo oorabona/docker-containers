@@ -16,11 +16,9 @@ ARG JEKYLL_SITEMAP_VERSION
 # Validate required build args
 RUN : "${JEKYLL_VERSION:?required}" "${BUNDLER_VERSION:?required}" "${WEBRICK_VERSION:?required}" "${JEKYLL_FEED_VERSION:?required}" "${JEKYLL_SEO_TAG_VERSION:?required}" "${JEKYLL_SITEMAP_VERSION:?required}"
 
-# Update the base packages (the ruby image is republished less often than Alpine
-# ships security fixes), then install build dependencies and Jekyll with common plugins
+# Install build dependencies and Jekyll with common plugins
 RUN --mount=type=cache,target=/usr/local/bundle/cache \
-    apk upgrade --no-cache \
-    && apk add --no-cache \
+    apk add --no-cache \
         build-base \
         git \
         nodejs \
@@ -63,5 +61,11 @@ EXPOSE 4000 35729
 
 ENTRYPOINT ["jekyll"]
 CMD ["serve", "--host", "0.0.0.0", "--livereload"]
+
+# Apply the distribution's current package updates. OS_UPDATES_DATE is the UTC day the
+# build was prepared: a new day makes this step run again instead of being reused from
+# the cache. Keep it below the slow steps, since every RUN under an ARG is cached per value.
+ARG OS_UPDATES_DATE
+RUN apk upgrade --no-cache
 
 USER jekyll

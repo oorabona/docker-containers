@@ -586,6 +586,29 @@ EOF
     unset NPROC
 }
 
+@test "build_container passes today's UTC date as OS_UPDATES_DATE" {
+    export MULTIPLATFORM_SUPPORTED="false"
+
+    mkdir -p "$TEST_TEMP_DIR/bin"
+    cat > "$TEST_TEMP_DIR/bin/docker" << 'EOF'
+#!/bin/bash
+echo "ARGS: $*" >> "$TEST_TEMP_DIR/docker_calls.log"
+exit 0
+EOF
+    chmod +x "$TEST_TEMP_DIR/bin/docker"
+    make_clock_before_utc_midnight
+    export PATH="$TEST_TEMP_DIR/clock:$TEST_TEMP_DIR/bin:$PATH"
+
+    create_mock_container "testcontainer" "1.0.0"
+
+    source_build_script
+
+    cd "$TEST_TEMP_DIR"
+    run build_container "testcontainer" "1.0.0" "1.0.0" "" "testcontainer/Dockerfile"
+
+    grep -q -- "--build-arg OS_UPDATES_DATE=2026-12-23 " "$TEST_TEMP_DIR/docker_calls.log"
+}
+
 @test "build_container passes CUSTOM_BUILD_ARGS when set" {
     export MULTIPLATFORM_SUPPORTED="false"
     export CUSTOM_BUILD_ARGS="--no-cache"

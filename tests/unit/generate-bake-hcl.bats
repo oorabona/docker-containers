@@ -347,6 +347,50 @@ _make_timescaledb_lineage_root() {
 }
 
 # ---------------------------------------------------------------------------
+# OS_UPDATES_DATE: the UTC day that makes the package upgrade step run again
+# ---------------------------------------------------------------------------
+@test "a target whose Dockerfile declares OS_UPDATES_DATE receives today's UTC date" {
+    make_clock_before_utc_midnight
+    PATH="$TEST_TEMP_DIR/clock:$PATH" _run_generator debian
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.target[].args.OS_UPDATES_DATE]' <<< "$output")" = '["2026-12-23"]' ]
+}
+
+@test "the sslh target, which has no package manager, receives no OS_UPDATES_DATE" {
+    _run_generator sslh
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.target[].args | has("OS_UPDATES_DATE")] | unique' <<< "$output")" = '[false]' ]
+}
+
+# Every Linux image is named, so a new one has to be added here or to the exception.
+_assert_fleet_receives_os_updates_date() {
+    local lineage_root="$TEST_TEMP_DIR/lineage" with without
+    _make_timescaledb_lineage_root "$lineage_root"
+    run --separate-stderr env ROOT_DIR="$lineage_root" GITHUB_REPOSITORY_OWNER=oorabona \
+        bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --include-final-build --scope linux "$@"
+    [ "$status" -eq 0 ]
+    with=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE) | .context] | unique | join(" ")' <<< "$output")
+    without=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE | not) | .context] | unique | join(" ")' <<< "$output")
+    [ "$with" = "ansible debian github-runner jekyll openresty opentofu openvpn php postgres terraform tor vector web-shell wordpress" ]
+    [ "$without" = "sslh" ]
+}
+
+@test "every latest Linux target except sslh receives OS_UPDATES_DATE" {
+    _assert_fleet_receives_os_updates_date
+}
+
+@test "every retained Linux target except sslh receives OS_UPDATES_DATE" {
+    _assert_fleet_receives_os_updates_date --all-retained
+}
+
+@test "--cells does not carry OS_UPDATES_DATE" {
+    _run_generator --cells debian web-shell
+    [ "$status" -eq 0 ]
+    [ "$(jq 'length > 1' <<< "$output")" = "true" ]
+    [[ "$output" != *OS_UPDATES_DATE* ]]
+}
+
+# ---------------------------------------------------------------------------
 # Intermediate-only tags — no docker.io or :latest rolling tags (MG2)
 # Catches: generator emitting non-intermediate refs; the R3 merge job handles
 # rolling/latest tags, not the generator.

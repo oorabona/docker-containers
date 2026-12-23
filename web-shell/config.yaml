@@ -53,6 +53,7 @@ distros:
     base_image: "ghcr.io/oorabona/debian:trixie"
     pkg_manager: apt
     install_cmd: "apt-get update && apt-get install -y --no-install-recommends"
+    upgrade_cmd: "apt-get update -o APT::Update::Error-Mode=any && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs -o Dpkg::Options::=--force-confold"
     cleanup_cmd: "rm -rf /var/lib/apt/lists/*"
     shell_user: debian
     user_exists: true
@@ -71,6 +72,7 @@ distros:
     base_image: "${REMOTE_CR}/library/alpine:3.21"
     pkg_manager: apk
     install_cmd: "apk add --no-cache"
+    upgrade_cmd: "apk upgrade --no-cache"
     cleanup_cmd: ""
     shell_user: user
     user_exists: false
@@ -90,6 +92,7 @@ distros:
     base_image: "${REMOTE_CR}/library/ubuntu:noble"
     pkg_manager: apt
     install_cmd: "apt-get update && apt-get install -y --no-install-recommends"
+    upgrade_cmd: "apt-get update -o APT::Update::Error-Mode=any && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs -o Dpkg::Options::=--force-confold"
     cleanup_cmd: "rm -rf /var/lib/apt/lists/*"
     shell_user: user
     user_exists: false
@@ -109,13 +112,13 @@ distros:
     base_image: "${REMOTE_CR}/library/rockylinux:9"
     pkg_manager: dnf
     install_cmd: "dnf install -y --setopt=install_weak_deps=False --allowerasing"
+    upgrade_cmd: "dnf upgrade -y --refresh --setopt=install_weak_deps=False"
     cleanup_cmd: "dnf clean all"
     shell_user: user
     user_exists: false
     shell_packages: [sudo]
-    # pre_install runs before main package install. The upgrade brings in the security
-    # updates released since the base image was built; EPEL is required for jq.
-    pre_install: "dnf upgrade -y --setopt=install_weak_deps=False && dnf install -y epel-release"
+    # pre_install runs before main package install; EPEL is required for jq.
+    pre_install: "dnf install -y epel-release"
     packages:
       editors: [vim-minimal, nano]
       file-tools: [tree, file, less, findutils]
