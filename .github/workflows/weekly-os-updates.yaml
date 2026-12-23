@@ -1,8 +1,8 @@
 name: Weekly OS Updates
 
 # Rebuilds every retained Linux version so that the published images get the package
-# updates of their distribution. Each Dockerfile upgrades its packages below
-# ARG OS_UPDATES_DATE, so a new day alone does not run the steps above it again.
+# updates of their distribution. Each image with a package manager upgrades its
+# packages below ARG OS_UPDATES_DATE, so a new day alone does not run the steps above it again.
 on:
   schedule:
     - cron: '17 22 * * 0'  # Sunday 22:17 UTC, five hours before the registry cleanup

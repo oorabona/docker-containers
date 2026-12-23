@@ -42,7 +42,7 @@ graph TD
 ```
 
 **Key Principles:**
-- **🔄 Single Source of Truth**: upstream-monitor is the only workflow that looks for new upstream versions
+- **🔄 Single Source of Truth**: upstream-monitor is the only workflow that opens version update PRs
 - **⚡ Optimized Flow**: Removed redundant version checking in build-container  
 - **🎯 Hybrid Triggers**: workflow_call for upstream changes, path filtering for code changes
 - **📋 Matrix Strategy**: upstream-monitor calls auto-build once per updated container

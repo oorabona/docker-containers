@@ -592,7 +592,7 @@ EOF
     mkdir -p "$TEST_TEMP_DIR/bin"
     cat > "$TEST_TEMP_DIR/bin/docker" << 'EOF'
 #!/bin/bash
-echo "ARGS: $*" >> "$TEST_TEMP_DIR/docker_calls.log"
+printf '%s\n' "$@" >> "$TEST_TEMP_DIR/docker_calls.log"
 exit 0
 EOF
     chmod +x "$TEST_TEMP_DIR/bin/docker"
@@ -607,7 +607,7 @@ EOF
     run build_container "testcontainer" "1.0.0" "1.0.0" "" "testcontainer/Dockerfile"
 
     [ "$status" -eq 0 ]
-    grep -q -- "--build-arg OS_UPDATES_DATE=2026-12-23 " "$TEST_TEMP_DIR/docker_calls.log"
+    grep -x -A1 -- "--build-arg" "$TEST_TEMP_DIR/docker_calls.log" | grep -qx "OS_UPDATES_DATE=2026-12-23"
 }
 
 @test "build_container passes CUSTOM_BUILD_ARGS when set" {

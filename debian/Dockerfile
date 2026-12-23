@@ -22,8 +22,8 @@ RUN apt-get update -o APT::Update::Error-Mode=any \
 # An upgrade of the locales package, here or in an image built on this one, keeps only
 # the locales listed in /etc/locale.gen.
 RUN for l in ${LOCALES}; do \
-    localedef -i $l -c -f UTF-8 -A /usr/share/locale/locale.alias ${l}.UTF-8; \
-    echo "${l}.UTF-8 UTF-8" >> /etc/locale.gen; \
+    localedef -i $l -c -f UTF-8 -A /usr/share/locale/locale.alias ${l}.UTF-8 \
+    && echo "${l}.UTF-8 UTF-8" >> /etc/locale.gen || exit 1; \
     done
 
 # Use the first locale as the default

@@ -366,11 +366,12 @@ _make_timescaledb_lineage_root() {
 _assert_fleet_receives_os_updates_date() {
     local lineage_root="$TEST_TEMP_DIR/lineage" with without
     _make_timescaledb_lineage_root "$lineage_root"
-    run --separate-stderr env ROOT_DIR="$lineage_root" GITHUB_REPOSITORY_OWNER=oorabona \
+    make_clock_before_utc_midnight
+    PATH="$TEST_TEMP_DIR/clock:$PATH" run --separate-stderr env ROOT_DIR="$lineage_root" GITHUB_REPOSITORY_OWNER=oorabona \
         bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --include-final-build --scope linux "$@"
     [ "$status" -eq 0 ]
-    with=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE) | .context] | unique | join(" ")' <<< "$output")
-    without=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE | not) | .context] | unique | join(" ")' <<< "$output")
+    with=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE == "2026-12-23") | .context] | unique | join(" ")' <<< "$output")
+    without=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE != "2026-12-23") | .context] | unique | join(" ")' <<< "$output")
     [ "$with" = "ansible debian github-runner jekyll openresty opentofu openvpn php postgres terraform tor vector web-shell wordpress" ]
     [ "$without" = "sslh" ]
 }
@@ -384,10 +385,23 @@ _assert_fleet_receives_os_updates_date() {
 }
 
 @test "--cells does not carry OS_UPDATES_DATE" {
-    _run_generator --cells debian web-shell
+    local lineage_root="$TEST_TEMP_DIR/lineage" retained
+    _make_timescaledb_lineage_root "$lineage_root"
+    for retained in "" --all-retained; do
+        # shellcheck disable=SC2086
+        run --separate-stderr env ROOT_DIR="$lineage_root" GITHUB_REPOSITORY_OWNER=oorabona \
+            bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --cells --include-final-build --scope linux $retained
+        [ "$status" -eq 0 ]
+        [ "$(jq '[.[] | select(.container == "postgres" or .container == "debian") | .container] | unique | length' <<< "$output")" -eq 2 ]
+        [[ "$output" != *OS_UPDATES_DATE* ]]
+    done
+}
+
+@test "a caller can set one build day for several documents" {
+    make_clock_before_utc_midnight
+    PATH="$TEST_TEMP_DIR/clock:$PATH" _BAKE_OS_UPDATES_DATE=2026-12-22 _run_generator debian
     [ "$status" -eq 0 ]
-    [ "$(jq 'length > 1' <<< "$output")" = "true" ]
-    [[ "$output" != *OS_UPDATES_DATE* ]]
+    [ "$(jq -c '[.target[].args.OS_UPDATES_DATE]' <<< "$output")" = '["2026-12-22"]' ]
 }
 
 # ---------------------------------------------------------------------------

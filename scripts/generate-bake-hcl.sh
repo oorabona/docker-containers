@@ -52,7 +52,8 @@ readonly _BAKE_REMOTE_CR="${REMOTE_CR:-ghcr.io/oorabona}"
 
 # UTC day passed to the Dockerfiles that declare ARG OS_UPDATES_DATE, so that their
 # package upgrade step runs again each day instead of being reused from the cache.
-_BAKE_OS_UPDATES_DATE=$(date -u +%F)
+# A caller that merges two documents sets it, so that both hold the same day.
+_BAKE_OS_UPDATES_DATE=${_BAKE_OS_UPDATES_DATE:-$(date -u +%F)}
 readonly _BAKE_OS_UPDATES_DATE
 
 # ---------------------------------------------------------------------------
@@ -1529,8 +1530,11 @@ _on_cell_bake() {
     # Only in the document docker builds from: --cells feeds the build records, which
     # do not carry the date.
     if _df_declares_arg "OS_UPDATES_DATE" "$df_content_or_path" "$is_inline"; then
-        args_json=$(jq -cn --argjson base "$args_json" --arg d "$_BAKE_OS_UPDATES_DATE" \
-            '$base + {OS_UPDATES_DATE: $d}')
+        if ! args_json=$(jq -cn --argjson base "$args_json" --arg d "$_BAKE_OS_UPDATES_DATE" \
+                '$base + {OS_UPDATES_DATE: $d}'); then
+            printf 'ERROR: cannot add OS_UPDATES_DATE for %q version=%q\n' "$c" "$version" >&2
+            return 1
+        fi
     fi
 
     # Multi-stage target: emit "target" when Dockerfile has a named stage for build_flavor.
