@@ -1,0 +1,29 @@
+name: Weekly OS Updates
+
+# Rebuilds every retained Linux version so that the published images get the package
+# updates of their distribution. Each image with a package manager upgrades its
+# packages below ARG OS_UPDATES_DATE, so that a new day alone does not invalidate
+# the steps above it.
+on:
+  schedule:
+    - cron: '17 22 * * 0'  # Sunday 22:17 UTC, five hours before the registry cleanup
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      # No retry: a lost answer may hide a run that did start. A failure turns this
+      # run red and it can be started again by hand.
+      - name: Start the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run auto-build.yaml --repo "$GITHUB_REPOSITORY" --ref master \
+            -f rebuild=all -f build_all_retained=true -f skip_extensions=true -f scope=linux

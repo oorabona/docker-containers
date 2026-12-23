@@ -347,6 +347,81 @@ _make_timescaledb_lineage_root() {
 }
 
 # ---------------------------------------------------------------------------
+# OS_UPDATES_DATE: the UTC day that makes the package upgrade step run again
+# ---------------------------------------------------------------------------
+@test "a target whose Dockerfile declares OS_UPDATES_DATE receives today's UTC date" {
+    make_clock_before_utc_midnight
+    PATH="$TEST_TEMP_DIR/clock:$PATH" _run_generator debian
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.target[].args.OS_UPDATES_DATE]' <<< "$output")" = '["2026-12-23"]' ]
+}
+
+@test "the sslh target, which has no package manager, receives no OS_UPDATES_DATE" {
+    _run_generator sslh
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.target[].args | has("OS_UPDATES_DATE")] | unique' <<< "$output")" = '[false]' ]
+}
+
+# "<container>:<image tag>" of each declared Linux variant, read from variants.yaml:
+# every version with --all-retained, otherwise the first one. All postgres majors are
+# current, and the runner declares bake_latest_only.
+_declared_linux_targets() {
+    local file container versions
+    for file in "${PROJECT_ROOT}"/*/variants.yaml; do
+        container=$(basename "$(dirname "$file")")
+        versions=1
+        [[ "$container" == postgres || ( "${1:-}" == --all-retained && "$container" != github-runner ) ]] && versions=99
+        yq -o=json '.' "$file" | jq -r --arg c "$container" --argjson n "$versions" \
+            '(.build.base_suffix // "") as $base | .versions[:$n][] | .tag as $tag | (.variants // [{}])[]
+             | select(.os != "windows") | "\($c):\($tag)\($base)\(.suffix // "")"'
+    done
+}
+
+# Every Linux image is named, so a new one has to be added here or to the exception.
+_assert_fleet_receives_os_updates_date() {
+    local lineage_root="$TEST_TEMP_DIR/lineage" with without
+    _make_timescaledb_lineage_root "$lineage_root"
+    make_clock_before_utc_midnight
+    PATH="$TEST_TEMP_DIR/clock:$PATH" run --separate-stderr env ROOT_DIR="$lineage_root" GITHUB_REPOSITORY_OWNER=oorabona \
+        bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --include-final-build --scope linux "$@"
+    [ "$status" -eq 0 ]
+    with=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE == "2026-12-23") | .context] | unique | join(" ")' <<< "$output")
+    without=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE != "2026-12-23") | .context] | unique | join(" ")' <<< "$output")
+    [ "$with" = "ansible debian github-runner jekyll openresty opentofu openvpn php postgres terraform tor vector web-shell wordpress" ]
+    [ "$without" = "sslh" ]
+    # No variant is missing from what docker builds by default.
+    [ "$(jq -r '.target[.group.default.targets[]].tags[0] | sub(".*/"; "") | rtrimstr("${ARCH_SUFFIX}")' <<< "$output" | sort)" = "$(_declared_linux_targets "$@" | sort)" ]
+}
+
+@test "every latest Linux target except sslh receives OS_UPDATES_DATE" {
+    _assert_fleet_receives_os_updates_date
+}
+
+@test "every retained Linux target except sslh receives OS_UPDATES_DATE" {
+    _assert_fleet_receives_os_updates_date --all-retained
+}
+
+@test "--cells does not carry OS_UPDATES_DATE" {
+    local lineage_root="$TEST_TEMP_DIR/lineage" retained
+    _make_timescaledb_lineage_root "$lineage_root"
+    for retained in "" --all-retained; do
+        # shellcheck disable=SC2086
+        run --separate-stderr env ROOT_DIR="$lineage_root" GITHUB_REPOSITORY_OWNER=oorabona \
+            bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --cells --include-final-build --scope linux $retained
+        [ "$status" -eq 0 ]
+        [ "$(jq '[.[] | select(.container == "postgres" or .container == "debian") | .container] | unique | length' <<< "$output")" -eq 2 ]
+        [[ "$output" != *OS_UPDATES_DATE* ]]
+    done
+}
+
+@test "a caller can set one build day for several documents" {
+    make_clock_before_utc_midnight
+    PATH="$TEST_TEMP_DIR/clock:$PATH" _BAKE_OS_UPDATES_DATE=2026-12-22 _run_generator debian
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.target[].args.OS_UPDATES_DATE]' <<< "$output")" = '["2026-12-22"]' ]
+}
+
+# ---------------------------------------------------------------------------
 # Intermediate-only tags — no docker.io or :latest rolling tags (MG2)
 # Catches: generator emitting non-intermediate refs; the R3 merge job handles
 # rolling/latest tags, not the generator.

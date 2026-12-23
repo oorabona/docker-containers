@@ -69,6 +69,7 @@ Run `./make list` for the live list. See each `<container>/README.md` for usage.
 - Multi-stage builds where applicable
 - Use BuildKit features (cache mounts, etc.)
 - Pin base image versions
+- The final stage of a Linux image with a package manager upgrades its packages below `ARG OS_UPDATES_DATE` (the UTC build day, passed by both build paths), after the slow steps; `weekly-os-updates.yaml` rebuilds every retained Linux version on Sunday night
 
 ### Version Discovery
 - Each container has `version.sh` for upstream version detection

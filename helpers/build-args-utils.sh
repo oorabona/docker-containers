@@ -141,6 +141,12 @@ prepare_build_args() {
     if [[ -n "${CUSTOM_BUILD_ARGS:-}" ]]; then
         _BUILD_ARGS="$_BUILD_ARGS $CUSTOM_BUILD_ARGS"
     fi
+
+    # Invalidates the package upgrade step of the Dockerfiles once per UTC day.
+    # Last, because docker keeps the last value of a repeated argument.
+    local os_updates_date
+    os_updates_date=$(date -u +%F) || return 1
+    _BUILD_ARGS="$_BUILD_ARGS --build-arg OS_UPDATES_DATE=$os_updates_date"
 }
 
 # Get build args as key=value lines

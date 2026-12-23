@@ -50,6 +50,12 @@ cd "${PROJECT_ROOT}"
 # ARCH_SUFFIX and NPROC remain bake-time variables (they genuinely vary per arch/job).
 readonly _BAKE_REMOTE_CR="${REMOTE_CR:-ghcr.io/oorabona}"
 
+# UTC day passed to the Dockerfiles that declare ARG OS_UPDATES_DATE, so that their
+# package upgrade step runs again each day instead of being reused from the cache.
+# A caller that merges two documents sets it, so that both hold the same day.
+_BAKE_OS_UPDATES_DATE=${_BAKE_OS_UPDATES_DATE:-$(date -u +%F)}
+readonly _BAKE_OS_UPDATES_DATE
+
 # ---------------------------------------------------------------------------
 # Source helpers — variant enumerator + dependency graph + build-args utils
 # ---------------------------------------------------------------------------
@@ -918,7 +924,8 @@ _df_declares_arg() {
 
 # ---------------------------------------------------------------------------
 # Compute the complete build-args JSON object for one build cell.
-# Replicates helpers/build-args-utils.sh::prepare_build_args exactly:
+# Replicates helpers/build-args-utils.sh::prepare_build_args, except OS_UPDATES_DATE,
+# which only the bake document receives (see _on_cell_bake):
 #
 #   1. config.yaml build_args entries (base layer)
 #   2. VERSION=<version>
@@ -1518,6 +1525,16 @@ _on_cell_bake() {
             "$build_flavor" "$config_args" "$df_content_or_path" "$is_inline"); then
         printf 'ERROR: _compute_cell_build_args failed for %q version=%q\n' "$c" "$version" >&2
         return 1
+    fi
+
+    # Only in the document docker builds from: --cells feeds the build records, which
+    # do not carry the date.
+    if _df_declares_arg "OS_UPDATES_DATE" "$df_content_or_path" "$is_inline"; then
+        if ! args_json=$(jq -cn --argjson base "$args_json" --arg d "$_BAKE_OS_UPDATES_DATE" \
+                '$base + {OS_UPDATES_DATE: $d}'); then
+            printf 'ERROR: cannot add OS_UPDATES_DATE for %q version=%q\n' "$c" "$version" >&2
+            return 1
+        fi
     fi
 
     # Multi-stage target: emit "target" when Dockerfile has a named stage for build_flavor.
