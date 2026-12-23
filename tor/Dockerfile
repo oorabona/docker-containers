@@ -11,7 +11,7 @@ ARG FLAVOR=default
 ARG TOR_VERSION
 ARG LYREBIRD_VERSION
 ARG NYX_VERSION
-# UTC day the build was prepared: a new day makes the RUN below apply the current Alpine
+# UTC day the build was prepared: a new value makes the RUN below apply the current Alpine
 # updates instead of being reused from the cache.
 ARG OS_UPDATES_DATE
 

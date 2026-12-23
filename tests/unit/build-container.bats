@@ -588,7 +588,6 @@ EOF
 
 @test "build_container passes today's UTC date as OS_UPDATES_DATE" {
     export MULTIPLATFORM_SUPPORTED="false"
-    export CUSTOM_BUILD_ARGS="--build-arg OS_UPDATES_DATE=2026-12-01"
 
     mkdir -p "$TEST_TEMP_DIR/bin"
     cat > "$TEST_TEMP_DIR/bin/docker" << 'EOF'
@@ -605,11 +604,14 @@ EOF
     source_build_script
 
     cd "$TEST_TEMP_DIR"
-    run build_container "testcontainer" "1.0.0" "1.0.0" "" "testcontainer/Dockerfile"
-
-    [ "$status" -eq 0 ]
     # docker keeps the last value of a repeated argument.
-    [ "$(grep -x -A1 -- "--build-arg" "$TEST_TEMP_DIR/docker_calls.log" | grep '^OS_UPDATES_DATE=' | tail -n 1)" = "OS_UPDATES_DATE=2026-12-23" ]
+    for CUSTOM_BUILD_ARGS in "" "--build-arg OS_UPDATES_DATE=2026-12-01"; do
+        export CUSTOM_BUILD_ARGS
+        rm -f docker_calls.log
+        run build_container "testcontainer" "1.0.0" "1.0.0" "" "testcontainer/Dockerfile"
+        [ "$status" -eq 0 ]
+        [ "$(grep -x -A1 -- "--build-arg" docker_calls.log | grep '^OS_UPDATES_DATE=' | tail -n 1)" = "OS_UPDATES_DATE=2026-12-23" ]
+    done
 }
 
 @test "build_container passes CUSTOM_BUILD_ARGS when set" {

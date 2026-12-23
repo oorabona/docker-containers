@@ -362,7 +362,7 @@ _make_timescaledb_lineage_root() {
     [ "$(jq -c '[.target[].args | has("OS_UPDATES_DATE")] | unique' <<< "$output")" = '[false]' ]
 }
 
-# "<container>=<number of Linux variants>" for each container, read from variants.yaml:
+# "<container>:<image tag>" of each declared Linux variant, read from variants.yaml:
 # every version with --all-retained, otherwise the first one. All postgres majors are
 # current, and the runner declares bake_latest_only.
 _declared_linux_targets() {
@@ -372,7 +372,8 @@ _declared_linux_targets() {
         versions=1
         [[ "$container" == postgres || ( "${1:-}" == --all-retained && "$container" != github-runner ) ]] && versions=99
         yq -o=json '.' "$file" | jq -r --arg c "$container" --argjson n "$versions" \
-            '[.versions[:$n][] | (.variants // [{}])[] | select(.os != "windows")] | "\($c)=\(length)"'
+            '(.build.base_suffix // "") as $base | .versions[:$n][] | .tag as $tag | (.variants // [{}])[]
+             | select(.os != "windows") | "\($c):\($tag)\($base)\(.suffix // "")"'
     done
 }
 
@@ -389,7 +390,7 @@ _assert_fleet_receives_os_updates_date() {
     [ "$with" = "ansible debian github-runner jekyll openresty opentofu openvpn php postgres terraform tor vector web-shell wordpress" ]
     [ "$without" = "sslh" ]
     # No variant is missing from what docker builds by default.
-    [ "$(jq -r '[.target[.group.default.targets[]].context] | group_by(.)[] | "\(.[0])=\(length)"' <<< "$output" | sort)" = "$(_declared_linux_targets "$@" | sort)" ]
+    [ "$(jq -r '.target[.group.default.targets[]].tags[0] | sub(".*/"; "") | rtrimstr("${ARCH_SUFFIX}")' <<< "$output" | sort)" = "$(_declared_linux_targets "$@" | sort)" ]
 }
 
 @test "every latest Linux target except sslh receives OS_UPDATES_DATE" {
