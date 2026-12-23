@@ -40,21 +40,6 @@ _compute_tag_args() {
         echo "::notice::Adding version-specific tag: $full_tag" >&2
     fi
 
-    # Major-version rolling tag (e.g., 18-alpine-vector derived from TAG=18.3-alpine-vector).
-    # Triggers when VERSION matches a clean numeric pattern (X.Y or X.Y.Z).
-    # This protects against future divergence if the matrix ever produces a TAG in
-    # full-version form (the inverse of the FULL_VERSION-derived block above).
-    # Guard: TAG must start with VERSION to safely strip the prefix (P3 fix)
-    if [[ "${VERSION:-}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && "$TAG" == "$VERSION"* ]]; then
-        local major="${VERSION%%.*}"
-        local rest_from_tag="${TAG#"$VERSION"}"
-        local rolling_tag="${major}${rest_from_tag}"
-        if [[ "$rolling_tag" != "$TAG" ]]; then
-            tag_args="$tag_args -t $target_image:$rolling_tag"
-            echo "::notice::Adding major-version rolling tag: $rolling_tag" >&2
-        fi
-    fi
-
     # The Linux manifest owns Linux rolling aliases. The helper decides both
     # the alias name and its owner; this publisher only requests its share.
     if [[ "${IS_LATEST_VERSION:-}" == "true" ]]; then
