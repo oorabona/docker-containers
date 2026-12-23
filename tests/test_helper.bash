@@ -301,8 +301,8 @@ make_clock_before_utc_midnight() {
     cat > "$TEST_TEMP_DIR/clock/date" << 'EOF'
 #!/bin/bash
 case "$*" in
-    "-u +%F") echo 2026-12-23 ;;
-    "+%F") echo 2026-12-22 ;;
+    "-u +%F" | "-u +%Y-%m-%d") echo 2026-12-23 ;;
+    "+%F" | "+%Y-%m-%d") echo 2026-12-22 ;;
     *) PATH="${PATH#*/clock:}" exec date "$@" ;;
 esac
 EOF

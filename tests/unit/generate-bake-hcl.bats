@@ -362,6 +362,20 @@ _make_timescaledb_lineage_root() {
     [ "$(jq -c '[.target[].args | has("OS_UPDATES_DATE")] | unique' <<< "$output")" = '[false]' ]
 }
 
+# "<container>=<number of Linux variants>" for each container, read from variants.yaml:
+# every version with --all-retained, otherwise the first one. All postgres majors are
+# current, and the runner declares bake_latest_only.
+_declared_linux_targets() {
+    local file container versions
+    for file in "${PROJECT_ROOT}"/*/variants.yaml; do
+        container=$(basename "$(dirname "$file")")
+        versions=1
+        [[ "$container" == postgres || ( "${1:-}" == --all-retained && "$container" != github-runner ) ]] && versions=99
+        yq -o=json '.' "$file" | jq -r --arg c "$container" --argjson n "$versions" \
+            '[.versions[:$n][] | (.variants // [{}])[] | select(.os != "windows")] | "\($c)=\(length)"'
+    done
+}
+
 # Every Linux image is named, so a new one has to be added here or to the exception.
 _assert_fleet_receives_os_updates_date() {
     local lineage_root="$TEST_TEMP_DIR/lineage" with without
@@ -374,6 +388,8 @@ _assert_fleet_receives_os_updates_date() {
     without=$(jq -r '[.target[] | select(.args.OS_UPDATES_DATE != "2026-12-23") | .context] | unique | join(" ")' <<< "$output")
     [ "$with" = "ansible debian github-runner jekyll openresty opentofu openvpn php postgres terraform tor vector web-shell wordpress" ]
     [ "$without" = "sslh" ]
+    # No variant is missing from what docker builds by default.
+    [ "$(jq -r '[.target[.group.default.targets[]].context] | group_by(.)[] | "\(.[0])=\(length)"' <<< "$output" | sort)" = "$(_declared_linux_targets "$@" | sort)" ]
 }
 
 @test "every latest Linux target except sslh receives OS_UPDATES_DATE" {

@@ -34,7 +34,7 @@ Each distro entry in `config.yaml` declares:
 | `base_image` | FROM reference (may use Docker ARG syntax like `${DEBIAN_TAG}`) |
 | `pkg_manager` | `apt` / `apk` / `dnf` |
 | `install_cmd` / `cleanup_cmd` | Package manager syntax |
-| `upgrade_cmd` | Package upgrade of the distro (`web-shell`); its layer is not reused from the cache on a later UTC day |
+| `upgrade_cmd` | Package upgrade of the distro (`web-shell`); a new value of `OS_UPDATES_DATE` makes it run again |
 | `pre_install` | Optional setup (e.g., Rocky `dnf install -y epel-release`) |
 | `shell_user` + `user_exists` | User creation behavior (skip if the base image already has the target user) |
 | `packages` | Meta-groups (editors, network, monitoring, etc.) flattened at generation |
