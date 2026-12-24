@@ -78,8 +78,8 @@ Upstream releases new version
 # Build with specific version
 ./make build postgres 17
 
-# Push to registries
-./make push postgres
+# Push to registries (CI publishes the images built from a template: github-runner, postgres, web-shell)
+./make push sslh
 
 # Check what's upstream
 ./make version postgres

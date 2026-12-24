@@ -24,7 +24,7 @@ Complete guides and references for the Docker Containers automation system.
 
 ### Available Commands
 - `./make build <container> [version]` - Build container
-- `./make push <container> [version]` - Push to registries  
+- `./make push <container> [version]` - Push to registries (not for github-runner, postgres and web-shell, whose Dockerfiles are generated per variant: CI publishes them)
 - `./make run <container> [version]` - Run container locally
 - `./make version <container> [--bare]` - Get version information
 

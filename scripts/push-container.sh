@@ -134,6 +134,17 @@ get_label_args() {
     echo "--label $BUILD_DIGEST_LABEL=$digest"
 }
 
+# A push builds one image from the container's Dockerfile as it is. Containers built
+# from a template need a variant to generate theirs, and CI publishes each of them.
+_require_plain_dockerfile() {
+    local container="$1"
+    if [[ ! -f Dockerfile ]] || has_template_markers Dockerfile; then
+        log_error "$container cannot be built by a push: its Dockerfiles are generated per variant from a template."
+        log_error "Build it locally with './make build $container'; CI publishes every variant."
+        return 1
+    fi
+}
+
 # Push to GHCR (GitHub Container Registry) - PRIMARY REGISTRY
 # This should NOT fail as GHCR is on GitHub infrastructure
 push_ghcr() {
@@ -147,6 +158,8 @@ push_ghcr() {
     local cache_image="ghcr.io/$github_username/$container:buildcache"
 
     log_success "=== Pushing to GHCR (primary registry) ==="
+
+    _require_plain_dockerfile "$container" || return 1
 
     # Get platform configuration (sets PLATFORM_CONFIG_* globals)
     get_platform_config "$tag"
@@ -288,6 +301,8 @@ push_dockerhub() {
     fi
 
     # Fallback: rebuild and push via buildx
+    _require_plain_dockerfile "$container" || return 1
+
     local cache_image="$ghcr_image:buildcache"
     local platforms="$PLATFORM_CONFIG_PLATFORMS"
     local platform_suffix="$PLATFORM_CONFIG_SUFFIX"

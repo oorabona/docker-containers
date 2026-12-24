@@ -255,6 +255,41 @@ EOF
     grep -q "\-\-push" "$TEST_TEMP_DIR/docker_calls.log"
 }
 
+# Pushes the real <container> with a docker that only records its calls.
+push_real_container() {
+    local fn="$1" container="$2"
+    export MULTIPLATFORM_SUPPORTED=false
+    source_push_script
+    export GITHUB_REPOSITORY_OWNER="testowner"
+    mkdir -p "$TEST_TEMP_DIR/bin"
+    printf '#!/bin/bash\necho "DOCKER: $*" >> "%s/docker_calls.log"\n' "$TEST_TEMP_DIR" > "$TEST_TEMP_DIR/bin/docker"
+    printf '#!/bin/bash\nexit 1\n' > "$TEST_TEMP_DIR/bin/skopeo"
+    chmod +x "$TEST_TEMP_DIR/bin/docker" "$TEST_TEMP_DIR/bin/skopeo"
+    export PATH="$TEST_TEMP_DIR/bin:$PATH"
+    retry_with_backoff() { shift 2; "$@"; }
+    : > "$TEST_TEMP_DIR/docker_calls.log"
+    cd "$PROJECT_ROOT/$container"
+    run "$fn" "$container" "1.0.0" "1.0.0" "latest"
+}
+
+@test "a push refuses to build a container whose Dockerfile is a template" {
+    local push
+    for push in "push_ghcr github-runner" "push_ghcr postgres" "push_ghcr web-shell" \
+        "push_dockerhub postgres" "push_dockerhub web-shell"; do
+        # shellcheck disable=SC2086  # a function and its argument
+        push_real_container $push
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"${push#* } cannot be built by a push"* ]]
+        ! grep -q 'buildx build' "$TEST_TEMP_DIR/docker_calls.log" || return 1
+    done
+}
+
+@test "a push builds the README quick start example" {
+    push_real_container push_ghcr sslh
+    [ "$status" -eq 0 ]
+    grep -q 'buildx build .*ghcr.io/testowner/sslh:1.0.0' "$TEST_TEMP_DIR/docker_calls.log"
+}
+
 @test "push_ghcr includes cache-to for writing cache" {
     export MULTIPLATFORM_SUPPORTED=false
     check_multiplatform_support() { return 1; }
