@@ -2,6 +2,8 @@
 
 # Unit tests for scripts/push-container.sh
 
+bats_require_minimum_version 1.5.0
+
 load "../test_helper"
 
 # Source the script functions in a way that handles $(dirname "$0") issue
@@ -253,6 +255,60 @@ EOF
     [ "$status" -eq 0 ]
     grep -q "ghcr.io/testowner/testcontainer" "$TEST_TEMP_DIR/docker_calls.log"
     grep -q "\-\-push" "$TEST_TEMP_DIR/docker_calls.log"
+}
+
+# Runs the real ./make push on the real containers. Docker and skopeo only record
+# their calls; skopeo then exits with $SKOPEO_EXIT.
+make_push() {
+    mkdir -p "$TEST_TEMP_DIR/bin"
+    cat > "$TEST_TEMP_DIR/bin/docker" << 'EOF'
+#!/bin/bash
+echo "DOCKER: $*" >> "$TEST_TEMP_DIR/calls.log"
+EOF
+    cat > "$TEST_TEMP_DIR/bin/skopeo" << 'EOF'
+#!/bin/bash
+echo "SKOPEO: $*" >> "$TEST_TEMP_DIR/calls.log"
+exit "$SKOPEO_EXIT"
+EOF
+    printf '#!/bin/bash\n' > "$TEST_TEMP_DIR/bin/sleep"
+    chmod +x "$TEST_TEMP_DIR/bin/"*
+    : > "$TEST_TEMP_DIR/calls.log"
+    run env PATH="$TEST_TEMP_DIR/bin:$PATH" TEST_TEMP_DIR="$TEST_TEMP_DIR" SKOPEO_EXIT="${SKOPEO_EXIT:-1}" \
+        DOCKER="$TEST_TEMP_DIR/bin/docker" SKOPEO="$TEST_TEMP_DIR/bin/skopeo" \
+        MULTIPLATFORM_SUPPORTED=false GITHUB_REPOSITORY_OWNER=testowner \
+        bash -c 'cd "$1" && shift && ./make push "$@"' _ "$PROJECT_ROOT" "$@"
+}
+
+@test "make push refuses to build a container that has no single Dockerfile" {
+    local args container
+    for args in "postgres 17-alpine" "ghcr postgres 17-alpine" "ghcr web-shell 1.7.7" \
+        "ghcr github-runner 2.339.1" "dockerhub postgres 17-alpine" "dockerhub web-shell 1.7.7" \
+        "dockerhub github-runner 2.339.1"; do
+        # shellcheck disable=SC2086  # the words of a command line
+        make_push $args
+        [ "$status" -ne 0 ]
+        container="${args% *}" container="${container#* }"
+        [[ "$output" == *"$container cannot be built by a push: its images are built per variant"* ]]
+        [[ "$output" == *"see $container/README.md"* ]]
+        run -1 grep 'buildx build' "$TEST_TEMP_DIR/calls.log"
+    done
+}
+
+@test "make push dockerhub still copies the published templated images" {
+    local image
+    for image in "postgres 17-alpine" "web-shell 1.7.7"; do
+        # shellcheck disable=SC2086  # a container and its tag
+        SKOPEO_EXIT=0 make_push dockerhub $image
+        [ "$status" -eq 0 ]
+        grep -qxF "SKOPEO: copy --all docker://ghcr.io/testowner/${image/ /:} docker://docker.io/testowner/${image/ /:}" "$TEST_TEMP_DIR/calls.log"
+        run -1 grep 'buildx build' "$TEST_TEMP_DIR/calls.log"
+    done
+}
+
+@test "make push asks for a build of a container with a single Dockerfile" {
+    make_push ghcr sslh v2.3.2-alpine
+    [ "$status" -eq 0 ]
+    grep -q 'DOCKER: buildx build .*--push .*-t ghcr.io/testowner/sslh:v2.3.2-alpine ' "$TEST_TEMP_DIR/calls.log"
 }
 
 @test "push_ghcr includes cache-to for writing cache" {

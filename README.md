@@ -78,8 +78,9 @@ Upstream releases new version
 # Build with specific version
 ./make build postgres 17
 
-# Push to registries
-./make push postgres
+# Push to your own registries, once logged in to them: replace my-org
+# (not github-runner, postgres or web-shell: CI publishes their variants)
+GITHUB_REPOSITORY_OWNER=my-org ./make push sslh
 
 # Check what's upstream
 ./make version postgres

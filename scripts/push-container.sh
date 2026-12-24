@@ -81,7 +81,7 @@ _guard_local_single_arch_push() {
         log_error "and break consumers on the other architecture(s)."
         log_error "Escape hatches:"
         log_error "  (a) Let CI publish the canonical tag via GitHub Actions."
-        log_error "  (b) Push to a namespace you own: GITHUB_REPOSITORY_OWNER=<you> ./make push ..."
+        log_error "  (b) Push to a namespace you own: GITHUB_REPOSITORY_OWNER=my-org ./make push ..."
         log_error "  (c) Override intentionally:   ALLOW_MULTIARCH_CLOBBER=1 ./make push ..."
         return 1
     fi
@@ -134,6 +134,17 @@ get_label_args() {
     echo "--label $BUILD_DIGEST_LABEL=$digest"
 }
 
+# A push that builds an image reads ./Dockerfile as it is. Containers without that
+# file, or whose file is a template, are built per variant: CI publishes them.
+_require_plain_dockerfile() {
+    local container="$1"
+    if [[ ! -f Dockerfile ]] || has_template_markers Dockerfile; then
+        log_error "$container cannot be built by a push: its images are built per variant, not from one Dockerfile."
+        log_error "CI publishes them. To build them locally, see $container/README.md."
+        return 1
+    fi
+}
+
 # Push to GHCR (GitHub Container Registry) - PRIMARY REGISTRY
 # This should NOT fail as GHCR is on GitHub infrastructure
 push_ghcr() {
@@ -147,6 +158,8 @@ push_ghcr() {
     local cache_image="ghcr.io/$github_username/$container:buildcache"
 
     log_success "=== Pushing to GHCR (primary registry) ==="
+
+    _require_plain_dockerfile "$container" || return 1
 
     # Get platform configuration (sets PLATFORM_CONFIG_* globals)
     get_platform_config "$tag"
@@ -229,6 +242,12 @@ push_dockerhub() {
 
     log_success "=== Pushing to Docker Hub (secondary registry) ==="
 
+    # The digest below needs this file even when the image is only copied.
+    if [[ ! -f Dockerfile ]]; then
+        _require_plain_dockerfile "$container"
+        return 1
+    fi
+
     # Get platform configuration (sets PLATFORM_CONFIG_* globals)
     get_platform_config "$tag"
     local effective_tag="$PLATFORM_CONFIG_EFFECTIVE_TAG"
@@ -288,6 +307,8 @@ push_dockerhub() {
     fi
 
     # Fallback: rebuild and push via buildx
+    _require_plain_dockerfile "$container" || return 1
+
     local cache_image="$ghcr_image:buildcache"
     local platforms="$PLATFORM_CONFIG_PLATFORMS"
     local platform_suffix="$PLATFORM_CONFIG_SUFFIX"
