@@ -81,7 +81,7 @@ _guard_local_single_arch_push() {
         log_error "and break consumers on the other architecture(s)."
         log_error "Escape hatches:"
         log_error "  (a) Let CI publish the canonical tag via GitHub Actions."
-        log_error "  (b) Push to a namespace you own: GITHUB_REPOSITORY_OWNER=<you> ./make push ..."
+        log_error "  (b) Push to a namespace you own: GITHUB_REPOSITORY_OWNER=my-org ./make push ..."
         log_error "  (c) Override intentionally:   ALLOW_MULTIARCH_CLOBBER=1 ./make push ..."
         return 1
     fi
@@ -134,8 +134,8 @@ get_label_args() {
     echo "--label $BUILD_DIGEST_LABEL=$digest"
 }
 
-# A push builds one image, by default from ./Dockerfile as it is. Containers without
-# that file, or whose file is a template, are built per variant: CI publishes them.
+# A push that builds an image reads ./Dockerfile as it is. Containers without that
+# file, or whose file is a template, are built per variant: CI publishes them.
 _require_plain_dockerfile() {
     local container="$1"
     if [[ ! -f Dockerfile ]] || has_template_markers Dockerfile; then

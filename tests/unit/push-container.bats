@@ -280,13 +280,16 @@ EOF
 }
 
 @test "make push refuses to build a container that has no single Dockerfile" {
-    local args
+    local args container
     for args in "postgres 17-alpine" "ghcr postgres 17-alpine" "ghcr web-shell 1.7.7" \
-        "ghcr github-runner 2.339.1" "dockerhub postgres 17-alpine" "dockerhub github-runner 2.339.1"; do
+        "ghcr github-runner 2.339.1" "dockerhub postgres 17-alpine" "dockerhub web-shell 1.7.7" \
+        "dockerhub github-runner 2.339.1"; do
         # shellcheck disable=SC2086  # the words of a command line
         make_push $args
         [ "$status" -ne 0 ]
-        [[ "$output" == *"cannot be built by a push: its images are built per variant"* ]]
+        container="${args% *}" container="${container#* }"
+        [[ "$output" == *"$container cannot be built by a push: its images are built per variant"* ]]
+        [[ "$output" == *"see $container/README.md"* ]]
         run -1 grep 'buildx build' "$TEST_TEMP_DIR/calls.log"
     done
 }
