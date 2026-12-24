@@ -36,12 +36,13 @@ th_assert_cmd_contains "docker buildx has the declared version" \
 th_group "Nothing else from Docker"
 
 th_capture "the image has no daemon" \
-    docker exec "$CONTAINER_NAME" sh -c 'command -v dockerd containerd || echo none' &&
-    th_assert_eq "the image has no daemon" "$TH_OUTPUT" "none"
+    docker exec "$CONTAINER_NAME" sh -c 'for c in dockerd containerd; do command -v "$c"; done; echo end' &&
+    th_assert_eq "the image has no daemon" "$TH_OUTPUT" "end"
 
 # With the repository still there, the package upgrade would move both versions.
+# As root, and with grep's status: 1 is "not found", 2 is "could not read".
 th_capture "Docker's apt repository is removed" \
-    docker exec "$CONTAINER_NAME" sh -c 'grep -rl download.docker.com /etc/apt || echo none' &&
-    th_assert_eq "Docker's apt repository is removed" "$TH_OUTPUT" "none"
+    docker exec --user root "$CONTAINER_NAME" sh -c 'grep -rlF download.docker.com /etc/apt; echo "grep: $?"' &&
+    th_assert_eq "Docker's apt repository is removed" "$TH_OUTPUT" "grep: 1"
 
 th_summary

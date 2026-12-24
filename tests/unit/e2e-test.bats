@@ -127,6 +127,9 @@ case "$1" in
         fi
         exit 0
         ;;
+    context)
+        printf '%s\n' "${DOCKER_CONTEXT_HOST-}"
+        ;;
     run|logs|exec)
         [[ "$*" != *"--entrypoint stat "* ]] || printf '%s\n' "${DOCKER_SOCKET_GID-}"
         exit 0
@@ -698,6 +701,18 @@ setup_github_runner_run() {
     [[ "$run_line" == *"--user runner --group-add 4321 "* ]]
     [[ "$run_line" == *"--mount type=bind,source=$TEST_TEMP_DIR/engine.sock,target=/var/run/docker.sock"* ]]
     [[ "$run_line" == *"--entrypoint sleep "*" infinity" ]]
+}
+
+@test "github-runner run profile: without DOCKER_HOST, the socket is the one of the client's context" {
+    setup_github_runner_run
+    export DOCKER_SOCKET_GID=4321 DOCKER_CONTEXT_HOST="$DOCKER_HOST"
+    unset DOCKER_HOST
+    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$TEST_TEMP_DIR/engine.sock"
+
+    run "$FIXTURE_REPO/tests/e2e-test.sh" github-runner
+
+    [ "$status" -eq 0 ]
+    grep -q "^run .*--name e2e-github-runner.*source=$TEST_TEMP_DIR/engine.sock," "$DOCKER_LOG"
 }
 
 @test "github-runner run profile: nothing starts when the socket path is not a socket" {

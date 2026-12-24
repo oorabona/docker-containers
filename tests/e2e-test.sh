@@ -627,7 +627,10 @@ test_container() {
             # The entrypoint registers a runner, which needs a GitHub token: keep the
             # container up without it. The rest is the documented way to use the host's
             # Docker daemon: as runner, in the group that owns the mounted socket.
-            local socket="${DOCKER_HOST:-unix:///var/run/docker.sock}" socket_mount socket_gid
+            local socket="${DOCKER_HOST:-}" socket_mount socket_gid
+            # Podman's client has no context: it uses DOCKER_HOST or the default path.
+            [[ -n "$socket" ]] || socket=$(_e2e_docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) || true
+            socket="${socket:-unix:///var/run/docker.sock}"
             socket="${socket#unix://}"
             if [[ ! -S "$socket" ]]; then
                 log_error "$container needs a local Docker socket, and $socket is not one"
