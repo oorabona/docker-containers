@@ -2,6 +2,8 @@
 
 # Unit tests for scripts/push-container.sh
 
+bats_require_minimum_version 1.5.0
+
 load "../test_helper"
 
 # Source the script functions in a way that handles $(dirname "$0") issue
@@ -255,39 +257,51 @@ EOF
     grep -q "\-\-push" "$TEST_TEMP_DIR/docker_calls.log"
 }
 
-# Pushes the real <container> with a docker that only records its calls.
-push_real_container() {
-    local fn="$1" container="$2"
-    export MULTIPLATFORM_SUPPORTED=false
-    source_push_script
-    export GITHUB_REPOSITORY_OWNER="testowner"
+# Runs the real ./make push on the real containers. Docker and skopeo only record
+# their calls; skopeo then exits with $SKOPEO_EXIT.
+make_push() {
     mkdir -p "$TEST_TEMP_DIR/bin"
-    printf '#!/bin/bash\necho "DOCKER: $*" >> "%s/docker_calls.log"\n' "$TEST_TEMP_DIR" > "$TEST_TEMP_DIR/bin/docker"
-    printf '#!/bin/bash\nexit 1\n' > "$TEST_TEMP_DIR/bin/skopeo"
-    chmod +x "$TEST_TEMP_DIR/bin/docker" "$TEST_TEMP_DIR/bin/skopeo"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    retry_with_backoff() { shift 2; "$@"; }
-    : > "$TEST_TEMP_DIR/docker_calls.log"
-    cd "$PROJECT_ROOT/$container"
-    run "$fn" "$container" "1.0.0" "1.0.0" "latest"
+    cat > "$TEST_TEMP_DIR/bin/docker" << 'EOF'
+#!/bin/bash
+echo "DOCKER: $*" >> "$TEST_TEMP_DIR/calls.log"
+EOF
+    cat > "$TEST_TEMP_DIR/bin/skopeo" << 'EOF'
+#!/bin/bash
+echo "SKOPEO: $*" >> "$TEST_TEMP_DIR/calls.log"
+exit "$SKOPEO_EXIT"
+EOF
+    printf '#!/bin/bash\n' > "$TEST_TEMP_DIR/bin/sleep"
+    chmod +x "$TEST_TEMP_DIR/bin/"*
+    : > "$TEST_TEMP_DIR/calls.log"
+    run env PATH="$TEST_TEMP_DIR/bin:$PATH" TEST_TEMP_DIR="$TEST_TEMP_DIR" SKOPEO_EXIT="${SKOPEO_EXIT:-1}" \
+        DOCKER="$TEST_TEMP_DIR/bin/docker" SKOPEO="$TEST_TEMP_DIR/bin/skopeo" \
+        MULTIPLATFORM_SUPPORTED=false GITHUB_REPOSITORY_OWNER=testowner \
+        bash -c 'cd "$1" && shift && ./make push "$@"' _ "$PROJECT_ROOT" "$@"
 }
 
-@test "a push refuses to build a container whose Dockerfile is a template" {
-    local push
-    for push in "push_ghcr github-runner" "push_ghcr postgres" "push_ghcr web-shell" \
-        "push_dockerhub postgres" "push_dockerhub web-shell"; do
-        # shellcheck disable=SC2086  # a function and its argument
-        push_real_container $push
-        [ "$status" -eq 1 ]
-        [[ "$output" == *"${push#* } cannot be built by a push"* ]]
-        ! grep -q 'buildx build' "$TEST_TEMP_DIR/docker_calls.log" || return 1
+@test "make push refuses to build a container that has no single Dockerfile" {
+    local args
+    for args in "postgres 17" "ghcr postgres 17" "ghcr web-shell 1.7.7" "ghcr github-runner 2.339.1" \
+        "dockerhub postgres 17" "dockerhub github-runner 2.339.1"; do
+        # shellcheck disable=SC2086  # the words of a command line
+        make_push $args
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"Build them locally with './make build ${args#* }'"* || "$output" == *"Build them locally with './make build $args'"* ]]
+        run -1 grep 'buildx build' "$TEST_TEMP_DIR/calls.log"
     done
 }
 
-@test "a push builds the README quick start example" {
-    push_real_container push_ghcr sslh
+@test "make push dockerhub still copies a published postgres image" {
+    SKOPEO_EXIT=0 make_push dockerhub postgres 17
     [ "$status" -eq 0 ]
-    grep -q 'buildx build .*ghcr.io/testowner/sslh:1.0.0' "$TEST_TEMP_DIR/docker_calls.log"
+    grep -q 'SKOPEO: copy .*docker://ghcr.io/testowner/postgres:17 docker://docker.io/testowner/postgres:17' "$TEST_TEMP_DIR/calls.log"
+    run -1 grep 'buildx build' "$TEST_TEMP_DIR/calls.log"
+}
+
+@test "make push asks for a build of a container with a single Dockerfile" {
+    make_push ghcr sslh v2.3.2-alpine
+    [ "$status" -eq 0 ]
+    grep -q 'DOCKER: buildx build .*--push.*ghcr.io/testowner/sslh:v2.3.2-alpine' "$TEST_TEMP_DIR/calls.log"
 }
 
 @test "push_ghcr includes cache-to for writing cache" {

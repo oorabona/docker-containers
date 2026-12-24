@@ -134,13 +134,13 @@ get_label_args() {
     echo "--label $BUILD_DIGEST_LABEL=$digest"
 }
 
-# A push builds one image from the container's Dockerfile as it is. Containers built
-# from a template need a variant to generate theirs, and CI publishes each of them.
+# A push builds one image from ./Dockerfile as it is. Containers without that file, or
+# whose file is a template, are built per variant: CI publishes each of them.
 _require_plain_dockerfile() {
-    local container="$1"
+    local container="$1" version="$2"
     if [[ ! -f Dockerfile ]] || has_template_markers Dockerfile; then
-        log_error "$container cannot be built by a push: its Dockerfiles are generated per variant from a template."
-        log_error "Build it locally with './make build $container'; CI publishes every variant."
+        log_error "$container cannot be built by a push: its images are built per variant, not from one Dockerfile."
+        log_error "Build them locally with './make build $container $version'; CI publishes them."
         return 1
     fi
 }
@@ -159,7 +159,7 @@ push_ghcr() {
 
     log_success "=== Pushing to GHCR (primary registry) ==="
 
-    _require_plain_dockerfile "$container" || return 1
+    _require_plain_dockerfile "$container" "$version" || return 1
 
     # Get platform configuration (sets PLATFORM_CONFIG_* globals)
     get_platform_config "$tag"
@@ -242,6 +242,12 @@ push_dockerhub() {
 
     log_success "=== Pushing to Docker Hub (secondary registry) ==="
 
+    # The digest below needs this file even when the image is only copied.
+    if [[ ! -f Dockerfile ]]; then
+        _require_plain_dockerfile "$container" "$version"
+        return 1
+    fi
+
     # Get platform configuration (sets PLATFORM_CONFIG_* globals)
     get_platform_config "$tag"
     local effective_tag="$PLATFORM_CONFIG_EFFECTIVE_TAG"
@@ -301,7 +307,7 @@ push_dockerhub() {
     fi
 
     # Fallback: rebuild and push via buildx
-    _require_plain_dockerfile "$container" || return 1
+    _require_plain_dockerfile "$container" "$version" || return 1
 
     local cache_image="$ghcr_image:buildcache"
     local platforms="$PLATFORM_CONFIG_PLATFORMS"
