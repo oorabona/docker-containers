@@ -267,24 +267,18 @@ The socket belongs to a group of the host, usually `docker`, whose numeric ID di
 ```bash
 docker run --rm \
   --user runner \
-  --group-add "$(stat -c %g /var/run/docker.sock)" \
+  --group-add "$(stat -L -c %g /var/run/docker.sock)" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e GITHUB_TOKEN=... \
   -e GITHUB_REPOSITORY=... \
   ghcr.io/oorabona/github-runner:latest
 ```
 
-```yaml
-# In compose.yaml — uncomment the socket volume and add:
-user: runner
-group_add:
-  - "999"  # the output of: stat -c %g /var/run/docker.sock
-```
+Started as `runner`, the entrypoint does not change the ownership of mounted volumes: they must already be writable by `runner`.
 
-On Kubernetes, use `supplementalGroups` in the pod's `securityContext`.
+Started as root, which is the default and what `compose.yaml` does, the entrypoint prepares the volumes, then switches to `runner` with the groups declared in the image only: `--group-add` has no effect. Uncomment the socket volume in `compose.yaml` and use `sudo docker` in the workflows, unless the socket's group ID is the one of the image's `docker` group.
 
-- Started as `runner`, the entrypoint does not change the ownership of mounted volumes: they must already be writable by `runner`.
-- Started as root, which is the default, the entrypoint switches to `runner` with the groups declared in the image only, and `--group-add` has no effect. Workflows then need `sudo docker`, unless the socket's group ID is the one of the image's `docker` group.
+On Kubernetes, mount the socket and set both `runAsUser` to the ID of `runner` in the image (`id -u runner`) and `supplementalGroups` to the group ID of the node's socket. The volumes must be writable by `runner`, as above.
 
 **Security warning:** Mounting the Docker socket grants the container full control over the host Docker daemon. Only do this on trusted infrastructure. DinD (Docker-in-Docker with `--privileged`) is not supported.
 
@@ -317,6 +311,8 @@ The Windows runner uses PowerShell (`entrypoint.ps1`) and installs packages via 
 ./github-runner/prepare-build-context.sh 2.332.0 amd64   # downloads runner.tar.gz
 ./github-runner/generate-dockerfile.sh ubuntu-2404 base > github-runner/Dockerfile.ubuntu-2404-base
 docker build --build-arg VERSION=2.332.0 \
+  --build-arg DOCKER_CLI_VERSION="$(yq -r .build_args.DOCKER_CLI_VERSION github-runner/config.yaml)" \
+  --build-arg DOCKER_BUILDX_VERSION="$(yq -r .build_args.DOCKER_BUILDX_VERSION github-runner/config.yaml)" \
   -f github-runner/Dockerfile.ubuntu-2404-base \
   github-runner/
 ```

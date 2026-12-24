@@ -128,6 +128,7 @@ case "$1" in
         exit 0
         ;;
     run|logs|exec)
+        [[ "$*" != *"--entrypoint stat "* ]] || printf '%s\n' "${DOCKER_SOCKET_GID-}"
         exit 0
         ;;
     *)
@@ -671,6 +672,44 @@ SH
     [[ "$run_line" != *"0.0.0.0:8443"* ]]
     # nobody must be able to bind the privileged port
     [[ "$run_line" == *"--cap-add NET_BIND_SERVICE"* ]]
+}
+
+setup_github_runner_run() {
+    mkdir -p "$FIXTURE_REPO/github-runner"
+    add_single_image_identity_fixture github-runner 2.339.1-alpine -alpine
+    printf '#!/bin/bash\nexit 0\n' > "$FIXTURE_REPO/github-runner/test.sh"
+    chmod +x "$FIXTURE_REPO/github-runner/test.sh"
+    install_docker_stub
+    export DOCKER_LOG="$TEST_TEMP_DIR/docker.log"
+    export DOCKER_PS_OUTPUT="e2e-github-runner"
+    export E2E_IMAGE="ghcr.io/example/github-runner:2.339.1-alpine"
+    export DOCKER_HOST="unix://$TEST_TEMP_DIR/engine.sock"
+}
+
+@test "github-runner run profile: runner joins the group the engine shows for the client's own socket" {
+    setup_github_runner_run
+    export DOCKER_SOCKET_GID=4321
+    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$TEST_TEMP_DIR/engine.sock"
+
+    run "$FIXTURE_REPO/tests/e2e-test.sh" github-runner
+
+    [ "$status" -eq 0 ]
+    run_line=$(grep '^run .*--name e2e-github-runner' "$DOCKER_LOG")
+    [[ "$run_line" == *"--user runner --group-add 4321 "* ]]
+    [[ "$run_line" == *"--mount type=bind,source=$TEST_TEMP_DIR/engine.sock,target=/var/run/docker.sock"* ]]
+    [[ "$run_line" == *"--entrypoint sleep "*" infinity" ]]
+}
+
+@test "github-runner run profile: nothing starts when the socket path is not a socket" {
+    setup_github_runner_run
+    export DOCKER_SOCKET_GID=4321
+    : > "$TEST_TEMP_DIR/engine.sock"
+
+    run "$FIXTURE_REPO/tests/e2e-test.sh" github-runner
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"github-runner needs a local Docker socket, and $TEST_TEMP_DIR/engine.sock is not one"* ]]
+    ! grep -q '^run ' "$DOCKER_LOG"
 }
 
 @test "sslh/test.sh proves liveness without pgrep (scratch image lacks it)" {
