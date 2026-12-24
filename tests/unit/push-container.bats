@@ -281,27 +281,31 @@ EOF
 
 @test "make push refuses to build a container that has no single Dockerfile" {
     local args
-    for args in "postgres 17" "ghcr postgres 17" "ghcr web-shell 1.7.7" "ghcr github-runner 2.339.1" \
-        "dockerhub postgres 17" "dockerhub github-runner 2.339.1"; do
+    for args in "postgres 17-alpine" "ghcr postgres 17-alpine" "ghcr web-shell 1.7.7" \
+        "ghcr github-runner 2.339.1" "dockerhub postgres 17-alpine" "dockerhub github-runner 2.339.1"; do
         # shellcheck disable=SC2086  # the words of a command line
         make_push $args
         [ "$status" -ne 0 ]
-        [[ "$output" == *"Build them locally with './make build ${args#* }'"* || "$output" == *"Build them locally with './make build $args'"* ]]
+        [[ "$output" == *"cannot be built by a push: its images are built per variant"* ]]
         run -1 grep 'buildx build' "$TEST_TEMP_DIR/calls.log"
     done
 }
 
-@test "make push dockerhub still copies a published postgres image" {
-    SKOPEO_EXIT=0 make_push dockerhub postgres 17
-    [ "$status" -eq 0 ]
-    grep -q 'SKOPEO: copy .*docker://ghcr.io/testowner/postgres:17 docker://docker.io/testowner/postgres:17' "$TEST_TEMP_DIR/calls.log"
-    run -1 grep 'buildx build' "$TEST_TEMP_DIR/calls.log"
+@test "make push dockerhub still copies the published templated images" {
+    local image
+    for image in "postgres 17-alpine" "web-shell 1.7.7"; do
+        # shellcheck disable=SC2086  # a container and its tag
+        SKOPEO_EXIT=0 make_push dockerhub $image
+        [ "$status" -eq 0 ]
+        grep -qxF "SKOPEO: copy --all docker://ghcr.io/testowner/${image/ /:} docker://docker.io/testowner/${image/ /:}" "$TEST_TEMP_DIR/calls.log"
+        run -1 grep 'buildx build' "$TEST_TEMP_DIR/calls.log"
+    done
 }
 
 @test "make push asks for a build of a container with a single Dockerfile" {
     make_push ghcr sslh v2.3.2-alpine
     [ "$status" -eq 0 ]
-    grep -q 'DOCKER: buildx build .*--push.*ghcr.io/testowner/sslh:v2.3.2-alpine' "$TEST_TEMP_DIR/calls.log"
+    grep -q 'DOCKER: buildx build .*--push .*-t ghcr.io/testowner/sslh:v2.3.2-alpine ' "$TEST_TEMP_DIR/calls.log"
 }
 
 @test "push_ghcr includes cache-to for writing cache" {
