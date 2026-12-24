@@ -623,6 +623,31 @@ test_container() {
             run_opts="$run_opts --entrypoint sleep"
             run_cmd="infinity"
             ;;
+        github-runner)
+            # The entrypoint registers a runner, which needs a GitHub token: keep the
+            # container up without it. The rest is the documented way to use the host's
+            # Docker daemon: as runner, in the group that owns the mounted socket.
+            local socket="${DOCKER_HOST:-}" socket_mount socket_gid
+            # DOCKER_HOST first, then the Docker client's context. With Podman, which
+            # has no such context, set DOCKER_HOST to the socket to mount.
+            [[ -n "$socket" ]] || socket=$(_e2e_docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) || true
+            socket="${socket:-unix:///var/run/docker.sock}"
+            socket="${socket#unix://}"
+            if [[ ! -S "$socket" ]]; then
+                log_error "$container needs a local Docker socket, and $socket is not one"
+                return 1
+            fi
+            socket_mount="--mount type=bind,source=$socket,target=/var/run/docker.sock"
+            # Read inside a container: a rootless engine maps the group to another ID.
+            # shellcheck disable=SC2086  # an option and its value
+            if ! socket_gid=$(_DOCKER_TIMEOUT=60 _e2e_docker run --rm $socket_mount --entrypoint stat \
+                "$image_id" -c %g /var/run/docker.sock) || [[ ! "$socket_gid" =~ ^[0-9]+$ ]]; then
+                log_error "Could not read the group of $socket"
+                return 1
+            fi
+            run_opts="$run_opts --entrypoint sleep --user runner --group-add $socket_gid $socket_mount"
+            run_cmd="infinity"
+            ;;
         sslh)
             # sslh-ev is the image ENTRYPOINT, so pass ARGS ONLY (no binary name,
             # else it runs "sslh-ev sslh-ev ..." with a bogus first argument).

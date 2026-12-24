@@ -160,8 +160,8 @@ docker run --rm \
 | `libatomic1` | Atomic operations library that Node 25 and later load at startup |
 | `tini` | PID 1 init (zombie reaping + signal forwarding) |
 | `gosu` | Privilege drop from root to `runner` at startup |
-
-The `runner` user is also added to the `docker` group so DooD works without `sudo`.
+| `docker-ce-cli` | Docker client, without the daemon (see [DooD](#docker-outside-of-docker-dood)) |
+| `docker-buildx-plugin` | `docker buildx` |
 
 #### Linux — dev
 
@@ -214,7 +214,7 @@ Language runtimes are not pre-installed in any flavor. Use the standard setup ac
 | Java | No | `actions/setup-java@v4` | Yes |
 | .NET | No | `actions/setup-dotnet@v4` | Yes |
 | Rust | No | `dtolnay/rust-toolchain@stable` | Yes (`.cargo` volume) |
-| Docker CLI | No (DooD available) | Mount host socket | N/A |
+| Docker CLI, buildx | Yes (Linux) | Mount the host socket to use them | N/A |
 
 ### Persistent caches
 
@@ -260,23 +260,27 @@ Named Docker volumes persist build tool caches across container restarts. They s
 
 ## Docker-outside-of-Docker (DooD)
 
-Allows workflows to run `docker` commands by sharing the host Docker socket. The `runner` user is pre-added to the `docker` group at build time.
+Allows workflows to run `docker` and `docker buildx` commands by sharing the host Docker socket. The Linux images contain the client and the buildx plugin, not the daemon.
 
-```yaml
-# In compose.yaml — uncomment the socket volume:
-volumes:
-  - /var/run/docker.sock:/var/run/docker.sock
-```
-
-Or with `docker run`:
+The socket belongs to a group of the host, usually `docker`, whose numeric ID differs between machines. Start the container as `runner` in that group:
 
 ```bash
 docker run --rm \
+  --user runner \
+  --group-add "$(stat -L -c %g /var/run/docker.sock)" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e GITHUB_TOKEN=... \
   -e GITHUB_REPOSITORY=... \
-  ghcr.io/oorabona/github-runner:2.332.0
+  ghcr.io/oorabona/github-runner:latest
 ```
+
+Started as `runner`, the entrypoint does not change the ownership of mounted volumes: they must already be writable by `runner`.
+
+This applies to an engine that uses the host's group IDs in the container. A rootless engine, or one with user namespaces, shows the socket under another group ID: read it from a container that mounts the socket. If the socket's group does not exist in the container's user namespace, that ID is a placeholder, usually 65534, and adding it gives no access.
+
+Started as root, which is the default and what `compose.yaml` does, the entrypoint prepares the volumes, then switches to `runner` with the groups declared in the image only: `--group-add` has no effect. Uncomment the socket volume in `compose.yaml` and use `sudo docker` in the steps of the workflows, unless the socket's group ID is the one of the image's `docker` group. `sudo` does not help job containers, service containers and Docker actions, which the runner itself starts as `runner`.
+
+On Kubernetes, mount the socket and set both `runAsUser` to the ID of `runner` in the image (`id -u runner`) and `supplementalGroups` to the group ID of the socket as a pod sees it, with the same limit in a pod that has its own user namespace. The volumes must be writable by `runner`, as above.
 
 **Security warning:** Mounting the Docker socket grants the container full control over the host Docker daemon. Only do this on trusted infrastructure. DinD (Docker-in-Docker with `--privileged`) is not supported.
 
@@ -299,19 +303,19 @@ The Windows runner uses PowerShell (`entrypoint.ps1`) and installs packages via 
 ## Building Locally
 
 ```bash
-# From the repository root:
-./make build github-runner 2.332.0
-
-# Build all variants (generates Dockerfiles for all distros × flavors):
-./make build github-runner
-
-# Build a specific distro + flavor:
-./github-runner/prepare-build-context.sh 2.332.0 amd64   # downloads runner.tar.gz
+# From the repository root, for one distro and flavor.
+# VERSION is one of the versions listed in github-runner/variants.yaml.
+VERSION=2.339.1
+./github-runner/prepare-build-context.sh "$VERSION" amd64   # downloads runner.tar.gz
 ./github-runner/generate-dockerfile.sh ubuntu-2404 base > github-runner/Dockerfile.ubuntu-2404-base
-docker build --build-arg VERSION=2.332.0 \
+docker build --platform linux/amd64 --build-arg VERSION="$VERSION" \
+  --build-arg DOCKER_CLI_VERSION="$(yq -r .build_args.DOCKER_CLI_VERSION github-runner/config.yaml)" \
+  --build-arg DOCKER_BUILDX_VERSION="$(yq -r .build_args.DOCKER_BUILDX_VERSION github-runner/config.yaml)" \
   -f github-runner/Dockerfile.ubuntu-2404-base \
   github-runner/
 ```
+
+`./make build github-runner <version>` builds every variant of a version, Windows included: the Windows ones need a Windows host.
 
 ## Troubleshooting
 

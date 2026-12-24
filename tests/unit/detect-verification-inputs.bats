@@ -79,7 +79,9 @@ output_value() {
 }
 
 @test "deleting nested-test e2e opt-in classification would verify a non-enabled container" {
-    run_find_containers_step "github-runner/tests/unit.bats"
+    local ws
+    ws=$(make_scratch_workspace_with_unopted_container)
+    run_find_containers_step "unopted/tests/unit.bats" "$ws"
 
     [ "$status" -eq 0 ]
     [ "$(output_value containers)" = "[]" ]

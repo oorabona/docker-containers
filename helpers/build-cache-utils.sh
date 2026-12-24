@@ -75,9 +75,9 @@ compute_build_digest() {
     _digest_log "  digest input: Dockerfile (${#dockerfile_content} bytes)"
 
     # A file a Dockerfile bind-mounts is a build input this digest does not see.
-    # It is not covered here, and the gap is #1103: nothing that reaches this
-    # function uses a bind mount today, because the one container that does —
-    # postgres — is built by bake, which never consults a digest.
+    # It is not covered here, and the gap is #1103: a change of github-runner's
+    # docker-signing-key.asc alone leaves the digest as it was. The digest only
+    # describes a build; it does not decide whether one runs.
     #
     # A parser over the Dockerfile's mount lines was written and removed rather
     # than kept: it recognised one spelling of a flag that has many, and its

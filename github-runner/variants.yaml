@@ -17,6 +17,9 @@ build:
   # — keep latest-only (retained github-runner rebuilds are a follow-up needing
   # per-version build contexts).
   bake_latest_only: true
+tests:
+  e2e:
+    enabled: true
 versions:
   - tag: 2.339.1
     variants:

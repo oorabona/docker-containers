@@ -5,8 +5,7 @@
 # NOTE: This is a template — markers are expanded by generate-dockerfile.sh.
 # Package lists and distro settings are in config.yaml — do not hardcode them here.
 #
-# Build: generate-dockerfile.sh <distro> <build_flavor> > Dockerfile.<distro>-<build_flavor>
-#        docker buildx build --build-arg VERSION=2.332.0 -f Dockerfile.<distro>-<build_flavor> .
+# Build: see "Building Locally" in README.md
 ARG REMOTE_CR=ghcr.io/oorabona
 @@BASE_IMAGE@@
 
@@ -43,6 +42,27 @@ RUN echo "runner ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/runner \
 # Mount the host Docker socket: -v /var/run/docker.sock:/var/run/docker.sock
 RUN groupadd -f docker && usermod -aG docker runner
 
+# Docker client and buildx plugin from Docker's apt repository, without the daemon.
+# The repository is removed again, so that the package upgrade below leaves these two
+# at the versions declared in config.yaml.
+ARG DOCKER_CLI_VERSION
+ARG DOCKER_BUILDX_VERSION
+RUN --mount=type=bind,source=docker-signing-key.asc,target=/run/docker-signing-key.asc \
+    . /etc/os-release \
+    && echo "deb [signed-by=/run/docker-signing-key.asc] https://download.docker.com/linux/${ID} ${VERSION_CODENAME} stable" \
+        > /etc/apt/sources.list.d/docker.list \
+    && apt-get update -o APT::Update::Error-Mode=any \
+    && apt-get install -y --no-install-recommends \
+        "docker-ce-cli=5:${DOCKER_CLI_VERSION:?}-*" \
+        "docker-buildx-plugin=${DOCKER_BUILDX_VERSION:?}-*" \
+    && rm -rf /etc/apt/sources.list.d/docker.list /var/lib/apt/lists/* \
+    && docker --version \
+    && docker buildx version
+
+# The runner creates its tool cache when a job starts, and cannot write to /opt.
+ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache
+RUN install -d -o runner -g runner "$RUNNER_TOOL_CACHE"
+
 WORKDIR /home/runner/actions-runner
 
 # Every RUN after an ARG is cached per value of it, so VERSION is declared below
@@ -61,7 +81,6 @@ RUN chmod +x /home/runner/entrypoint.sh
 
 # Disable runner auto-update to prevent crash loops in containerised deployments
 ENV RUNNER_DISABLE_AUTO_UPDATE=1
-ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache
 ENV HOME=/home/runner
 
 # Entrypoint runs as root to fix volume permissions, then drops to runner via gosu
