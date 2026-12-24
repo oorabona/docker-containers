@@ -59,6 +59,10 @@ RUN --mount=type=bind,source=docker-signing-key.asc,target=/run/docker-signing-k
     && docker --version \
     && docker buildx version
 
+# The runner creates its tool cache when a job starts, and cannot write to /opt.
+ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache
+RUN install -d -o runner -g runner "$RUNNER_TOOL_CACHE"
+
 WORKDIR /home/runner/actions-runner
 
 # Every RUN after an ARG is cached per value of it, so VERSION is declared below
@@ -77,7 +81,6 @@ RUN chmod +x /home/runner/entrypoint.sh
 
 # Disable runner auto-update to prevent crash loops in containerised deployments
 ENV RUNNER_DISABLE_AUTO_UPDATE=1
-ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache
 ENV HOME=/home/runner
 
 # Entrypoint runs as root to fix volume permissions, then drops to runner via gosu

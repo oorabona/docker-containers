@@ -3,7 +3,7 @@
 #
 # tests/e2e-test.sh starts the container as `runner` with the host's Docker socket
 # mounted, and `sleep` instead of the entrypoint, which needs a GitHub token. These
-# checks cover the Docker client in the image, not the start of a runner.
+# checks cover the Docker client and the tool cache, not the start of a runner.
 
 set -uo pipefail
 
@@ -32,6 +32,13 @@ th_capture "docker reaches the daemon of the mounted socket" \
 th_assert_cmd_contains "docker buildx has the declared version" \
     "v$(yq -r '.build_args.DOCKER_BUILDX_VERSION' "$SCRIPT_DIR/config.yaml") " \
     docker exec "$CONTAINER_NAME" docker buildx version
+
+th_group "Runner"
+
+# Every job starts by creating this directory.
+th_capture "runner can write to the default tool cache" \
+    docker exec "$CONTAINER_NAME" sh -c 'mkdir -p "$RUNNER_TOOL_CACHE/probe" && rmdir "$RUNNER_TOOL_CACHE/probe" && echo ok' &&
+    th_assert_eq "runner can write to the default tool cache" "$TH_OUTPUT" "ok"
 
 th_group "Nothing else from Docker"
 

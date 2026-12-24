@@ -628,7 +628,8 @@ test_container() {
             # container up without it. The rest is the documented way to use the host's
             # Docker daemon: as runner, in the group that owns the mounted socket.
             local socket="${DOCKER_HOST:-}" socket_mount socket_gid
-            # Podman's client has no context: it uses DOCKER_HOST or the default path.
+            # DOCKER_HOST first, then the Docker client's context. With Podman, which
+            # has no such context, set DOCKER_HOST to the socket to mount.
             [[ -n "$socket" ]] || socket=$(_e2e_docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) || true
             socket="${socket:-unix:///var/run/docker.sock}"
             socket="${socket#unix://}"
