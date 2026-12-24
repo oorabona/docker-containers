@@ -623,6 +623,19 @@ test_container() {
             run_opts="$run_opts --entrypoint sleep"
             run_cmd="infinity"
             ;;
+        github-runner)
+            # The entrypoint registers a runner, which needs a GitHub token: keep the
+            # container up without it. The rest is the documented way to use the host's
+            # Docker daemon: as runner, in the group that owns the mounted socket.
+            local socket=/var/run/docker.sock socket_gid
+            if ! socket_gid=$(stat -L -c %g "$socket"); then
+                log_error "$container needs the Docker socket $socket"
+                return 1
+            fi
+            run_opts="$run_opts --entrypoint sleep --user runner --group-add $socket_gid"
+            run_opts="$run_opts -v $socket:$socket"
+            run_cmd="infinity"
+            ;;
         sslh)
             # sslh-ev is the image ENTRYPOINT, so pass ARGS ONLY (no binary name,
             # else it runs "sslh-ev sslh-ev ..." with a bogus first argument).

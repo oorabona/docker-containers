@@ -67,7 +67,7 @@ add_e2e_config_fixture() {
 @test "deleting the e2e opt-in check would run a non-enabled container's suite" {
     builds=$(jq -cn '
       [
-        {"container":"github-runner","version":"2.330.0","tag":"latest-2.330.0","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
+        {"container":"tor","version":"0.4.9.18","tag":"0.4.9.18-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
       ]')
 
     run_split_build_engine_step "$builds"
@@ -108,7 +108,7 @@ add_e2e_config_fixture() {
 @test "deleting the e2e opt-in check would run a verification-only non-enabled container" {
     verification_builds=$(jq -cn '
       [
-        {"container":"github-runner","version":"2.330.0","tag":"latest-2.330.0","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
+        {"container":"tor","version":"0.4.9.18","tag":"0.4.9.18-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
       ]')
 
     run_split_build_engine_step "[]" "$verification_builds"
