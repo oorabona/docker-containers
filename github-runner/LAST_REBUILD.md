@@ -77,3 +77,19 @@ Build status will be available in GitHub Actions after merge.
 - Variant: 2.339.0-debian-trixie, base ghcr.io/oorabona/debian:trixie
   Old digest: sha256:ed38e15f48484423c15e02d1445a2465da9cc5497425c9bb790ce96ea86a1c1b
   New digest: sha256:f24e8420e969f428e386708a24ef9f4dc097a200042784cf37f4551c8a4bc90e
+
+<!-- drift-content-hash: 333c2007c3029ace run:51906841943 -->
+## base-digest-drift (2026-12-26)
+
+- Variant: 2.338.2-debian-trixie-dev, base ghcr.io/oorabona/debian:trixie
+  Old digest: sha256:f24e8420e969f428e386708a24ef9f4dc097a200042784cf37f4551c8a4bc90e
+  New digest: sha256:c9490656f8a02941368ac56ae3b8c19fc92fd7a1748641806036ce7e511f152b
+- Variant: 2.338.2-debian-trixie, base ghcr.io/oorabona/debian:trixie
+  Old digest: sha256:f24e8420e969f428e386708a24ef9f4dc097a200042784cf37f4551c8a4bc90e
+  New digest: sha256:c9490656f8a02941368ac56ae3b8c19fc92fd7a1748641806036ce7e511f152b
+- Variant: 2.339.0-debian-trixie-dev, base ghcr.io/oorabona/debian:trixie
+  Old digest: sha256:f24e8420e969f428e386708a24ef9f4dc097a200042784cf37f4551c8a4bc90e
+  New digest: sha256:c9490656f8a02941368ac56ae3b8c19fc92fd7a1748641806036ce7e511f152b
+- Variant: 2.339.0-debian-trixie, base ghcr.io/oorabona/debian:trixie
+  Old digest: sha256:f24e8420e969f428e386708a24ef9f4dc097a200042784cf37f4551c8a4bc90e
+  New digest: sha256:c9490656f8a02941368ac56ae3b8c19fc92fd7a1748641806036ce7e511f152b
