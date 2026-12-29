@@ -17,7 +17,7 @@
 #   {"ts":"<ISO8601>","date":"YYYY-MM-DD","container":"<name>","pull_count":<n>,"star_count":<n>,"source":"dockerhub","ghcr_downloads":<n>}
 #   "ghcr_downloads" is absent on a day its count could not be read; a 0 is a
 #   total GitHub reported. A missing count is warned about and does not fail
-#   this script. When the page moved or the count was not where expected,
+#   this script. When a page that was read moved or the count was not where expected,
 #   ghcr_page_changed=true is also written to GITHUB_OUTPUT, and the workflow
 #   fails once the rows are persisted.
 
@@ -234,19 +234,19 @@ fi
 # GitHub has no API for package downloads; the exact total is only on the
 # public package page. Prints it; returns 2 when the page moved or does not
 # carry exactly one such number, so that a changed page leaves a gap instead of
-# a wrong count, and 1 on any other failure to get it.
+# a wrong count, 3 when no answer came, and 1 on any other failure to get it.
 # No --retry: curl would append the second body to a partial first one.
 fetch_ghcr_downloads() {
   local container="$1" page count
   page=$(curl -s --max-time 10 -w '\n%{http_code}' \
-    "https://github.com/$NAMESPACE/docker-containers/pkgs/container/$container" 2>/dev/null) || return 1
+    "https://github.com/$NAMESPACE/docker-containers/pkgs/container/$container" 2>/dev/null) || return 3
   case "${page##*$'\n'}" in
     200) ;;
     3?? | 404 | 410) return 2 ;;
     *) return 1 ;;
   esac
   count=$(printf '%s' "$page" | tr '\n' ' ' \
-    | grep -oP '>Total downloads</span>\s*<h3 title="\K[0-9]+(?=")') || return 2
+    | grep -oP '>\s*Total downloads\s*</span>\s*<h3 title="\K[0-9]+(?=")') || return 2
   [[ "$count" =~ ^[0-9]+$ ]] || return 2
   printf '%s\n' "$count"
 }
@@ -254,6 +254,7 @@ fetch_ghcr_downloads() {
 snapshotted=0
 skipped=0
 failed=0
+ghcr_unanswered=0
 ghcr_missing=()
 ghcr_changed=()
 
@@ -335,12 +336,15 @@ for container in "${containers[@]}"; do
 
   IFS=$'\t' read -r pull_count star_count <<< "$counts_tsv"
 
-  # Two failures mean an outage: stop asking, so that waiting for GitHub does
-  # not use up the job's time and lose the Docker Hub counts.
+  # After two requests without an answer, stop asking: more waiting could use
+  # up the job's time and lose the Docker Hub counts. A refusal costs no wait.
   ghcr_status=1
-  if [[ "${#ghcr_missing[@]}" -lt 2 ]]; then
+  if [[ "$ghcr_unanswered" -lt 2 ]]; then
     ghcr_status=0
     ghcr_downloads=$(fetch_ghcr_downloads "$container") || ghcr_status=$?
+    if [[ "$ghcr_status" -eq 3 ]]; then
+      ghcr_unanswered=$((ghcr_unanswered + 1))
+    fi
   fi
   if [[ "$ghcr_status" -ne 0 ]]; then
     ghcr_downloads=null

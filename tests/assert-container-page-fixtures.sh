@@ -322,7 +322,7 @@ for container in fixture-detail-summary-metrics fixture-detail-summary-no-change
     || fail 'could not extract the statistics text'
   [[ ${stats_text} == *'DOCKER HUB PULLS 328.7K '* ]] || fail 'Docker Hub pulls are not shown'
   if [[ ${container} == fixture-detail-summary-metrics ]]; then
-    [[ ${stats_text} == *'GHCR DOWNLOADS 434.3K '* ]] || fail 'GHCR downloads are not shown'
+    [[ "${stats_text} " == *'GHCR DOWNLOADS 434.3K '* ]] || fail 'GHCR downloads are not shown'
   else
     [[ ${stats_text} != *'GHCR DOWNLOADS'* ]] || fail 'GHCR downloads are shown without a recorded total'
   fi

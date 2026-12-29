@@ -46,6 +46,7 @@ if [[ "$url" == "https://github.com/oorabona/docker-containers/pkgs/container/"*
     mixed) [[ "$container" != beta ]] || { printf '<html></html>\n503'; exit 0; }
            [[ "$container" != gamma ]] || { printf '<html></html>\n200'; exit 0; } ;;
     changed_alpha) [[ "$container" != alpha ]] || { printf '<html></html>\n200'; exit 0; } ;;
+    weekly) printf '<span>Weekly Total downloads</span> <h3 title="42">42</h3>\n200'; exit 0 ;;
     partial) printf '<span>Total downloads</span> <h3 title="434 369">434K</h3>\n200'; exit 0 ;;
     changed) printf '<span>Downloads</span>\n<h3 title="434369">434K</h3>\n\n200'; exit 0 ;;
     twice) printf '<span>Total downloads</span> <h3 title="1">1</h3><span>Total downloads</span> <h3 title="2">2</h3>\n200'; exit 0 ;;
@@ -53,7 +54,7 @@ if [[ "$url" == "https://github.com/oorabona/docker-containers/pkgs/container/"*
   # Same shape as the public package page: a line break between the two
   # elements, the exact total in the attribute, a rounded one in the text.
   declare -A totals=([alpha]=434369 [beta]=0 [gamma]=27001)
-  printf '<span class="d-block">Total downloads</span>\n            <h3 title="%s">434K</h3>\n\n200' "${totals[$container]}"
+  printf '<span class="d-block">\n  Total downloads</span>\n            <h3 title="%s">434K</h3>\n\n200' "${totals[$container]}"
   exit 0
 fi
 echo "$container" >> "$CURL_LOG"
@@ -461,7 +462,7 @@ EOF
 }
 
 @test "snapshot-stats keeps the Docker Hub rows, without a GHCR zero, and signals only a changed page" {
-    for mode in down 403 408 429 503 302 404 410 changed partial twice; do
+    for mode in down 403 408 429 503 301 302 404 410 weekly changed partial twice; do
         rm -f "$TEST_REPO/.build-lineage/stats-history.jsonl" "$TEST_REPO/stats/dockerhub-pull-history.jsonl"
         : > "$TEST_TEMP_DIR/output"
         : > "$CURL_LOG.ghcr"
@@ -474,8 +475,11 @@ EOF
         if [[ "$mode" =~ ^(down|403|408|429|503)$ ]]; then
             [[ "$output" == *"::warning::GHCR package page unavailable, no download count recorded today for: alpha beta gamma"* ]]
             [ ! -s "$TEST_TEMP_DIR/output" ]
-            # Two failures are enough: the third container is not asked.
-            [ "$(cat "$CURL_LOG.ghcr")" = $'alpha\nbeta' ]
+            # Without an answer twice, the third container is not asked; a
+            # refusal is no reason to stop.
+            asked=$'alpha\nbeta\ngamma'
+            [ "$mode" != down ] || asked=$'alpha\nbeta'
+            [ "$(cat "$CURL_LOG.ghcr")" = "$asked" ]
         else
             [[ "$output" == *"::warning::GHCR package page has no download total where expected for: alpha beta gamma"* ]]
             [ "$(sort -u "$TEST_TEMP_DIR/output")" = "ghcr_page_changed=true" ]
@@ -488,7 +492,8 @@ EOF
 
     FAKE_GHCR=mixed run env -u GITHUB_OUTPUT bash -c 'cd "$1" && ./scripts/snapshot-stats.sh' _ "$TEST_REPO"
     [ "$status" -eq 0 ]
-    [ "$(grep -o 'for: .*' <<<"$output")" = $'for: beta\nfor: gamma' ]
+    [ "$(grep '^::warning::' <<<"$output")" = "::warning::GHCR package page unavailable, no download count recorded today for: beta
+::warning::GHCR package page has no download total where expected for: gamma" ]
     jq -s -e 'map([.container, .pull_count, .star_count, (if has("ghcr_downloads") then .ghcr_downloads else "absent" end)]) ==
         [["alpha", 600, 6, 434369], ["beta", 700, 7, "absent"], ["gamma", 800, 8, "absent"]]' \
         "$TEST_REPO/stats/dockerhub-pull-history.jsonl" >/dev/null
