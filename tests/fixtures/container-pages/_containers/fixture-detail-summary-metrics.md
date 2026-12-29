@@ -6,6 +6,8 @@ current_version_confirmed: true
 github_username: fixture-owner
 dockerhub_username: fixture-owner
 has_variants: true
+pull_count_formatted: "328.7K"
+ghcr_downloads_formatted: "434.3K"
 build_digest: per-variant
 versions:
   - tag: summary-metrics

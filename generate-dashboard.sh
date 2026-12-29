@@ -1245,7 +1245,8 @@ format_number() {
     fi
 }
 
-# Cached Docker Hub pull-count trend data, keyed by container name.
+# Cached daily download history, keyed by container name: Docker Hub pull
+# counts, with the GHCR download total on the days it was recorded.
 declare -g DOCKERHUB_PULL_TRENDS_CACHE=""
 
 load_dockerhub_pull_trends() {
@@ -1271,6 +1272,7 @@ load_dockerhub_pull_trends() {
           | (.pull_count | tonumber?) as $pull_count
           | select($pull_count != null)
           | {date: .date, container: .container, pull_count: $pull_count}
+            + (if (.ghcr_downloads? | type) == "number" then {ghcr_downloads} else {} end)
         ] as $rows
         | reduce $rows[] as $row ({}; .[$row.container + "\u0000" + $row.date] = $row)
         | [.[]]
@@ -1278,7 +1280,7 @@ load_dockerhub_pull_trends() {
         | group_by(.container)
         | map({
             key: .[0].container,
-            value: (.[-30:] | map({date, pull_count}))
+            value: (.[-30:] | map(del(.container)))
           })
         | from_entries
     ' "$history_file" 2>/dev/null || echo "{}")
@@ -1737,6 +1739,14 @@ generate_data() {
         pull_count_formatted=$(format_number "$pull_count")
         pull_trend_json=$(get_dockerhub_pull_trend "$container")
 
+        # GHCR downloads: latest total recorded in the last 30 snapshots, or
+        # empty when there is none (never 0, which would read as "no downloads").
+        local ghcr_downloads ghcr_downloads_formatted=""
+        ghcr_downloads=$(jq -r '[.[].ghcr_downloads | numbers] | last // empty' <<< "$pull_trend_json")
+        if [[ -n "$ghcr_downloads" ]]; then
+            ghcr_downloads_formatted=$(format_number "$ghcr_downloads")
+        fi
+
         # Get image sizes (only if published)
         local sizes_amd64="" sizes_arm64=""
         if [[ "$current_version_confirmed" == "true" ]]; then
@@ -1780,6 +1790,7 @@ generate_data() {
             DH="$([[ "$current_version_confirmed" == "true" ]] && printf 'docker.io/oorabona/%s:%s' "$container" "$current_version")" \
             BD="$build_digest" BI="$base_image" \
             PC="$pull_count" PCF="$pull_count_formatted" SC2="$star_count" \
+            GD="$ghcr_downloads" GDF="$ghcr_downloads_formatted" \
             SA="$sizes_amd64" SR="$sizes_arm64" \
             yq -n -o json '
                 .name = strenv(NAME) |
@@ -1791,6 +1802,7 @@ generate_data() {
                 .build_digest = strenv(BD) | .base_image = strenv(BI) |
                 .github_username = "oorabona" | .dockerhub_username = "oorabona" |
                 .pull_count = strenv(PC) | .pull_count_formatted = strenv(PCF) | .star_count = strenv(SC2) |
+                .ghcr_downloads = strenv(GD) | .ghcr_downloads_formatted = strenv(GDF) |
                 .size_amd64 = strenv(SA) | .size_arm64 = strenv(SR)
             ')
         container_json=$(echo "$container_json" | jq \

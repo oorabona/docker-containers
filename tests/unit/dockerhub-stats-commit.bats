@@ -1722,3 +1722,21 @@ configure_second_wait_timeout() {
     non_comment_lines="$(grep -v '^\s*#' "$SCRIPTS_DIR/commit-stats-snapshot.sh")"
     [[ "$non_comment_lines" != *'GITHUB_TOKEN'* ]]
 }
+
+@test "commit-stats-snapshot keeps valid GHCR counts and drops invalid ones without losing the row" {
+    candidate_file="$TEST_TEMP_DIR/candidate.jsonl"
+    day=10
+    for value in 434369 0 '"<b>1</b>"' -1 1.5 null; do
+        printf '{"ts":"2026-07-%s","date":"2026-07-%s","container":"alpha","pull_count":%s,"star_count":1,"source":"dockerhub","ghcr_downloads":%s}\n' \
+            "${day}T07:00:00Z" "$day" "$day" "$value" >> "$candidate_file"
+        day=$((day + 1))
+    done
+    : > "$TEST_REPO/stats/dockerhub-pull-history.jsonl"
+    export CANDIDATE_SOURCE_FILE="$candidate_file"
+
+    run bash -c 'cd "$1" && ./scripts/commit-stats-snapshot.sh' _ "$TEST_REPO"
+    [ "$status" -eq 0 ]
+    jq -s -e 'all(.star_count == 1 and .container == "alpha" and .source == "dockerhub") and map([.pull_count, (if has("ghcr_downloads") then .ghcr_downloads else "absent" end)]) ==
+        [[10, 434369], [11, 0], [12, "absent"], [13, "absent"], [14, "absent"], [15, "absent"]]' \
+        "$FAKE_GIT_STATE/head_stats" >/dev/null
+}

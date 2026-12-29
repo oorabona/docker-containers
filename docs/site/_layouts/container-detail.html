@@ -266,7 +266,7 @@
           <section id="container-stats" class="stats-strip" aria-label="Container statistics">
             {%- if page.pull_count_formatted or page.pull_count -%}
             <div class="stat">
-              <span class="eyebrow">PULLS</span>
+              <span class="eyebrow">DOCKER HUB PULLS</span>
               <span class="value">
                 {{ page.pull_count_formatted | default: page.pull_count | default: "0" }}
                 {%- if page.pull_trend_svg_points -%}
@@ -291,6 +291,12 @@
                   </svg>
                 {%- endif -%}
               </span>
+            </div>
+            {%- endif -%}
+            {%- if page.ghcr_downloads_formatted and page.ghcr_downloads_formatted != "" -%}
+            <div class="stat">
+              <span class="eyebrow">GHCR DOWNLOADS</span>
+              <span class="value">{{ page.ghcr_downloads_formatted }}</span>
             </div>
             {%- endif -%}
             {%- if page.star_count -%}
