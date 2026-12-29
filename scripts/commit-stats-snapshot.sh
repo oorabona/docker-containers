@@ -165,6 +165,7 @@ JQ_STATS_HELPERS='
           and $obj.source? == "dockerhub"
           and ($obj.pull_count? | nonnegative_integer)
           and ($obj.star_count? | nonnegative_integer)
+          and (($obj | has("ghcr_downloads") | not) or ($obj.ghcr_downloads | nonnegative_integer))
         then
           $obj
         else

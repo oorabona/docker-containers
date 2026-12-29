@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Daily snapshot of pull/star counts per container from Docker Hub.
+# Daily snapshot of download counts per container: pulls and stars from Docker
+# Hub, plus the download total of the matching GHCR package.
 # Appends to stats/dockerhub-pull-history.jsonl (idempotent per day).
 #
 # Usage: ./scripts/snapshot-stats.sh [namespace]
@@ -13,7 +14,12 @@
 # while reporting success for D+1.
 #
 # JSONL line shape:
-#   {"ts":"<ISO8601>","date":"YYYY-MM-DD","container":"<name>","pull_count":<n>,"star_count":<n>,"source":"dockerhub"}
+#   {"ts":"<ISO8601>","date":"YYYY-MM-DD","container":"<name>","pull_count":<n>,"star_count":<n>,"source":"dockerhub","ghcr_downloads":<n>}
+#   "ghcr_downloads" is absent on a day its count could not be read; it is never
+#   written as 0. That is warned about and does not fail this script. When GitHub
+#   answered but the count was not where expected, ghcr_page_changed=true
+#   is also written to GITHUB_OUTPUT, and the workflow fails once the rows are
+#   persisted.
 
 set -euo pipefail
 
@@ -225,9 +231,28 @@ if ! load_today_snapshot_keys; then
   exit 1
 fi
 
+# GitHub has no API for package downloads; the exact total is only on the
+# public package page. Prints it; returns 1 when GitHub is unavailable or
+# refuses for now, and 2 when it answered (a 404 included) without exactly one
+# such number, so that a changed page leaves a gap instead of a wrong count.
+fetch_ghcr_downloads() {
+  local container="$1" page count
+  page=$(curl -s --max-time 10 --retry 1 -w '\n%{http_code}' \
+    "https://github.com/$NAMESPACE/docker-containers/pkgs/container/$container" 2>/dev/null) || return 1
+  case "${page##*$'\n'}" in
+    000 | 403 | 429 | 5??) return 1 ;;
+  esac
+  count=$(printf '%s' "$page" | tr '\n' ' ' \
+    | grep -oP 'Total downloads</span>\s*<h3 title="\K[0-9]+(?=")') || return 2
+  [[ "$count" =~ ^[0-9]+$ ]] || return 2
+  printf '%s\n' "$count"
+}
+
 snapshotted=0
 skipped=0
 failed=0
+ghcr_missing=()
+ghcr_changed=()
 
 container_list_file=$(mktemp "${TMPDIR:-/tmp}/snapshot-stats-containers.XXXXXX") || {
   echo "::error::Could not create container enumeration file in ${TMPDIR:-/tmp}" >&2
@@ -307,13 +332,26 @@ for container in "${containers[@]}"; do
 
   IFS=$'\t' read -r pull_count star_count <<< "$counts_tsv"
 
+  ghcr_status=0
+  ghcr_downloads=$(fetch_ghcr_downloads "$container") || ghcr_status=$?
+  if [[ "$ghcr_status" -ne 0 ]]; then
+    ghcr_downloads=null
+    if [[ "$ghcr_status" -eq 2 ]]; then
+      ghcr_changed+=("$container")
+    else
+      ghcr_missing+=("$container")
+    fi
+  fi
+
   if jq -nc \
       --arg ts "$ts" \
       --arg date "$today" \
       --arg container "$container" \
       --argjson pull_count "$pull_count" \
       --argjson star_count "$star_count" \
-      '{ts: $ts, date: $date, container: $container, pull_count: $pull_count, star_count: $star_count, source: "dockerhub"}' \
+      --argjson ghcr_downloads "$ghcr_downloads" \
+      '{ts: $ts, date: $date, container: $container, pull_count: $pull_count, star_count: $star_count, source: "dockerhub"}
+        + (if $ghcr_downloads == null then {} else {ghcr_downloads: $ghcr_downloads} end)' \
       >> "$STATS_FILE"; then
     :
   else
@@ -330,6 +368,16 @@ total=0
 [[ -f "$STATS_FILE" ]] && total=$(wc -l < "$STATS_FILE")
 
 log_info "Stats snapshot: $snapshotted new, $skipped already-today, $failed failed (total entries: $total)"
+
+if [[ "${#ghcr_missing[@]}" -gt 0 ]]; then
+  echo "::warning::GHCR package page unavailable, no download count recorded today for: ${ghcr_missing[*]}" >&2
+fi
+if [[ "${#ghcr_changed[@]}" -gt 0 ]]; then
+  echo "::warning::GHCR package page has no download total where expected for: ${ghcr_changed[*]}" >&2
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "ghcr_page_changed=true" >> "$GITHUB_OUTPUT"
+  fi
+fi
 
 if [[ "$failed" -gt 0 ]]; then
   exit 1

@@ -773,7 +773,7 @@ EOF
     [ -n "$gate_line" ]
     [ "$gate_line" -lt "$svg_line" ]
 
-    pulls_block=$(sed -n '/<span class="eyebrow">PULLS<\/span>/,/^\s*<\/div>\s*$/p' "$layout")
+    pulls_block=$(sed -n '/<span class="eyebrow">DOCKER HUB PULLS<\/span>/,/^\s*<\/div>\s*$/p' "$layout")
 
     # #876 root cause: SVG point coordinates were computed inside a Liquid
     # {% for %} loop, using {% unless forloop.last %} to emit a separator
@@ -798,4 +798,37 @@ EOF
     # never rebuilt as a Liquid loop.
     grep -q 'if page.pull_trend_svg_dots' <<< "$pulls_block"
     grep -q '{{ page.pull_trend_svg_dots }}' <<< "$pulls_block"
+}
+
+@test "GHCR downloads show the latest recorded total, skipping days without one" {
+    make_fixture_container widget
+    cat > "$TEST_DIR/stats/dockerhub-pull-history.jsonl" <<'EOF'
+{"date":"2026-12-28","container":"widget","pull_count":100,"ghcr_downloads":433000}
+{"date":"2026-12-29","container":"widget","pull_count":110,"ghcr_downloads":434369}
+{"date":"2026-12-30","container":"widget","pull_count":120}
+EOF
+    reset_trend_cache
+    capture_container_page
+
+    generate_data >/dev/null
+
+    jq -e '.ghcr_downloads == "434369" and .ghcr_downloads_formatted == "434.3K" and .pull_count == "120"' \
+        "$TEST_DIR/captured-widget.json" >/dev/null
+}
+
+@test "GHCR downloads stay empty, not zero, when no total was recorded in the last 30 snapshots" {
+    make_fixture_container widget
+    {
+        echo '{"date":"2026-10-31","container":"widget","pull_count":1,"ghcr_downloads":434369}'
+        for day in $(seq -w 1 30); do
+            echo "{\"date\":\"2026-11-${day}\",\"container\":\"widget\",\"pull_count\":100}"
+        done
+    } > "$TEST_DIR/stats/dockerhub-pull-history.jsonl"
+    reset_trend_cache
+    capture_container_page
+
+    generate_data >/dev/null
+
+    jq -e '.ghcr_downloads == "" and .ghcr_downloads_formatted == ""' \
+        "$TEST_DIR/captured-widget.json" >/dev/null
 }

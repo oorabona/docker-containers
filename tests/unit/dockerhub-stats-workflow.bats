@@ -324,3 +324,15 @@ extract_step_run() {
     [[ "$detect" == *"previous_filename"* ]]
     [[ "$detect" == *"-lt 3000"* ]]
 }
+
+@test "update-dashboard fails on a changed GHCR page only after persisting the stats" {
+    run yq -r '.jobs.collect-stats-snapshot.outputs.ghcr_page_changed' "$UPDATE_DASHBOARD_YAML"
+    [ "$output" = '${{ steps.collect.outputs.ghcr_page_changed }}' ]
+
+    # The collect job must not carry the failure: commit-stats-snapshot only
+    # runs when it succeeded.
+    run yq -r '[.jobs.commit-stats-snapshot.steps[].name] | .[-1]' "$UPDATE_DASHBOARD_YAML"
+    [ "$output" = "Fail if the GHCR package page changed" ]
+    run yq -r '.jobs.commit-stats-snapshot.steps[-1].if' "$UPDATE_DASHBOARD_YAML"
+    [ "$output" = "\${{ !cancelled() && needs.collect-stats-snapshot.outputs.ghcr_page_changed == 'true' }}" ]
+}

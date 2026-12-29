@@ -1722,3 +1722,20 @@ configure_second_wait_timeout() {
     non_comment_lines="$(grep -v '^\s*#' "$SCRIPTS_DIR/commit-stats-snapshot.sh")"
     [[ "$non_comment_lines" != *'GITHUB_TOKEN'* ]]
 }
+
+@test "commit-stats-snapshot keeps a valid GHCR count and drops rows with an invalid one" {
+    candidate_file="$TEST_TEMP_DIR/candidate.jsonl"
+    printf '%s\n' \
+        '{"ts":"2026-07-12T07:00:00Z","date":"2026-07-12","container":"alpha","pull_count":42,"star_count":1,"source":"dockerhub","ghcr_downloads":434369}' \
+        '{"ts":"2026-07-13T07:00:00Z","date":"2026-07-13","container":"alpha","pull_count":43,"star_count":1,"source":"dockerhub","ghcr_downloads":"<b>1</b>"}' \
+        '{"ts":"2026-07-14T07:00:00Z","date":"2026-07-14","container":"alpha","pull_count":44,"star_count":1,"source":"dockerhub","ghcr_downloads":-1}' \
+        '{"ts":"2026-07-15T07:00:00Z","date":"2026-07-15","container":"alpha","pull_count":45,"star_count":1,"source":"dockerhub","ghcr_downloads":null}' \
+        > "$candidate_file"
+    : > "$TEST_REPO/stats/dockerhub-pull-history.jsonl"
+    export CANDIDATE_SOURCE_FILE="$candidate_file"
+
+    run bash -c 'cd "$1" && ./scripts/commit-stats-snapshot.sh' _ "$TEST_REPO"
+    [ "$status" -eq 0 ]
+    jq -s -e 'length == 1 and .[0].pull_count == 42 and .[0].ghcr_downloads == 434369' \
+        "$FAKE_GIT_STATE/head_stats" >/dev/null
+}

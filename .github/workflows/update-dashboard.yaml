@@ -545,8 +545,8 @@ jobs:
       # DIFFERENT pull_count for today than what commit-stats-snapshot later
       # persists to git (two independent Docker Hub fetches, no ordering
       # guarantee between them) — a real inconsistency, not just staleness.
-      # Current-count display is unaffected: it's a separate live API call
-      # (get_dockerhub_stats), not sourced from this file at all.
+      # The current Docker Hub count is unaffected: it's a separate live API
+      # call (get_dockerhub_stats). The GHCR count does come from this file.
 
       - name: Audit base image cache coverage (non-blocking)
         run: |
@@ -759,6 +759,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       still_missing: ${{ steps.collect.outputs.still_missing }}
+      ghcr_page_changed: ${{ steps.collect.outputs.ghcr_page_changed }}
     # Serialize only collection. GitHub Actions keeps at most one pending job
     # per group; if a newer trigger drops an older pending collect job, that
     # dropped job has not fetched Docker Hub or uploaded an artifact yet, so
@@ -931,6 +932,13 @@ jobs:
             "::error::Stats snapshot did not fully persist this run " \
             "(collection still_missing=${COLLECT_STILL_MISSING}, reconciled still_missing=${RECONCILED_STILL_MISSING}, " \
             "persist persisted=${PERSISTED}) — another same-day trigger may still cover it"
+          exit 1
+
+      # Last on purpose: the Docker Hub counts are already persisted by now.
+      - name: Fail if the GHCR package page changed
+        if: ${{ !cancelled() && needs.collect-stats-snapshot.outputs.ghcr_page_changed == 'true' }}
+        run: |
+          echo "::error::GitHub answered without the download total where expected; adapt fetch_ghcr_downloads in scripts/snapshot-stats.sh"
           exit 1
 
   # Deployment job - only deploy from main/master branch or manual dispatch
