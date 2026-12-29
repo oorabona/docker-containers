@@ -325,7 +325,7 @@ extract_step_run() {
     [[ "$detect" == *"-lt 3000"* ]]
 }
 
-@test "update-dashboard fails on a changed GHCR page only after persisting the stats" {
+@test "update-dashboard ends the commit job with a failing step wired to a changed GHCR page" {
     run yq -r '.jobs.collect-stats-snapshot.outputs.ghcr_page_changed' "$UPDATE_DASHBOARD_YAML"
     [ "$output" = '${{ steps.collect.outputs.ghcr_page_changed }}' ]
 
@@ -334,5 +334,10 @@ extract_step_run() {
     run yq -r '[.jobs.commit-stats-snapshot.steps[].name] | .[-1]' "$UPDATE_DASHBOARD_YAML"
     [ "$output" = "Fail if the GHCR package page changed" ]
     run yq -r '.jobs.commit-stats-snapshot.steps[-1].if' "$UPDATE_DASHBOARD_YAML"
-    [ "$output" = "\${{ !cancelled() && needs.collect-stats-snapshot.outputs.ghcr_page_changed == 'true' }}" ]
+    [ "$output" = "needs.collect-stats-snapshot.outputs.ghcr_page_changed == 'true'" ]
+
+    step=$(yq -r '.jobs.commit-stats-snapshot.steps[-1].run' "$UPDATE_DASHBOARD_YAML")
+    run bash -e -c "$step"
+    [ "$status" -eq 1 ]
+    [[ "$output" == "::error::"* ]]
 }

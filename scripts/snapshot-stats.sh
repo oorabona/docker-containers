@@ -15,8 +15,8 @@
 #
 # JSONL line shape:
 #   {"ts":"<ISO8601>","date":"YYYY-MM-DD","container":"<name>","pull_count":<n>,"star_count":<n>,"source":"dockerhub","ghcr_downloads":<n>}
-#   "ghcr_downloads" is absent on a day its count could not be read; it is never
-#   written as 0. That is warned about and does not fail this script. When GitHub
+#   "ghcr_downloads" is absent on a day its count could not be read; a 0 is a
+#   total GitHub reported. A missing count is warned about and does not fail this script. When GitHub
 #   answered but the count was not where expected, ghcr_page_changed=true
 #   is also written to GITHUB_OUTPUT, and the workflow fails once the rows are
 #   persisted.
@@ -232,15 +232,18 @@ if ! load_today_snapshot_keys; then
 fi
 
 # GitHub has no API for package downloads; the exact total is only on the
-# public package page. Prints it; returns 1 when GitHub is unavailable or
-# refuses for now, and 2 when it answered (a 404 included) without exactly one
-# such number, so that a changed page leaves a gap instead of a wrong count.
+# public package page. Prints it; returns 2 when the page moved or does not
+# carry exactly one such number, so that a changed page leaves a gap instead of
+# a wrong count, and 1 on any other failure to get it.
+# No --retry: curl would append the second body to a partial first one.
 fetch_ghcr_downloads() {
   local container="$1" page count
-  page=$(curl -s --max-time 10 --retry 1 -w '\n%{http_code}' \
+  page=$(curl -s --max-time 10 -w '\n%{http_code}' \
     "https://github.com/$NAMESPACE/docker-containers/pkgs/container/$container" 2>/dev/null) || return 1
   case "${page##*$'\n'}" in
-    000 | 403 | 429 | 5??) return 1 ;;
+    200) ;;
+    3?? | 404 | 410) return 2 ;;
+    *) return 1 ;;
   esac
   count=$(printf '%s' "$page" | tr '\n' ' ' \
     | grep -oP 'Total downloads</span>\s*<h3 title="\K[0-9]+(?=")') || return 2
@@ -338,6 +341,11 @@ for container in "${containers[@]}"; do
     ghcr_downloads=null
     if [[ "$ghcr_status" -eq 2 ]]; then
       ghcr_changed+=("$container")
+      # Now rather than after the loop: a later failure would make the retry
+      # skip this container's row and lose the signal.
+      if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+        echo "ghcr_page_changed=true" >> "$GITHUB_OUTPUT"
+      fi
     else
       ghcr_missing+=("$container")
     fi
@@ -374,9 +382,6 @@ if [[ "${#ghcr_missing[@]}" -gt 0 ]]; then
 fi
 if [[ "${#ghcr_changed[@]}" -gt 0 ]]; then
   echo "::warning::GHCR package page has no download total where expected for: ${ghcr_changed[*]}" >&2
-  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    echo "ghcr_page_changed=true" >> "$GITHUB_OUTPUT"
-  fi
 fi
 
 if [[ "$failed" -gt 0 ]]; then

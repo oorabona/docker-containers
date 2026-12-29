@@ -934,9 +934,9 @@ jobs:
             "persist persisted=${PERSISTED}) — another same-day trigger may still cover it"
           exit 1
 
-      # Last on purpose: the Docker Hub counts are already persisted by now.
+      # Last on purpose: it only runs once the counts are persisted.
       - name: Fail if the GHCR package page changed
-        if: ${{ !cancelled() && needs.collect-stats-snapshot.outputs.ghcr_page_changed == 'true' }}
+        if: needs.collect-stats-snapshot.outputs.ghcr_page_changed == 'true'
         run: |
           echo "::error::GitHub answered without the download total where expected; adapt fetch_ghcr_downloads in scripts/snapshot-stats.sh"
           exit 1

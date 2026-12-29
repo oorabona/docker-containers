@@ -41,14 +41,17 @@ container="${container##*/}"
 if [[ "$url" == "https://github.com/oorabona/docker-containers/pkgs/container/"* ]]; then
   case "${FAKE_GHCR:-ok}" in
     down) exit 28 ;;
-    unavailable) printf '<html>Unicorn!</html>\n503'; exit 0 ;;
-    moved) printf '<html>Not Found</html>\n404'; exit 0 ;;
+    403 | 404 | 408 | 429 | 503) printf '<html>%s</html>\n%s' "$FAKE_GHCR" "$FAKE_GHCR"; exit 0 ;;
+    mixed) [[ "$container" != beta ]] || { printf '<html></html>\n503'; exit 0; }
+           [[ "$container" != gamma ]] || { printf '<html></html>\n200'; exit 0; } ;;
+    partial) printf '<span>Total downloads</span> <h3 title="434 369">434K</h3>\n200'; exit 0 ;;
     changed) printf '<span>Downloads</span>\n<h3 title="434369">434K</h3>\n\n200'; exit 0 ;;
     twice) printf '<span>Total downloads</span> <h3 title="1">1</h3><span>Total downloads</span> <h3 title="2">2</h3>\n200'; exit 0 ;;
   esac
   # Same shape as the public package page: a line break between the two
   # elements, the exact total in the attribute, a rounded one in the text.
-  printf '<span class="d-block">Total downloads</span>\n            <h3 title="434369">434K</h3>\n\n200'
+  declare -A totals=([alpha]=434369 [beta]=0 [gamma]=27001)
+  printf '<span class="d-block">Total downloads</span>\n            <h3 title="%s">434K</h3>\n\n200' "${totals[$container]}"
   exit 0
 fi
 echo "$container" >> "$CURL_LOG"
@@ -445,15 +448,18 @@ EOF
 @test "snapshot-stats records the exact GHCR download total beside the Docker Hub counts" {
     rm "$TEST_REPO/.build-lineage/stats-history.jsonl"
 
-    run bash -c 'cd "$1" && ./scripts/snapshot-stats.sh' _ "$TEST_REPO"
+    : > "$TEST_TEMP_DIR/output"
+    GITHUB_OUTPUT="$TEST_TEMP_DIR/output" run bash -c 'cd "$1" && ./scripts/snapshot-stats.sh' _ "$TEST_REPO"
     [ "$status" -eq 0 ]
     [[ "$output" != *"::warning::"* ]]
-    jq -s -e 'length == 3 and all(.ghcr_downloads == 434369) and map(.pull_count) == [600, 700, 800]' \
+    [ ! -s "$TEST_TEMP_DIR/output" ]
+    jq -s -e 'map([.container, .pull_count, .star_count, .ghcr_downloads]) ==
+        [["alpha", 600, 6, 434369], ["beta", 700, 7, 0], ["gamma", 800, 8, 27001]]' \
         "$TEST_REPO/stats/dockerhub-pull-history.jsonl" >/dev/null
 }
 
 @test "snapshot-stats keeps the Docker Hub rows, without a GHCR zero, and signals only a changed page" {
-    for mode in down unavailable changed moved twice; do
+    for mode in down 403 408 429 503 404 changed partial twice; do
         rm -f "$TEST_REPO/.build-lineage/stats-history.jsonl" "$TEST_REPO/stats/dockerhub-pull-history.jsonl"
         : > "$TEST_TEMP_DIR/output"
 
@@ -462,12 +468,24 @@ EOF
         [ "$status" -eq 0 ]
         jq -s -e 'length == 3 and all(has("ghcr_downloads") | not) and map(.pull_count) == [600, 700, 800]' \
             "$TEST_REPO/stats/dockerhub-pull-history.jsonl" >/dev/null
-        if [ "$mode" = down ] || [ "$mode" = unavailable ]; then
+        if [[ "$mode" =~ ^(down|403|408|429|503)$ ]]; then
             [[ "$output" == *"::warning::GHCR package page unavailable, no download count recorded today for: alpha beta gamma"* ]]
             [ ! -s "$TEST_TEMP_DIR/output" ]
         else
             [[ "$output" == *"::warning::GHCR package page has no download total where expected for: alpha beta gamma"* ]]
-            [ "$(cat "$TEST_TEMP_DIR/output")" = "ghcr_page_changed=true" ]
+            [ "$(sort -u "$TEST_TEMP_DIR/output")" = "ghcr_page_changed=true" ]
         fi
     done
+}
+
+@test "snapshot-stats keeps each GHCR result with its own container in a mixed run" {
+    rm "$TEST_REPO/.build-lineage/stats-history.jsonl"
+
+    FAKE_GHCR=mixed run env -u GITHUB_OUTPUT bash -c 'cd "$1" && ./scripts/snapshot-stats.sh' _ "$TEST_REPO"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no download count recorded today for: beta"* ]]
+    [[ "$output" == *"no download total where expected for: gamma"* ]]
+    jq -s -e 'map([.container, .pull_count, .star_count, .ghcr_downloads]) ==
+        [["alpha", 600, 6, 434369], ["beta", 700, 7, null], ["gamma", 800, 8, null]]' \
+        "$TEST_REPO/stats/dockerhub-pull-history.jsonl" >/dev/null
 }

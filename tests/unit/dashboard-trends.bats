@@ -800,10 +800,10 @@ EOF
     grep -q '{{ page.pull_trend_svg_dots }}' <<< "$pulls_block"
 }
 
-@test "GHCR downloads show the latest recorded total, skipping days without one" {
+@test "generate_data emits the latest recorded GHCR total, skipping days without one" {
     make_fixture_container widget
     cat > "$TEST_DIR/stats/dockerhub-pull-history.jsonl" <<'EOF'
-{"date":"2026-12-28","container":"widget","pull_count":100,"ghcr_downloads":433000}
+{"date":"2026-12-28","container":"widget","pull_count":100,"ghcr_downloads":500000}
 {"date":"2026-12-29","container":"widget","pull_count":110,"ghcr_downloads":434369}
 {"date":"2026-12-30","container":"widget","pull_count":120}
 EOF
@@ -816,7 +816,7 @@ EOF
         "$TEST_DIR/captured-widget.json" >/dev/null
 }
 
-@test "GHCR downloads stay empty, not zero, when no total was recorded in the last 30 snapshots" {
+@test "generate_data emits an empty GHCR total, not zero, when no total was recorded in the last 30 snapshots" {
     make_fixture_container widget
     {
         echo '{"date":"2026-10-31","container":"widget","pull_count":1,"ghcr_downloads":434369}'

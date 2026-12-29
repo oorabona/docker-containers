@@ -316,6 +316,22 @@ assert_absent_metric_element() {
   fi
 }
 
+# Visible text of a page on one line, single-spaced.
+flat_text() {
+  python3 "${EXTRACTOR}" text "$1" | tr -s '[:space:]' ' '
+}
+
+for container in fixture-detail-summary-metrics fixture-detail-summary-no-changes; do
+  PAGE="${SITE_DIR}/container/${container}/index.html"
+  stats_text=$(flat_text "${PAGE}") || fail 'could not extract page text'
+  [[ ${stats_text} == *'DOCKER HUB PULLS 328.7K '* ]] || fail 'Docker Hub pulls are not shown'
+  if [[ ${container} == fixture-detail-summary-metrics ]]; then
+    [[ ${stats_text} == *'GHCR DOWNLOADS 434.3K '* ]] || fail 'GHCR downloads are not shown'
+  else
+    [[ ${stats_text} != *'GHCR DOWNLOADS'* ]] || fail 'GHCR downloads are shown without a recorded total'
+  fi
+done
+
 assert_page fixture-first-empty-later-evidence retained-evidence-alpine evidenced 2026-09-12 0 1 0 0 0 pending retained-evidence-sibling
 assert_selected_image_consumers fixture-first-empty-later-evidence retained-evidence-alpine current-without-variant retained-evidence alpine
 assert_variant_action_bar_options fixture-first-empty-later-evidence current-without-variant retained-evidence alpine,sibling
@@ -357,6 +373,8 @@ dashboard_trivy_label=$(python3 "${EXTRACTOR}" attribute aria-label --class trus
 
 dashboard_text=$(python3 "${EXTRACTOR}" text "${DASHBOARD_PAGE}") \
   || fail 'could not extract dashboard text'
+[[ $(flat_text "${DASHBOARD_PAGE}") == *'Hub 328.7K · GHCR 434.3K'* ]] \
+  || fail 'dashboard card does not show both download counts'
 if grep -Eq '🛡[[:space:]]*[0-9]' <<<"${dashboard_text}"; then
   classify_grep_status 0 'dashboard Trivy badge renders a severity count for an unrecognized evidence source' absent
 else
