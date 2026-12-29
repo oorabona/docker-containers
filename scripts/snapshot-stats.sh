@@ -16,10 +16,10 @@
 # JSONL line shape:
 #   {"ts":"<ISO8601>","date":"YYYY-MM-DD","container":"<name>","pull_count":<n>,"star_count":<n>,"source":"dockerhub","ghcr_downloads":<n>}
 #   "ghcr_downloads" is absent on a day its count could not be read; a 0 is a
-#   total GitHub reported. A missing count is warned about and does not fail this script. When GitHub
-#   answered but the count was not where expected, ghcr_page_changed=true
-#   is also written to GITHUB_OUTPUT, and the workflow fails once the rows are
-#   persisted.
+#   total GitHub reported. A missing count is warned about and does not fail
+#   this script. When the page moved or the count was not where expected,
+#   ghcr_page_changed=true is also written to GITHUB_OUTPUT, and the workflow
+#   fails once the rows are persisted.
 
 set -euo pipefail
 
@@ -246,7 +246,7 @@ fetch_ghcr_downloads() {
     *) return 1 ;;
   esac
   count=$(printf '%s' "$page" | tr '\n' ' ' \
-    | grep -oP 'Total downloads</span>\s*<h3 title="\K[0-9]+(?=")') || return 2
+    | grep -oP '>Total downloads</span>\s*<h3 title="\K[0-9]+(?=")') || return 2
   [[ "$count" =~ ^[0-9]+$ ]] || return 2
   printf '%s\n' "$count"
 }
@@ -335,8 +335,13 @@ for container in "${containers[@]}"; do
 
   IFS=$'\t' read -r pull_count star_count <<< "$counts_tsv"
 
-  ghcr_status=0
-  ghcr_downloads=$(fetch_ghcr_downloads "$container") || ghcr_status=$?
+  # Two failures mean an outage: stop asking, so that waiting for GitHub does
+  # not use up the job's time and lose the Docker Hub counts.
+  ghcr_status=1
+  if [[ "${#ghcr_missing[@]}" -lt 2 ]]; then
+    ghcr_status=0
+    ghcr_downloads=$(fetch_ghcr_downloads "$container") || ghcr_status=$?
+  fi
   if [[ "$ghcr_status" -ne 0 ]]; then
     ghcr_downloads=null
     if [[ "$ghcr_status" -eq 2 ]]; then

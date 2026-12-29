@@ -1736,7 +1736,7 @@ configure_second_wait_timeout() {
 
     run bash -c 'cd "$1" && ./scripts/commit-stats-snapshot.sh' _ "$TEST_REPO"
     [ "$status" -eq 0 ]
-    jq -s -e 'map([.pull_count, (if has("ghcr_downloads") then .ghcr_downloads else "absent" end)]) ==
+    jq -s -e 'all(.star_count == 1 and .container == "alpha" and .source == "dockerhub") and map([.pull_count, (if has("ghcr_downloads") then .ghcr_downloads else "absent" end)]) ==
         [[10, 434369], [11, 0], [12, "absent"], [13, "absent"], [14, "absent"], [15, "absent"]]' \
         "$FAKE_GIT_STATE/head_stats" >/dev/null
 }

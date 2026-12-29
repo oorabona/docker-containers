@@ -39,11 +39,13 @@ url="${*: -1}"
 container="${url%/}"
 container="${container##*/}"
 if [[ "$url" == "https://github.com/oorabona/docker-containers/pkgs/container/"* ]]; then
+  echo "$container" >> "$CURL_LOG.ghcr"
   case "${FAKE_GHCR:-ok}" in
     down) exit 28 ;;
-    403 | 404 | 408 | 429 | 503) printf '<html>%s</html>\n%s' "$FAKE_GHCR" "$FAKE_GHCR"; exit 0 ;;
+    [345]??) printf '<span>Total downloads</span> <h3 title="9">9</h3>\n%s' "$FAKE_GHCR"; exit 0 ;;
     mixed) [[ "$container" != beta ]] || { printf '<html></html>\n503'; exit 0; }
            [[ "$container" != gamma ]] || { printf '<html></html>\n200'; exit 0; } ;;
+    changed_alpha) [[ "$container" != alpha ]] || { printf '<html></html>\n200'; exit 0; } ;;
     partial) printf '<span>Total downloads</span> <h3 title="434 369">434K</h3>\n200'; exit 0 ;;
     changed) printf '<span>Downloads</span>\n<h3 title="434369">434K</h3>\n\n200'; exit 0 ;;
     twice) printf '<span>Total downloads</span> <h3 title="1">1</h3><span>Total downloads</span> <h3 title="2">2</h3>\n200'; exit 0 ;;
@@ -459,9 +461,10 @@ EOF
 }
 
 @test "snapshot-stats keeps the Docker Hub rows, without a GHCR zero, and signals only a changed page" {
-    for mode in down 403 408 429 503 404 changed partial twice; do
+    for mode in down 403 408 429 503 302 404 410 changed partial twice; do
         rm -f "$TEST_REPO/.build-lineage/stats-history.jsonl" "$TEST_REPO/stats/dockerhub-pull-history.jsonl"
         : > "$TEST_TEMP_DIR/output"
+        : > "$CURL_LOG.ghcr"
 
         FAKE_GHCR="$mode" GITHUB_OUTPUT="$TEST_TEMP_DIR/output" \
             run bash -c 'cd "$1" && ./scripts/snapshot-stats.sh' _ "$TEST_REPO"
@@ -471,6 +474,8 @@ EOF
         if [[ "$mode" =~ ^(down|403|408|429|503)$ ]]; then
             [[ "$output" == *"::warning::GHCR package page unavailable, no download count recorded today for: alpha beta gamma"* ]]
             [ ! -s "$TEST_TEMP_DIR/output" ]
+            # Two failures are enough: the third container is not asked.
+            [ "$(cat "$CURL_LOG.ghcr")" = $'alpha\nbeta' ]
         else
             [[ "$output" == *"::warning::GHCR package page has no download total where expected for: alpha beta gamma"* ]]
             [ "$(sort -u "$TEST_TEMP_DIR/output")" = "ghcr_page_changed=true" ]
@@ -483,9 +488,22 @@ EOF
 
     FAKE_GHCR=mixed run env -u GITHUB_OUTPUT bash -c 'cd "$1" && ./scripts/snapshot-stats.sh' _ "$TEST_REPO"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"no download count recorded today for: beta"* ]]
-    [[ "$output" == *"no download total where expected for: gamma"* ]]
-    jq -s -e 'map([.container, .pull_count, .star_count, .ghcr_downloads]) ==
-        [["alpha", 600, 6, 434369], ["beta", 700, 7, null], ["gamma", 800, 8, null]]' \
+    [ "$(grep -o 'for: .*' <<<"$output")" = $'for: beta\nfor: gamma' ]
+    jq -s -e 'map([.container, .pull_count, .star_count, (if has("ghcr_downloads") then .ghcr_downloads else "absent" end)]) ==
+        [["alpha", 600, 6, 434369], ["beta", 700, 7, "absent"], ["gamma", 800, 8, "absent"]]' \
         "$TEST_REPO/stats/dockerhub-pull-history.jsonl" >/dev/null
+}
+
+@test "snapshot-stats keeps the changed-page signal when a later container stops the run" {
+    rm "$TEST_REPO/.build-lineage/stats-history.jsonl"
+    # beta's answer breaks the history file, so that appending its row fails.
+    sed -i 's|^  beta)  |  beta) rm -f stats/dockerhub-pull-history.jsonl; ln -s /dev/full stats/dockerhub-pull-history.jsonl; |' \
+        "$TEST_REPO/bin/curl"
+    : > "$TEST_TEMP_DIR/output"
+
+    FAKE_GHCR=changed_alpha GITHUB_OUTPUT="$TEST_TEMP_DIR/output" \
+        run bash -c 'cd "$1" && ./scripts/snapshot-stats.sh' _ "$TEST_REPO"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Could not append Docker Hub stats entry"* ]]
+    [ "$(cat "$TEST_TEMP_DIR/output")" = "ghcr_page_changed=true" ]
 }
