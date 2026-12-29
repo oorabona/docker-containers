@@ -4,12 +4,12 @@
 |-------|-------|
 | **Container** | `opentofu` |
 
-| **Version Change** | `1.13.12-alpine` → `1.13.13-alpine` |
+| **Version Change** | `1.13.13-alpine` → `1.13.14-alpine` |
 | **Change Type** | `minor` |
-| **Rebuild Date** | 2026-12-23T06:06:52Z |
+| **Rebuild Date** | 2026-12-29T06:07:11Z |
 | **Triggered By** | Upstream Monitor (automated) |
 | **Reason** | 🚀 Minor/patch version update detected |
-| **Detection Run** | [View Workflow](https://github.com/oorabona/docker-containers/actions/runs/51262322578) |
+| **Detection Run** | [View Workflow](https://github.com/oorabona/docker-containers/actions/runs/52461532149) |
 
 ## Build Status
 
