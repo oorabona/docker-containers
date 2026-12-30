@@ -23,7 +23,7 @@
 # STRICT MODE (MIRROR_STRICT=true): fail-closed on total/structural failure.
 # Returns non-zero when credentials are absent, the generator fails, no cells are
 # produced, or every attempted mirror call fails (0/<n> succeeded).  Tags already
-# identical on Docker Hub are not attempted, and are enough for success.  Partial success
+# identical on Docker Hub are not attempted; when all are, the run succeeds.  Partial success
 # (_succeeded > 0) still returns 0 — transient single-tag flakes must not red the
 # nightly cron.  Emits ::notice:: with counts on success, ::error:: on total failure.
 #
@@ -37,7 +37,7 @@
 #     the docker binary.  DOCKER="${DOCKER:-docker}" so callers can override it;
 #     bats tests set DOCKER to a logging mock script (no DRY_RUN involved).
 #
-# Requirements: bash 4+, docker (buildx imagetools), curl, jq
+# Requirements: bash 4+, docker (buildx imagetools), curl 7.84+, jq
 # shellcheck source=./logging.sh
 # shellcheck source=./variant-utils.sh
 
@@ -84,18 +84,20 @@ _mdh_any_bake_final() {
 }
 
 # _mdh_tag_digest <token-url> <manifest-url>
-# Print the digest a public tag names, or fail. HEAD, because GHCR counts a GET
-# of a manifest as a download and Docker Hub counts it against the pull limit.
+# Print the digest a public tag names, or fail on anything but a 200 with a
+# digest. HEAD, because GHCR counts a GET of a manifest as a download and
+# Docker Hub counts it against the pull limit.
 _mdh_tag_digest() {
-    local token headers digest
-    local -a curl_opts=(-fsS --connect-timeout 5 --max-time 10)
+    local token answer
+    # -q: a user's curlrc must not turn the HEAD into another request.
+    local -a curl_opts=(-q -fsS --connect-timeout 5 --max-time 10)
     token=$(curl "${curl_opts[@]}" "$1" 2>/dev/null | jq -er '.token' 2>/dev/null) || return 1
-    headers=$(curl "${curl_opts[@]}" --head -H "Authorization: Bearer ${token}" \
+    answer=$(curl "${curl_opts[@]}" --head -o /dev/null -w '%{http_code} %header{docker-content-digest}' \
+        -H "Authorization: Bearer ${token}" \
         -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
         "$2" 2>/dev/null) || return 1
-    digest=$(awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, ""); print $2 }' <<< "$headers")
-    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
-    printf '%s\n' "$digest"
+    [[ "$answer" =~ ^200\ (sha256:[0-9a-f]{64})$ ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
 # _mdh_already_mirrored <ghcr namespace> <container> <tag>
