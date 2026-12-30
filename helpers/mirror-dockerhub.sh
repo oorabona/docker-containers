@@ -14,8 +14,9 @@
 # Tag set: identical to what bake-merge-manifests.sh publishes — versioned + the
 # manifest publisher's rolling aliases, gated on is_latest_version.
 #
-# A tag whose digest is already the same on both registries is not copied: the
-# copy would change nothing, and GHCR counts its manifest reads as downloads.
+# A tag is not copied when both registries answer with the same digest for it: the
+# copy would change nothing, and GHCR counts its manifest reads as downloads. When
+# either digest cannot be read, the tag is copied.
 #
 # BEST-EFFORT (default): a failure on any individual tag emits ::warning:: and continues.
 # The function returns 0 even when individual mirrors fail — it never gates the build.
@@ -154,7 +155,8 @@ _mdh_already_mirrored() {
 #     0 always (best-effort; individual failures do not propagate)
 #   Strict mode (MIRROR_STRICT == "true"):
 #     0 — at least one tag mirrored successfully (full or partial success),
-#         or every tag already identical on Docker Hub
+#         or every tag already identical on Docker Hub, or a dry run that
+#         listed at least one tag
 #     1 — structural error (credentials absent, generator failed, no cells) or
 #         total failure (_attempted > 0 && _succeeded == 0)
 # ---------------------------------------------------------------------------

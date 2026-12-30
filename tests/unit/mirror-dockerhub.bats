@@ -44,10 +44,11 @@ exit 0
 MOCK_EOF
     chmod +x "$MOCK_DOCKER"
 
-    # Fake registries: MOCK_DIGESTS holds "<host>/<repo>:<tag> <status> <digest>"
-    # lines. A tag that is not listed answers 404; no test reaches the network.
-    # A token opens only the repository it was asked for, and a manifest is
-    # served only to a HEAD that accepts indexes.
+    # Fake registries: MOCK_DIGESTS holds "<host>/<repo>:<tag> <status> <digest>
+    # <curl exit>" lines, the last two optional. A tag that is not listed answers
+    # 404; no test reaches the network. A token opens only the repository it was
+    # asked for, and a manifest is served only to a time-limited HEAD that accepts
+    # all four manifest types, ignores curlrc and follows no redirect.
     export MOCK_DIGESTS="${TEST_LOG_DIR}/digests"
     export CURL_LOG="${TEST_LOG_DIR}/curl.log"
     : > "$MOCK_DIGESTS"
@@ -62,11 +63,35 @@ manifest='^https://(ghcr\.io|registry-1\.docker\.io)/v2/([a-z0-9/-]+)/manifests/
 if [[ "$url" =~ $ghcr ]]; then printf '{"token":"ghcr.io/%s"}' "${BASH_REMATCH[1]}"; exit 0; fi
 if [[ "$url" =~ $hub ]]; then printf '{"token":"registry-1.docker.io/%s"}' "${BASH_REMATCH[1]}"; exit 0; fi
 [[ "$url" =~ $manifest ]] || exit 3
-repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
-[[ " $* " == *" --head "* && " $* " != *" -X "* && " $* " == *"Authorization: Bearer $repo "* \
-    && "$*" == *application/vnd.oci.image.index.v1+json* ]] || exit 22
-read -r status digest < <(awk -v ref="$repo:${BASH_REMATCH[3]}" '$1 == ref { print $2, $3 }' "$MOCK_DIGESTS") || exit 22
-printf '%s %s' "$status" "$digest"
+repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" tag="${BASH_REMATCH[3]}"
+[[ "$1" == -q ]] || exit 4
+shift
+head='' auth='' accept='' format='' output='' limit=''
+while (( $# > 1 )); do
+    case "$1" in
+        -fsS) ;;
+        --head) head=1 ;;
+        --connect-timeout) shift ;;
+        --max-time) limit="$2"; shift ;;
+        -o) output="$2"; shift ;;
+        -w) format="$2"; shift ;;
+        -H) case "$2" in
+                "Authorization: "*) auth="${2#*: }" ;;
+                "Accept: "*) accept=", ${2#*: }," ;;
+                *) exit 5 ;;
+            esac; shift ;;
+        *) exit 6 ;;
+    esac
+    shift
+done
+[[ -n "$head" && -n "$limit" && "$output" == /dev/null && "$auth" == "Bearer $repo" ]] || exit 7
+for type in oci.image.index.v1 docker.distribution.manifest.list.v2 oci.image.manifest.v1 docker.distribution.manifest.v2; do
+    [[ "$accept" == *", application/vnd.${type}+json,"* ]] || exit 8
+done
+read -r status digest code < <(awk -v ref="$repo:$tag" '$1 == ref { print $2, $3, $4 }' "$MOCK_DIGESTS") || exit 22
+format="${format//'%{http_code}'/$status}"
+printf '%s' "${format//'%header{docker-content-digest}'/$digest}"
+exit "${code:-0}"
 MOCK_EOF
     chmod +x "${TEST_LOG_DIR}/curl"
     export PATH="${TEST_LOG_DIR}:${PATH}"
@@ -816,7 +841,7 @@ GEN_EOF
 # Tags already identical on Docker Hub are not copied.
 # ---------------------------------------------------------------------------
 DIGEST_A="sha256:$(printf 'a%.0s' {1..64})"
-DIGEST_B="sha256:$(printf 'b%.0s' {1..64})"
+DIGEST_B="${DIGEST_A%a}b"
 
 # One cell with two tags, 1.0 and latest.
 _use_two_tag_cell() {
@@ -846,7 +871,7 @@ _use_two_tag_cell() {
     export MIRROR_STRICT="false"
     run _run_mirror demo
     [ "$status" -eq 0 ]
-    [ "$(wc -l < "$DOCKER_LOG")" -eq 1 ]
+    [ "$(cat "$DOCKER_LOG")" = "buildx imagetools create -t docker.io/testuser/demo:latest ghcr.io/oorabona/demo:latest" ]
 }
 
 @test "MIRROR_STRICT=true with every tag already identical copies nothing and returns 0" {
@@ -881,20 +906,64 @@ _use_two_tag_cell() {
     run _run_mirror demo
     [ "$status" -eq 0 ]
     [ "$(cat "$DOCKER_LOG")" = "$copies" ]
+
+    # 1.0: the redirect comes from Docker Hub. latest: no digest on either side.
+    : > "$DOCKER_LOG"
+    printf '%s\n' \
+        "ghcr.io/oorabona/demo:1.0 200 $DIGEST_A" "registry-1.docker.io/testuser/demo:1.0 307 $DIGEST_A" \
+        "ghcr.io/oorabona/demo:latest 200" "registry-1.docker.io/testuser/demo:latest 200" > "$MOCK_DIGESTS"
+    run _run_mirror demo
+    [ "$status" -eq 0 ]
+    [ "$(cat "$DOCKER_LOG")" = "$copies" ]
+
+    # 1.0: curl fails (28, timeout) after a usable answer. latest: 63 digits.
+    : > "$DOCKER_LOG"
+    printf '%s\n' \
+        "ghcr.io/oorabona/demo:1.0 200 $DIGEST_A 28" "registry-1.docker.io/testuser/demo:1.0 200 $DIGEST_A" \
+        "ghcr.io/oorabona/demo:latest 200 ${DIGEST_A%a}" "registry-1.docker.io/testuser/demo:latest 200 ${DIGEST_A%a}" > "$MOCK_DIGESTS"
+    run _run_mirror demo
+    [ "$status" -eq 0 ]
+    [ "$(cat "$DOCKER_LOG")" = "$copies" ]
 }
 
-@test "identical tags are skipped with the tags the generator declares, without a merge verdict" {
+@test "a source outside ghcr.io is copied without comparing it to a GHCR image" {
+    _use_two_tag_cell
+    export REMOTE_CR="registry.example/oorabona"
+    printf '%s\n' \
+        "ghcr.io/oorabona/demo:1.0 200 $DIGEST_A" "registry-1.docker.io/testuser/demo:1.0 200 $DIGEST_A" > "$MOCK_DIGESTS"
+
+    run _run_mirror demo
+
+    [ "$status" -eq 0 ]
+    [ ! -s "$CURL_LOG" ]
+    grep -Fxq 'buildx imagetools create -t docker.io/testuser/demo:1.0 registry.example/oorabona/demo:1.0' "$DOCKER_LOG"
+}
+
+@test "MIRROR_STRICT=true returns 0 when one needed copy succeeds, one fails and one tag is identical" {
+    _use_two_tag_cell
+    export MIRROR_STRICT="true"
+    printf '%s\n' '{"container":"demo","tag":"1.0","published_tags":["1.0","1","latest"]}' > "$BAKE_MERGE_PUBLISHED_TAGS_FILE"
+    printf '%s\n' "ghcr.io/oorabona/demo:1.0 200 $DIGEST_A" "registry-1.docker.io/testuser/demo:1.0 200 $DIGEST_A" > "$MOCK_DIGESTS"
+    printf '#!/usr/bin/env bash\n[[ "$*" != *demo:latest ]]\n' > "$MOCK_DOCKER"
+
+    run _run_mirror demo
+
+    [ "$status" -eq 0 ]
+    grep -Fxq '::notice::mirror-dockerhub: 1/2 tags mirrored, 1 already identical' "${TEST_LOG_DIR}/run.log"
+}
+
+@test "the comparison also applies to the tags the generator declares, without a merge verdict" {
     _use_two_tag_cell
     unset BAKE_MERGE_PUBLISHED_TAGS_FILE
     export MIRROR_STRICT="true"
     printf '%s\n' \
         "ghcr.io/oorabona/demo:1.0 200 $DIGEST_A" "registry-1.docker.io/testuser/demo:1.0 200 $DIGEST_A" \
-        "ghcr.io/oorabona/demo:latest 200 $DIGEST_A" "registry-1.docker.io/testuser/demo:latest 200 $DIGEST_A" > "$MOCK_DIGESTS"
+        "ghcr.io/oorabona/demo:latest 200 $DIGEST_B" "registry-1.docker.io/testuser/demo:latest 200 $DIGEST_A" > "$MOCK_DIGESTS"
 
     run _run_mirror demo
 
     [ "$status" -eq 0 ]
-    [ ! -s "$DOCKER_LOG" ]
+    [ "$(cat "$DOCKER_LOG")" = "buildx imagetools create -t docker.io/testuser/demo:latest ghcr.io/oorabona/demo:latest" ]
 }
 
 @test "a dry run asks the registries nothing" {
