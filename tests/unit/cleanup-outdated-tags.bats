@@ -3673,7 +3673,7 @@ manifest_gets() {
     REG_MANIFEST_FAIL_DIGEST=""
     run_registry_cleanup 20261128
     [ "$status" -eq 0 ]
-    run ! registry_has_digest "$OBSOLETE"
+    run -1 registry_has_digest "$OBSOLETE"
 }
 
 @test "with the cache on, a superseded candidate whose manifest does not hash to its digest stops the package before any DELETE" {
@@ -3728,6 +3728,22 @@ manifest_gets() {
     [ -e "$CACHE_DIR/${KEPT_INDEX#sha256:}" ]
 }
 
+@test "a relative cache directory named like an option is used as a directory, and files outside it are not dropped" {
+    setup_superseded_registry
+    local outside
+    outside="$BATS_TEST_TMPDIR/$(printf 'e%.0s' {1..64})"
+    printf 'x' > "$outside"
+    touch -d '30 days ago' "$outside"
+    CACHE_DIR="-depth"
+
+    cd "$BATS_TEST_TMPDIR"
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    [ -e "$outside" ]
+    [ -e "$BATS_TEST_TMPDIR/-depth/${KEPT_INDEX#sha256:}" ]
+}
+
 @test "a cache directory that cannot be created leaves the cleanup reading from GHCR and checking what it reads" {
     setup_superseded_registry
     printf 'a file' > "$BATS_TEST_TMPDIR/file"
@@ -3749,8 +3765,8 @@ manifest_gets() {
     local steps
     steps=$(yq -o=json '.jobs.cleanup.steps' "$PROJECT_ROOT/.github/workflows/cleanup-registry.yaml")
 
-    # The three steps in order, with every field that decides whether the next
-    # run finds the manifests of this one.
+    # The declared order, conditions and parameters of the three steps; the
+    # tests above cover what the purge does with the directory.
     run jq -r '.[] | select((.uses // "" | startswith("actions/cache/")) or .id == "purge_obsolete_images")
         | (.uses // .id | split("@")[0]), .if, .["continue-on-error"],
           (.with // {dir: .env.GHCR_MANIFEST_CACHE_DIR} | to_entries[] | "\(.key)=\(.value | rtrimstr("\n"))")' <<< "$steps"

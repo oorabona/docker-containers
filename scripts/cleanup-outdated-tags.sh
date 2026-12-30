@@ -1405,6 +1405,10 @@ main() {
   if [[ $# -eq 0 ]]; then
     mapfile -t containers <<< "$containers_output"
   fi
+  # An absolute path cannot be read as an option by the commands that take it.
+  if [[ -n "${GHCR_MANIFEST_CACHE_DIR-}" && "$GHCR_MANIFEST_CACHE_DIR" != /* ]]; then
+    GHCR_MANIFEST_CACHE_DIR="$PWD/$GHCR_MANIFEST_CACHE_DIR"
+  fi
   if [[ -n "${GHCR_MANIFEST_CACHE_DIR-}" ]] && ! mkdir -p "$GHCR_MANIFEST_CACHE_DIR"; then
     echo "::warning::Could not create the manifest cache $GHCR_MANIFEST_CACHE_DIR; reading every manifest from GHCR" >&2
   fi
