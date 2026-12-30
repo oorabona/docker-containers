@@ -14,12 +14,16 @@
 # Tag set: identical to what bake-merge-manifests.sh publishes — versioned + the
 # manifest publisher's rolling aliases, gated on is_latest_version.
 #
+# A tag whose digest is already the same on both registries is not copied: the
+# copy would change nothing, and GHCR counts its manifest reads as downloads.
+#
 # BEST-EFFORT (default): a failure on any individual tag emits ::warning:: and continues.
 # The function returns 0 even when individual mirrors fail — it never gates the build.
 #
 # STRICT MODE (MIRROR_STRICT=true): fail-closed on total/structural failure.
 # Returns non-zero when credentials are absent, the generator fails, no cells are
-# produced, or every attempted mirror call fails (0/<n> succeeded).  Partial success
+# produced, or every attempted mirror call fails (0/<n> succeeded).  Tags already
+# identical on Docker Hub are not attempted, and are enough for success.  Partial success
 # (_succeeded > 0) still returns 0 — transient single-tag flakes must not red the
 # nightly cron.  Emits ::notice:: with counts on success, ::error:: on total failure.
 #
@@ -33,7 +37,7 @@
 #     the docker binary.  DOCKER="${DOCKER:-docker}" so callers can override it;
 #     bats tests set DOCKER to a logging mock script (no DRY_RUN involved).
 #
-# Requirements: bash 4+, docker (buildx imagetools), jq
+# Requirements: bash 4+, docker (buildx imagetools), curl, jq
 # shellcheck source=./logging.sh
 # shellcheck source=./variant-utils.sh
 
@@ -79,6 +83,37 @@ _mdh_any_bake_final() {
     return 1
 }
 
+# _mdh_tag_digest <token-url> <manifest-url>
+# Print the digest a public tag names, or fail. HEAD, because GHCR counts a GET
+# of a manifest as a download and Docker Hub counts it against the pull limit.
+_mdh_tag_digest() {
+    local token headers digest
+    local -a curl_opts=(-fsS --connect-timeout 5 --max-time 10)
+    token=$(curl "${curl_opts[@]}" "$1" 2>/dev/null | jq -er '.token' 2>/dev/null) || return 1
+    headers=$(curl "${curl_opts[@]}" --head -H "Authorization: Bearer ${token}" \
+        -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+        "$2" 2>/dev/null) || return 1
+    digest=$(awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, ""); print $2 }' <<< "$headers")
+    [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$digest"
+}
+
+# _mdh_already_mirrored <ghcr namespace> <container> <tag>
+# Returns 0 only when both registries answer with the same digest for the tag.
+# Any doubt (unreadable tag, private package, other registry) means "copy it".
+_mdh_already_mirrored() {
+    local source_repo="${1#ghcr.io/}/$2" target_repo="${DOCKERHUB_USERNAME}/$2" tag="$3"
+    local source_digest target_digest
+    [[ "$1" == ghcr.io/* ]] || return 1
+    source_digest=$(_mdh_tag_digest \
+        "https://ghcr.io/token?service=ghcr.io&scope=repository:${source_repo}:pull" \
+        "https://ghcr.io/v2/${source_repo}/manifests/${tag}") || return 1
+    target_digest=$(_mdh_tag_digest \
+        "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${target_repo}:pull" \
+        "https://registry-1.docker.io/v2/${target_repo}/manifests/${tag}") || return 1
+    [[ "$source_digest" == "$target_digest" ]]
+}
+
 # ---------------------------------------------------------------------------
 # mirror_to_dockerhub <container...>
 #
@@ -116,7 +151,8 @@ _mdh_any_bake_final() {
 #   Default mode (MIRROR_STRICT != "true"):
 #     0 always (best-effort; individual failures do not propagate)
 #   Strict mode (MIRROR_STRICT == "true"):
-#     0 — at least one tag mirrored successfully (full or partial success)
+#     0 — at least one tag mirrored successfully (full or partial success),
+#         or every tag already identical on Docker Hub
 #     1 — structural error (credentials absent, generator failed, no cells) or
 #         total failure (_attempted > 0 && _succeeded == 0)
 # ---------------------------------------------------------------------------
@@ -186,6 +222,7 @@ mirror_to_dockerhub() {
     local _planned=0
     local _attempted=0
     local _succeeded=0
+    local _unchanged=0
 
     local i
     for (( i=0; i<ncells; i++ )); do
@@ -272,6 +309,8 @@ mirror_to_dockerhub() {
             if [[ "${DRY_RUN:-false}" == "true" ]]; then
                 printf 'DRY-RUN: docker buildx imagetools create -t %s %s\n' \
                     "$dh_dst" "$ghcr_src" >&2
+            elif _mdh_already_mirrored "$remote_cr" "$container" "$sfx"; then
+                (( _unchanged++ )) || true
             else
                 (( _attempted++ )) || true
                 if "$DOCKER" buildx imagetools create -t "$dh_dst" "$ghcr_src" 2>&1; then
@@ -307,12 +346,12 @@ mirror_to_dockerhub() {
             return 0
         fi
         if [[ "$_attempted" -gt 0 && "$_succeeded" -eq 0 ]]; then
-            printf '::error::mirror-dockerhub: 0/%d tags mirrored — reconciliation failed\n' \
-                "$_attempted" >&2
+            printf '::error::mirror-dockerhub: 0/%d tags mirrored, %d already identical — reconciliation failed\n' \
+                "$_attempted" "$_unchanged" >&2
             return 1
         fi
-        printf '::notice::mirror-dockerhub: %d/%d tags mirrored\n' \
-            "$_succeeded" "$_attempted" >&2
+        printf '::notice::mirror-dockerhub: %d/%d tags mirrored, %d already identical\n' \
+            "$_succeeded" "$_attempted" "$_unchanged" >&2
     fi
 
     return 0

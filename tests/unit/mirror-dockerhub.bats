@@ -44,6 +44,27 @@ exit 0
 MOCK_EOF
     chmod +x "$MOCK_DOCKER"
 
+    # Fake registries: MOCK_DIGESTS holds "<host>/<repo>:<tag> <digest>" lines.
+    # A tag that is not listed answers like a 404; no test reaches the network.
+    export MOCK_DIGESTS="${TEST_LOG_DIR}/digests"
+    export CURL_LOG="${TEST_LOG_DIR}/curl.log"
+    : > "$MOCK_DIGESTS"
+    cat > "${TEST_LOG_DIR}/curl" <<'MOCK_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CURL_LOG"
+url="${!#}"
+case "$url" in
+    https://ghcr.io/token\?*|https://auth.docker.io/token\?*) printf '{"token":"t"}'; exit 0 ;;
+esac
+[[ " $* " == *" --head "* ]] || exit 22
+ref="${url#https://}"; ref="${ref/\/v2\//\/}"; ref="${ref/\/manifests\//:}"
+digest=$(awk -v ref="$ref" '$1 == ref { print $2 }' "$MOCK_DIGESTS")
+[[ -n "$digest" ]] || exit 22
+printf 'HTTP/2 200\r\nDocker-Content-Digest: %s\r\n\r\n' "$digest"
+MOCK_EOF
+    chmod +x "${TEST_LOG_DIR}/curl"
+    export PATH="${TEST_LOG_DIR}:${PATH}"
+
     # Wire the mock into the script under test
     export DOCKER="$MOCK_DOCKER"
 
@@ -783,4 +804,72 @@ GEN_EOF
     [[ "$output" == *"pg=final"* ]]
     [[ "$output" == *"deb=plain"* ]]
     [[ "$output" == *"mixed=final"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# Tags already identical on Docker Hub are not copied.
+# ---------------------------------------------------------------------------
+DIGEST_A="sha256:$(printf 'a%.0s' {1..64})"
+DIGEST_B="sha256:$(printf 'b%.0s' {1..64})"
+
+# One cell with two tags, 1.0 and latest.
+_use_two_tag_cell() {
+    export _MDH_GENERATOR_OVERRIDE="${TEST_LOG_DIR}/generator.sh"
+    export BAKE_MERGE_PUBLISHED_TAGS_FILE="${TEST_LOG_DIR}/published-tags.jsonl"
+    printf '#!/usr/bin/env bash\nprintf "%%s" '\''[{"container":"demo","tag":"1.0","is_default":true,"is_latest_version":true}]'\''\n' > "$_MDH_GENERATOR_OVERRIDE"
+    chmod +x "$_MDH_GENERATOR_OVERRIDE"
+    printf '%s\n' '{"container":"demo","tag":"1.0","published_tags":["1.0","latest"]}' > "$BAKE_MERGE_PUBLISHED_TAGS_FILE"
+    : > "$DOCKER_LOG"
+}
+
+@test "a tag with the same digest on both registries is not copied, a tag that differs is" {
+    _use_two_tag_cell
+    export MIRROR_STRICT="true"
+    printf '%s\n' \
+        "ghcr.io/oorabona/demo:1.0 $DIGEST_A" "registry-1.docker.io/testuser/demo:1.0 $DIGEST_A" \
+        "ghcr.io/oorabona/demo:latest $DIGEST_B" "registry-1.docker.io/testuser/demo:latest $DIGEST_A" > "$MOCK_DIGESTS"
+
+    run _run_mirror demo
+
+    [ "$status" -eq 0 ]
+    [ "$(cat "$DOCKER_LOG")" = "buildx imagetools create -t docker.io/testuser/demo:latest ghcr.io/oorabona/demo:latest" ]
+    grep -Fq '1/1 tags mirrored, 1 already identical' "${TEST_LOG_DIR}/run.log"
+}
+
+@test "MIRROR_STRICT=true with every tag already identical copies nothing and returns 0" {
+    _use_two_tag_cell
+    export MIRROR_STRICT="true"
+    printf '%s\n' \
+        "ghcr.io/oorabona/demo:1.0 $DIGEST_A" "registry-1.docker.io/testuser/demo:1.0 $DIGEST_A" \
+        "ghcr.io/oorabona/demo:latest $DIGEST_B" "registry-1.docker.io/testuser/demo:latest $DIGEST_B" > "$MOCK_DIGESTS"
+
+    run _run_mirror demo
+
+    [ "$status" -eq 0 ]
+    [ ! -s "$DOCKER_LOG" ]
+    grep -Fq '0/0 tags mirrored, 2 already identical' "${TEST_LOG_DIR}/run.log"
+}
+
+@test "a tag whose digest cannot be read on a registry is copied" {
+    _use_two_tag_cell
+    # 1.0 is missing on Docker Hub; latest answers without a digest on both.
+    printf '%s\n' "ghcr.io/oorabona/demo:1.0 $DIGEST_A" \
+        "ghcr.io/oorabona/demo:latest none" "registry-1.docker.io/testuser/demo:latest none" > "$MOCK_DIGESTS"
+
+    run _run_mirror demo
+
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$DOCKER_LOG")" -eq 2 ]
+}
+
+@test "MIRROR_STRICT=true returns non-zero when every needed copy fails, even with identical tags" {
+    _use_two_tag_cell
+    export MIRROR_STRICT="true"
+    printf '%s\n' "ghcr.io/oorabona/demo:1.0 $DIGEST_A" "registry-1.docker.io/testuser/demo:1.0 $DIGEST_A" > "$MOCK_DIGESTS"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$MOCK_DOCKER"
+
+    run _run_mirror demo
+
+    [ "$status" -ne 0 ]
+    grep -Fq '0/1 tags mirrored, 1 already identical' "${TEST_LOG_DIR}/run.log"
 }
