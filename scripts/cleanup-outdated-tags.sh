@@ -12,7 +12,8 @@
 # false). Docker Hub deletion follows workflow dry_run; candidates are tags not
 # declared and whose digest GHCR no longer publishes. DOCKERHUB_KEEP_CONTAINERS
 # is a space-separated list of exact container names whose Docker Hub pass is
-# skipped.
+# skipped. GHCR_MANIFEST_CACHE_DIR (default: unset, no cache) is a directory
+# that keeps the GHCR manifests this cleanup reads from one run to the next.
 #
 # Usage: cleanup-outdated-tags.sh [container]
 # With an argument, process exactly one package. Multiple package names need a
@@ -112,6 +113,63 @@ tag_keeps_version() {
   superseded_marker_holds "$tag" "$digest" "$today"
 }
 
+# Print one GHCR manifest, named by its digest. GHCR counts every manifest GET
+# as a download of the package, and the cleanup needs the manifest of every
+# version it keeps, so with GHCR_MANIFEST_CACHE_DIR set a manifest found in
+# that directory is not requested. A digest names exact bytes: a stored copy is
+# used only while it hashes to its digest, and is requested again otherwise; a
+# response that does not hash to its digest is an error, whether or not the
+# directory can be written. Only this read is cached: writing a superseded
+# marker and checking that a digest is still published always ask GHCR.
+ghcr_manifest_body() {
+  local ghcr_token="$1" container="$2" digest="$3"
+  local cached fetched
+
+  if [[ -z "${GHCR_MANIFEST_CACHE_DIR-}" || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    ghcr_manifest_get "$ghcr_token" "$container" "$digest"
+    return
+  fi
+
+  cached="$GHCR_MANIFEST_CACHE_DIR/${digest#sha256:}"
+  if [[ -f "$cached" ]] && file_has_digest "$cached" "$digest"; then
+    # The modification time is the last use, which prune_manifest_cache reads.
+    touch "$cached" 2>/dev/null || true
+    cat "$cached"
+    return
+  fi
+
+  fetched=$(mktemp) || return 1
+  if ! ghcr_manifest_get "$ghcr_token" "$container" "$digest" > "$fetched" \
+    || ! file_has_digest "$fetched" "$digest" \
+    || ! cat "$fetched"; then
+    rm -f "$fetched"
+    return 1
+  fi
+  mv -fT "$fetched" "$cached" 2>/dev/null || rm -f "$fetched" || true
+}
+
+ghcr_manifest_get() {
+  local ghcr_token="$1" container="$2" digest="$3"
+  curl -sf -H "Authorization: Bearer $ghcr_token" -H "Accept: $REGISTRY_MANIFEST_ACCEPT" \
+    "https://ghcr.io/v2/${OWNER}/${container}/manifests/${digest}"
+}
+
+file_has_digest() {
+  local file="$1" digest="$2" actual
+  actual=$(sha256sum < "$file") || return 1
+  [[ "sha256:${actual%% *}" == "$digest" ]]
+}
+
+# Drop the manifests, of any package, that no run has used for seven days. The
+# daily run uses every version it keeps, so these are mostly deleted versions.
+# Only files named like a cache entry are touched.
+prune_manifest_cache() {
+  [[ -n "${GHCR_MANIFEST_CACHE_DIR-}" ]] || return 0
+  find -H "$GHCR_MANIFEST_CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended \
+    -regex '.*/[0-9a-f]{64}' -mmin +10080 -delete \
+    || echo "::warning::Could not prune the manifest cache $GHCR_MANIFEST_CACHE_DIR" >&2
+}
+
 # Print the direct children of one GHCR manifest, one digest per line, under
 # the one-level manifest protection contract. Reports and returns non-zero
 # when the manifest cannot be fetched or classified.
@@ -125,8 +183,7 @@ tag_keeps_version() {
 ghcr_manifest_children() {
   local ghcr_token="$1" container="$2" digest="$3" mode="${4-}" manifest protection_result
 
-  if ! manifest=$(curl -sf -H "Authorization: Bearer $ghcr_token" -H "Accept: $REGISTRY_MANIFEST_ACCEPT" \
-      "https://ghcr.io/v2/${OWNER}/${container}/manifests/${digest}"); then
+  if ! manifest=$(ghcr_manifest_body "$ghcr_token" "$container" "$digest"); then
     echo "  ✗ Failed to fetch manifest for ${digest:0:19}; skipping $container" >&2
     return 1
   fi
@@ -1348,6 +1405,13 @@ main() {
   if [[ $# -eq 0 ]]; then
     mapfile -t containers <<< "$containers_output"
   fi
+  # An absolute path cannot be read as an option by the commands that take it.
+  if [[ -n "${GHCR_MANIFEST_CACHE_DIR-}" && "$GHCR_MANIFEST_CACHE_DIR" != /* ]]; then
+    GHCR_MANIFEST_CACHE_DIR="$PWD/$GHCR_MANIFEST_CACHE_DIR"
+  fi
+  if [[ -n "${GHCR_MANIFEST_CACHE_DIR-}" ]] && ! mkdir -p "$GHCR_MANIFEST_CACHE_DIR"; then
+    echo "::warning::Could not create the manifest cache $GHCR_MANIFEST_CACHE_DIR; reading every manifest from GHCR" >&2
+  fi
 
   for container in "${containers[@]}"; do
     echo ""; echo "========================================"; echo "Purging obsolete images: $container"; echo "========================================"
@@ -1432,6 +1496,7 @@ main() {
     esac
     [[ "$package_assessed" == true ]] && total_assessed=$((total_assessed + 1))
   done
+  prune_manifest_cache
 
   echo ""; echo "========================================"; echo "Purge Summary"; echo "========================================"
   echo "Packages assessed: $total_assessed"

@@ -68,6 +68,19 @@ jobs:
         shell: bash
         run: yq --version
 
+      # GHCR counts every manifest GET as a download, and the purge needs the
+      # manifest of every kept version. The purge checks each stored manifest
+      # against its digest; a missing or evicted cache only costs the requests.
+      - name: Restore GHCR manifest cache
+        if: ${{ always() && (github.event_name == 'schedule' || inputs.purge_obsolete == true) }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ghcr-manifest-cache
+          key: ghcr-manifests-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ghcr-manifests-
+
       - name: Purge obsolete images
         id: purge_obsolete_images
         continue-on-error: true
@@ -86,6 +99,7 @@ jobs:
           # on first sight and kept, with its children, for this many days, so
           # tag@digest pins keep pulling while consumers roll forward.
           SUPERSEDED_GRACE_DAYS: 30
+          GHCR_MANIFEST_CACHE_DIR: ${{ github.workspace }}/.ghcr-manifest-cache
           # Docker Hub deletion follows dry_run; candidates are tags not declared and whose digest GHCR no longer publishes.
           DOCKERHUB_DRY_RUN: ${{ inputs.dry_run || 'false' }}
           OWNER: ${{ github.repository_owner }}
@@ -98,6 +112,16 @@ jobs:
           else
             ./scripts/cleanup-outdated-tags.sh
           fi
+
+      # Only a run over every package is saved: the newest cache wins, and one
+      # limited to a package could replace a complete one.
+      - name: Save GHCR manifest cache
+        if: ${{ always() && steps.purge_obsolete_images.outcome != 'skipped' && inputs.container_filter == '' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ghcr-manifest-cache
+          key: ghcr-manifests-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Fail if registry cleanup failed
         if: ${{ always() }}
