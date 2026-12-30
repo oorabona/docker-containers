@@ -113,8 +113,10 @@ jobs:
             ./scripts/cleanup-outdated-tags.sh
           fi
 
+      # Only a run over every package is saved: the newest cache wins, and one
+      # limited to a package could replace a complete one.
       - name: Save GHCR manifest cache
-        if: ${{ always() && steps.purge_obsolete_images.outcome != 'skipped' }}
+        if: ${{ always() && steps.purge_obsolete_images.outcome != 'skipped' && inputs.container_filter == '' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

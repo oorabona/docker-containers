@@ -115,17 +115,18 @@ tag_keeps_version() {
 
 # Print one GHCR manifest, named by its digest. GHCR counts every manifest GET
 # as a download of the package, and the cleanup needs the manifest of every
-# version it keeps, so with GHCR_MANIFEST_CACHE_DIR set a manifest is requested
-# once and then read from that directory. A digest names exact bytes: a stored
-# copy is used only while it hashes to its digest, and is requested again
-# otherwise. A response that does not hash to its digest is not stored.
+# version it keeps, so with GHCR_MANIFEST_CACHE_DIR set a manifest found in
+# that directory is not requested. A digest names exact bytes: a stored copy is
+# used only while it hashes to its digest, and is requested again otherwise; a
+# response that does not hash to its digest is an error. Only this read is
+# cached: writing a superseded marker and checking that a digest is still
+# published always ask GHCR.
 ghcr_manifest_body() {
   local ghcr_token="$1" container="$2" digest="$3"
-  local url="https://ghcr.io/v2/${OWNER}/${container}/manifests/${digest}"
   local cached fetched
 
   if [[ -z "${GHCR_MANIFEST_CACHE_DIR-}" || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    curl -sf -H "Authorization: Bearer $ghcr_token" -H "Accept: $REGISTRY_MANIFEST_ACCEPT" "$url"
+    ghcr_manifest_get "$ghcr_token" "$container" "$digest"
     return
   fi
 
@@ -137,19 +138,23 @@ ghcr_manifest_body() {
     return
   fi
 
-  fetched=$(mktemp) || return 1
-  if ! curl -sf -H "Authorization: Bearer $ghcr_token" -H "Accept: $REGISTRY_MANIFEST_ACCEPT" "$url" > "$fetched"; then
+  if ! fetched=$(mktemp "$cached.XXXXXX" 2>/dev/null); then
+    ghcr_manifest_get "$ghcr_token" "$container" "$digest"
+    return
+  fi
+  if ! ghcr_manifest_get "$ghcr_token" "$container" "$digest" > "$fetched" \
+    || ! file_has_digest "$fetched" "$digest" \
+    || ! cat "$fetched"; then
     rm -f "$fetched"
     return 1
   fi
-  if file_has_digest "$fetched" "$digest"; then
-    cp "$fetched" "$cached" 2>/dev/null || true
-  fi
-  if ! cat "$fetched"; then
-    rm -f "$fetched"
-    return 1
-  fi
-  rm -f "$fetched"
+  mv -fT "$fetched" "$cached" 2>/dev/null || rm -f "$fetched" || true
+}
+
+ghcr_manifest_get() {
+  local ghcr_token="$1" container="$2" digest="$3"
+  curl -sf -H "Authorization: Bearer $ghcr_token" -H "Accept: $REGISTRY_MANIFEST_ACCEPT" \
+    "https://ghcr.io/v2/${OWNER}/${container}/manifests/${digest}"
 }
 
 file_has_digest() {
@@ -158,11 +163,13 @@ file_has_digest() {
   [[ "sha256:${actual%% *}" == "$digest" ]]
 }
 
-# Drop the manifests no run has used for over a week: their versions are deleted. A
-# run limited to one package leaves the manifests of the others in place.
+# Drop the manifests, of any package, that no run has used for seven days. The
+# daily run uses every version it keeps, so these are mostly deleted versions.
+# Only files named like a cache entry are touched.
 prune_manifest_cache() {
   [[ -n "${GHCR_MANIFEST_CACHE_DIR-}" ]] || return 0
-  find "$GHCR_MANIFEST_CACHE_DIR" -maxdepth 1 -type f -mtime +7 -delete \
+  find "$GHCR_MANIFEST_CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended \
+    -regex '.*/[0-9a-f]{64}(\.[^/]*)?' -mmin +10080 -delete \
     || echo "::warning::Could not prune the manifest cache $GHCR_MANIFEST_CACHE_DIR" >&2
 }
 

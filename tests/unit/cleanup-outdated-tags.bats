@@ -2345,7 +2345,7 @@ EOF
 @test "workflow attempts both registry pruners and fails after either failure" {
     local workflow purge_step
     workflow=$(<"$PROJECT_ROOT/.github/workflows/cleanup-registry.yaml")
-    purge_step=$(sed -n '/- name: Purge obsolete images/,/- name: Fail if registry cleanup failed/p' "$PROJECT_ROOT/.github/workflows/cleanup-registry.yaml")
+    purge_step=$(yq '.jobs.cleanup.steps[] | select(.id == "purge_obsolete_images")' "$PROJECT_ROOT/.github/workflows/cleanup-registry.yaml")
 
     [[ "$workflow" == *"id: cleanup_old_versions"* ]]
     [[ "$workflow" == *"id: purge_obsolete_images"* ]]
@@ -3573,6 +3573,15 @@ run_registry_cleanup() {
 # Manifest cache: a manifest already read is not requested from GHCR again
 # ---------------------------------------------------------------------------
 
+# Add a version whose only tag is no longer declared: a run that completes its
+# assessment deletes it.
+registry_add_obsolete_version() {
+    # shellcheck source=../fixtures/ghcr-registry-simulator.bash
+    source "$PROJECT_ROOT/tests/fixtures/ghcr-registry-simulator.bash"
+    OBSOLETE=$(registry_add_version 301 '["gone-1"]' "$(registry_image_body obsolete)")
+    unset -f gh curl
+}
+
 # Count the GHCR manifest GETs the last run made, for one digest or for all.
 manifest_gets() {
     grep -cE "^curl GET .*/manifests/${1:-sha256:}" "$REG_LOG" || true
@@ -3617,13 +3626,16 @@ manifest_gets() {
 
     [ "$status" -eq 0 ]
     [ "$(manifest_gets "$KEPT_INDEX")" -eq 1 ]
+    registry_has_digest "$KEPT_CHILD_A"
+    registry_has_digest "$KEPT_CHILD_B"
     [ "$(registry_tags_of "$KEPT_CHILD_A")" = "[]" ]
     [ "$(registry_tags_of "$KEPT_CHILD_B")" = "[]" ]
     [ "$(sha256sum < "$CACHE_DIR/${KEPT_INDEX#sha256:}" | cut -d' ' -f1)" = "${KEPT_INDEX#sha256:}" ]
 }
 
-@test "a manifest response that does not hash to its digest is not cached" {
+@test "a manifest response that does not hash to its digest is not cached and stops the package before any DELETE" {
     setup_superseded_registry
+    registry_add_obsolete_version
     CACHE_DIR="$BATS_TEST_TMPDIR/manifests"
     # The same manifest re-encoded: valid, but not the bytes the digest names.
     jq -c --arg d "$KEPT_INDEX" 'map(if .digest == $d then .body += " " else . end)' "$REG_STATE" > "$REG_STATE.tmp"
@@ -3631,13 +3643,15 @@ manifest_gets() {
 
     run_registry_cleanup 20261128
 
-    [ "$status" -eq 0 ]
-    [ ! -e "$CACHE_DIR/${KEPT_INDEX#sha256:}" ]
-    [ -e "$CACHE_DIR/${OLD_INDEX#sha256:}" ]
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Failed to fetch manifest for ${KEPT_INDEX:0:19}"* ]]
+    [ -z "$(ls "$CACHE_DIR")" ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
 }
 
 @test "a manifest GHCR refuses is not cached and stops the package before any DELETE" {
     setup_superseded_registry
+    registry_add_obsolete_version
     CACHE_DIR="$BATS_TEST_TMPDIR/manifests"
     REG_MANIFEST_FAIL_DIGEST="$KEPT_INDEX"
 
@@ -3645,24 +3659,52 @@ manifest_gets() {
 
     [ "$status" -ne 0 ]
     [[ "$output" == *"Failed to fetch manifest for ${KEPT_INDEX:0:19}"* ]]
-    [ ! -e "$CACHE_DIR/${KEPT_INDEX#sha256:}" ]
+    [ -z "$(ls "$CACHE_DIR")" ]
     [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+
+    # The obsolete version was deletable: only the refusal kept it.
+    REG_MANIFEST_FAIL_DIGEST=""
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$OBSOLETE"
 }
 
-@test "a cleanup run drops cached manifests unused for over a week and keeps the ones it used" {
+@test "with every manifest cached, an expired superseded index is still deleted with its children" {
     setup_superseded_registry
     CACHE_DIR="$BATS_TEST_TMPDIR/manifests"
     run_registry_cleanup 20261128
-    printf 'gone' > "$CACHE_DIR/unused"
-    printf 'other package' > "$CACHE_DIR/recent"
-    touch -d '9 days ago' "$CACHE_DIR/unused" "$CACHE_DIR/${KEPT_INDEX#sha256:}"
-    touch -d '6 days ago' "$CACHE_DIR/recent"
+    [ "$status" -eq 0 ]
+
+    run_registry_cleanup 20261228
+
+    [ "$status" -eq 0 ]
+    ! registry_has_digest "$OLD_INDEX"
+    ! registry_has_digest "$OLD_CHILD_A"
+    ! registry_has_digest "$OLD_CHILD_B"
+    registry_has_digest "$KEPT_INDEX"
+    registry_has_digest "$KEPT_CHILD_A"
+    registry_has_digest "$KEPT_CHILD_B"
+}
+
+@test "a cleanup run drops cache entries unused for seven days, keeps the ones it used, and touches no other file" {
+    setup_superseded_registry
+    CACHE_DIR="$BATS_TEST_TMPDIR/manifests"
+    run_registry_cleanup 20261128
+    local unused recent
+    unused=$(printf 'c%.0s' {1..64})
+    recent=$(printf 'd%.0s' {1..64})
+    printf 'x' > "$CACHE_DIR/$unused"
+    printf 'x' > "$CACHE_DIR/$recent"
+    printf 'x' > "$CACHE_DIR/README.md"
+    touch -d '7 days ago 1 hour ago' "$CACHE_DIR/$unused" "$CACHE_DIR/${KEPT_INDEX#sha256:}" "$CACHE_DIR/README.md"
+    touch -d '6 days ago 23 hours ago' "$CACHE_DIR/$recent"
 
     run_registry_cleanup 20261129
 
     [ "$status" -eq 0 ]
-    [ ! -e "$CACHE_DIR/unused" ]
-    [ -e "$CACHE_DIR/recent" ]
+    [ ! -e "$CACHE_DIR/$unused" ]
+    [ -e "$CACHE_DIR/$recent" ]
+    [ -e "$CACHE_DIR/README.md" ]
     [ -e "$CACHE_DIR/${KEPT_INDEX#sha256:}" ]
 }
 
@@ -3678,13 +3720,29 @@ manifest_gets() {
     [ "$(manifest_gets "$KEPT_INDEX")" -eq 1 ]
 }
 
-@test "the cleanup workflow hands the purge the directory it restores and saves" {
-    local workflow_path="$PROJECT_ROOT/.github/workflows/cleanup-registry.yaml" restored saved used
-    restored=$(yq -r '.jobs.cleanup.steps[] | select(.uses // "" | test("^actions/cache/restore@")) | .with.path' "$workflow_path")
-    saved=$(yq -r '.jobs.cleanup.steps[] | select(.uses // "" | test("^actions/cache/save@")) | .with.path' "$workflow_path")
-    used=$(yq -r '.jobs.cleanup.steps[] | select(.id == "purge_obsolete_images") | .env.GHCR_MANIFEST_CACHE_DIR' "$workflow_path")
+@test "the cleanup workflow restores the manifest cache before the purge and saves it after, even a failed one" {
+    local workflow_path="$PROJECT_ROOT/.github/workflows/cleanup-registry.yaml" steps
+    steps=$(yq -o=json '.jobs.cleanup.steps' "$workflow_path")
 
-    [ -n "$restored" ]
-    [ "$saved" = "$restored" ]
-    [ "$used" = "\${{ github.workspace }}/$restored" ]
+    run jq -er '
+        (map(.uses // "" | startswith("actions/cache/restore@")) | index(true)) as $r
+        | (map(.id == "purge_obsolete_images") | index(true)) as $p
+        | (map(.uses // "" | startswith("actions/cache/save@")) | index(true)) as $s
+        | .[$r] as $restore | .[$p] as $purge | .[$s] as $save
+        | {
+            order: ($r < $p and $p < $s),
+            path: ($restore.with.path == $save.with.path
+              and $purge.env.GHCR_MANIFEST_CACHE_DIR == "${{ github.workspace }}/" + $save.with.path),
+            found_by_the_next_run: (($restore.with["restore-keys"] | rtrimstr("\n")) as $prefix
+              | ($prefix | length) > 0 and ($save.with.key | startswith($prefix))),
+            new_key_per_attempt: ($save.with.key | contains("github.run_id") and contains("github.run_attempt")),
+            restored_when_the_purge_runs: ($restore.if == $purge.if),
+            saved_after_a_failed_purge: ($save.if | contains("always()")),
+            complete_runs_only: ($save.if | contains("inputs.container_filter == '"''"'")),
+            never_fails_the_job: ($restore["continue-on-error"] == true and $save["continue-on-error"] == true)
+          }
+        | to_entries | map(select(.value != true) | .key) | join(" ")
+    ' <<< "$steps"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "FAIL: $output" >&2; return 1; }
 }

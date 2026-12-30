@@ -162,7 +162,7 @@ gh workflow run recreate-manifests.yaml -f container=postgres
 | `shellcheck.yaml` | push, PR | Lint the build-system, version and test shell scripts with shellcheck, and the YAML config files with yamllint. Container runtime scripts are deliberately excluded |
 | `validate-version-scripts.yaml` | PR (version.sh changes) | Validate version.sh scripts can run |
 | `sync-dockerhub-readme.yaml` | push (README changes) | Sync README.md to Docker Hub descriptions |
-| `cleanup-registry.yaml` | schedule (daily), workflow_dispatch | Delete old GHCR images per retention policy; the manifests it reads are kept in the Actions cache, because GHCR counts each manifest request as a download |
+| `cleanup-registry.yaml` | schedule (daily), workflow_dispatch | Delete old GHCR images per retention policy; the manifests of kept versions are read from the Actions cache when it has them, because GHCR counts each manifest request as a download |
 | `weekly-os-updates.yaml` | schedule (Sunday 22:17 UTC), workflow_dispatch | Rebuild every retained Linux version so that the published images get their distribution's package updates |
 | `delete-dockerhub-tags.yaml` | workflow_dispatch | Delete named Docker Hub tags whose digest GHCR no longer serves; dry run by default |
 
