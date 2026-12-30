@@ -3185,6 +3185,7 @@ run_registry_cleanup() {
         REG_PUT_STATUS="${REG_PUT_STATUS-}" REG_REREAD_ID="${REG_REREAD_ID-}" REG_REREAD_TAGS="${REG_REREAD_TAGS-}" \
         REG_REREAD_MODE="${REG_REREAD_MODE-}" REG_GET_CORRUPT="${REG_GET_CORRUPT-}" REG_PUT_DIGEST="${REG_PUT_DIGEST-}" \
         REG_MANIFEST_FAIL_DIGEST="${REG_MANIFEST_FAIL_DIGEST-}" FAKE_TODAY="$today" \
+        GHCR_MANIFEST_CACHE_DIR="${CACHE_DIR-}" \
         GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" DOCKERHUB_USERNAME="" DOCKERHUB_TOKEN="" DRY_RUN="$dry_run" \
         bash -c '
             set -euo pipefail
@@ -3566,4 +3567,124 @@ run_registry_cleanup() {
     registry_has_digest "$kept"
     [[ "$(<"$REG_LOG")" != *"curl PUT"* ]]
     [[ "$output" == *"orphans=1"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# Manifest cache: a manifest already read is not requested from GHCR again
+# ---------------------------------------------------------------------------
+
+# Count the GHCR manifest GETs the last run made, for one digest or for all.
+manifest_gets() {
+    grep -cE "^curl GET .*/manifests/${1:-sha256:}" "$REG_LOG" || true
+}
+
+@test "a second cleanup run reads the manifests it already has from the cache and protects the same versions" {
+    setup_superseded_registry
+    CACHE_DIR="$BATS_TEST_TMPDIR/new/manifests"
+
+    run_registry_cleanup 20261128
+    [ "$status" -eq 0 ]
+    [ "$(manifest_gets "$KEPT_INDEX")" -eq 1 ]
+
+    : > "$REG_LOG"
+    run_registry_cleanup 20261129
+    [ "$status" -eq 0 ]
+    [ "$(manifest_gets)" -eq 0 ]
+    [[ "$output" == *"kept=6, obsolete=0, orphans=0"* ]]
+    [ "$(jq length "$REG_STATE")" -eq 6 ]
+}
+
+@test "without a cache directory every run requests the manifests from GHCR" {
+    setup_superseded_registry
+    run_registry_cleanup 20261128
+    : > "$REG_LOG"
+
+    run_registry_cleanup 20261129
+
+    [ "$status" -eq 0 ]
+    [ "$(manifest_gets "$KEPT_INDEX")" -eq 1 ]
+}
+
+@test "a cached manifest that does not hash to its digest is requested again and its children stay protected" {
+    setup_superseded_registry
+    CACHE_DIR="$BATS_TEST_TMPDIR/manifests"
+    mkdir -p "$CACHE_DIR"
+    # A valid leaf manifest under the index's name: believed, it would leave
+    # the two platform children of the published index unprotected.
+    registry_image_body other > "$CACHE_DIR/${KEPT_INDEX#sha256:}"
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    [ "$(manifest_gets "$KEPT_INDEX")" -eq 1 ]
+    [ "$(registry_tags_of "$KEPT_CHILD_A")" = "[]" ]
+    [ "$(registry_tags_of "$KEPT_CHILD_B")" = "[]" ]
+    [ "$(sha256sum < "$CACHE_DIR/${KEPT_INDEX#sha256:}" | cut -d' ' -f1)" = "${KEPT_INDEX#sha256:}" ]
+}
+
+@test "a manifest response that does not hash to its digest is not cached" {
+    setup_superseded_registry
+    CACHE_DIR="$BATS_TEST_TMPDIR/manifests"
+    # The same manifest re-encoded: valid, but not the bytes the digest names.
+    jq -c --arg d "$KEPT_INDEX" 'map(if .digest == $d then .body += " " else . end)' "$REG_STATE" > "$REG_STATE.tmp"
+    mv "$REG_STATE.tmp" "$REG_STATE"
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$CACHE_DIR/${KEPT_INDEX#sha256:}" ]
+    [ -e "$CACHE_DIR/${OLD_INDEX#sha256:}" ]
+}
+
+@test "a manifest GHCR refuses is not cached and stops the package before any DELETE" {
+    setup_superseded_registry
+    CACHE_DIR="$BATS_TEST_TMPDIR/manifests"
+    REG_MANIFEST_FAIL_DIGEST="$KEPT_INDEX"
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Failed to fetch manifest for ${KEPT_INDEX:0:19}"* ]]
+    [ ! -e "$CACHE_DIR/${KEPT_INDEX#sha256:}" ]
+    [[ "$(<"$REG_LOG")" != *"--method DELETE"* ]]
+}
+
+@test "a cleanup run drops cached manifests unused for over a week and keeps the ones it used" {
+    setup_superseded_registry
+    CACHE_DIR="$BATS_TEST_TMPDIR/manifests"
+    run_registry_cleanup 20261128
+    printf 'gone' > "$CACHE_DIR/unused"
+    printf 'other package' > "$CACHE_DIR/recent"
+    touch -d '9 days ago' "$CACHE_DIR/unused" "$CACHE_DIR/${KEPT_INDEX#sha256:}"
+    touch -d '6 days ago' "$CACHE_DIR/recent"
+
+    run_registry_cleanup 20261129
+
+    [ "$status" -eq 0 ]
+    [ ! -e "$CACHE_DIR/unused" ]
+    [ -e "$CACHE_DIR/recent" ]
+    [ -e "$CACHE_DIR/${KEPT_INDEX#sha256:}" ]
+}
+
+@test "a cache directory that cannot be created leaves the cleanup reading from GHCR" {
+    setup_superseded_registry
+    printf 'a file' > "$BATS_TEST_TMPDIR/file"
+    CACHE_DIR="$BATS_TEST_TMPDIR/file/manifests"
+
+    run_registry_cleanup 20261128
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Could not create the manifest cache"* ]]
+    [ "$(manifest_gets "$KEPT_INDEX")" -eq 1 ]
+}
+
+@test "the cleanup workflow hands the purge the directory it restores and saves" {
+    local workflow_path="$PROJECT_ROOT/.github/workflows/cleanup-registry.yaml" restored saved used
+    restored=$(yq -r '.jobs.cleanup.steps[] | select(.uses // "" | test("^actions/cache/restore@")) | .with.path' "$workflow_path")
+    saved=$(yq -r '.jobs.cleanup.steps[] | select(.uses // "" | test("^actions/cache/save@")) | .with.path' "$workflow_path")
+    used=$(yq -r '.jobs.cleanup.steps[] | select(.id == "purge_obsolete_images") | .env.GHCR_MANIFEST_CACHE_DIR' "$workflow_path")
+
+    [ -n "$restored" ]
+    [ "$saved" = "$restored" ]
+    [ "$used" = "\${{ github.workspace }}/$restored" ]
 }
