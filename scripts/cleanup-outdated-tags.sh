@@ -118,9 +118,9 @@ tag_keeps_version() {
 # version it keeps, so with GHCR_MANIFEST_CACHE_DIR set a manifest found in
 # that directory is not requested. A digest names exact bytes: a stored copy is
 # used only while it hashes to its digest, and is requested again otherwise; a
-# response that does not hash to its digest is an error. Only this read is
-# cached: writing a superseded marker and checking that a digest is still
-# published always ask GHCR.
+# response that does not hash to its digest is an error, whether or not the
+# directory can be written. Only this read is cached: writing a superseded
+# marker and checking that a digest is still published always ask GHCR.
 ghcr_manifest_body() {
   local ghcr_token="$1" container="$2" digest="$3"
   local cached fetched
@@ -138,10 +138,7 @@ ghcr_manifest_body() {
     return
   fi
 
-  if ! fetched=$(mktemp "$cached.XXXXXX" 2>/dev/null); then
-    ghcr_manifest_get "$ghcr_token" "$container" "$digest"
-    return
-  fi
+  fetched=$(mktemp) || return 1
   if ! ghcr_manifest_get "$ghcr_token" "$container" "$digest" > "$fetched" \
     || ! file_has_digest "$fetched" "$digest" \
     || ! cat "$fetched"; then
@@ -168,8 +165,8 @@ file_has_digest() {
 # Only files named like a cache entry are touched.
 prune_manifest_cache() {
   [[ -n "${GHCR_MANIFEST_CACHE_DIR-}" ]] || return 0
-  find "$GHCR_MANIFEST_CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended \
-    -regex '.*/[0-9a-f]{64}(\.[^/]*)?' -mmin +10080 -delete \
+  find -H "$GHCR_MANIFEST_CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended \
+    -regex '.*/[0-9a-f]{64}' -mmin +10080 -delete \
     || echo "::warning::Could not prune the manifest cache $GHCR_MANIFEST_CACHE_DIR" >&2
 }
 
@@ -1410,7 +1407,6 @@ main() {
   fi
   if [[ -n "${GHCR_MANIFEST_CACHE_DIR-}" ]] && ! mkdir -p "$GHCR_MANIFEST_CACHE_DIR"; then
     echo "::warning::Could not create the manifest cache $GHCR_MANIFEST_CACHE_DIR; reading every manifest from GHCR" >&2
-    GHCR_MANIFEST_CACHE_DIR=""
   fi
 
   for container in "${containers[@]}"; do
