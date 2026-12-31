@@ -159,11 +159,11 @@ main() {
 
     echo "Passed on ${arch}: $(jq length <<< "$passed") of ${total}"
     jq -r '.[] | "  \(.container):\(.tag) \(.digest)"' <<< "$passed"
-    df -h --output=avail,target / | tail -n 1
 
     if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
         printf 'passed_cells=%s\n' "$passed" >> "$GITHUB_OUTPUT"
     fi
+    df -h --output=avail,target / | tail -n 1 || true
 
     local result=0
     if (( ${#failed[@]} > 0 )); then
