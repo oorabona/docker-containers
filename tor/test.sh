@@ -61,7 +61,7 @@ if th_capture "the listening sockets can be read" in_container "
         sockets=\$(cat /proc/net/tcp) || exit 1
         if [ -e /proc/net/tcp6 ]; then sockets6=\$(cat /proc/net/tcp6) || exit 1; fi
         printf '%s\n' \"\$sockets\" \"\${sockets6:-}\" | awk '\$4 == \"0A\" && \$2 ~ /:235B\$/ {print \$2}'"; then
-    th_assert_eq "the control port listens on loopback only" "$TH_OUTPUT" "0100007F:235B"
+    th_assert_eq "TCP port 9051 listens on 127.0.0.1 only" "$TH_OUTPUT" "0100007F:235B"
 fi
 
 # PROTOCOLINFO lists every accepted method. A command sent before AUTHENTICATE

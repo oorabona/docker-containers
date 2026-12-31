@@ -656,7 +656,8 @@ The guard is deliberate: running a fork's code with this workflow's `DOCKERHUB_T
 is not worth trading for a green mark on a check that blocks nothing.
 
 This concerns every container whose `variants.yaml` sets `tests.e2e.enabled: true`, when the pull
-request builds its image or changes its `test.sh`.
+request builds its image, changes its `test.sh` or `tests/`, or changes the shared harness
+(`test-harness/`, `tests/e2e-test.sh`).
 
 ### Workflow Architecture Issues
 

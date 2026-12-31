@@ -26,10 +26,14 @@ esac
 # Version of the tor package in Alpine's current stable release, for one
 # architecture. The base image can stay on the previous release for a short
 # time after a new one; the build then checks the version it really installs.
+#
+# No --retry: curl would write the new attempt after the bytes of the broken one
+# in the same pipe. Both downloads together stay below the 30 s that
+# validate-version-scripts.sh gives this script.
 alpine_tor_version() {
     local arch="$1" package_version
 
-    package_version=$(curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 --max-time 60 \
+    package_version=$(curl -fsSL --proto '=https' --connect-timeout 5 --max-time 12 \
         "https://dl-cdn.alpinelinux.org/alpine/latest-stable/community/${arch}/APKINDEX.tar.gz" \
         | tar -xzO -f - APKINDEX \
         | awk '/^P:/ { name = substr($0, 3) } /^V:/ && name == "tor" { print substr($0, 3) }') || {
@@ -38,7 +42,7 @@ alpine_tor_version() {
     }
 
     if [[ ! "$package_version" =~ ^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)-r[0-9]+$ ]]; then
-        echo "No usable tor version in Alpine's ${arch} package index: '${package_version}'" >&2
+        echo "No usable tor version in Alpine's ${arch} package index" >&2
         return 1
     fi
     echo "${BASH_REMATCH[1]}"

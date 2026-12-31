@@ -11,11 +11,13 @@ setup() {
     PROJECT_ROOT="$(cd "$TEST_DIR/../.." && pwd)"
     TEST_TEMP_DIR="$(mktemp -d)"
     export INDEX_DIR="$TEST_TEMP_DIR/indexes"
+    export CURL_CALLS="$TEST_TEMP_DIR/curl-calls"
     mkdir -p "$TEST_TEMP_DIR/bin" "$INDEX_DIR"
 
     cat > "$TEST_TEMP_DIR/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 url="${!#}"
+echo "$url" >> "$CURL_CALLS"
 case "$url" in
     https://dl-cdn.alpinelinux.org/alpine/latest-stable/community/x86_64/APKINDEX.tar.gz) arch=x86_64 ;;
     https://dl-cdn.alpinelinux.org/alpine/latest-stable/community/aarch64/APKINDEX.tar.gz) arch=aarch64 ;;
@@ -98,15 +100,16 @@ publish_index() {
     [ -z "$output" ]
 }
 
-@test "tor version fails when an index has no tor package or an unexpected version" {
-    publish_index aarch64 0.4.9.18-r0
-
+# Both indexes agree here, so the refusal cannot come from their difference.
+@test "tor version fails when the indexes have no tor package or an unexpected version" {
     publish_index x86_64 ""
+    publish_index aarch64 ""
     run --separate-stderr "$PROJECT_ROOT/tor/version.sh"
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 
     publish_index x86_64 0.5.0.1_alpha-r0
+    publish_index aarch64 0.5.0.1_alpha-r0
     run --separate-stderr "$PROJECT_ROOT/tor/version.sh"
     [ "$status" -ne 0 ]
     [ -z "$output" ]
@@ -120,4 +123,13 @@ publish_index() {
     run "$PROJECT_ROOT/tor/version.sh" --registry-pattern
     [ "$status" -eq 0 ]
     [ "$output" = '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+-alpine$' ]
+
+    [ ! -e "$CURL_CALLS" ]
+
+    # The same record does see the two downloads of a version lookup.
+    publish_index x86_64 0.4.9.18-r0
+    publish_index aarch64 0.4.9.18-r0
+    run "$PROJECT_ROOT/tor/version.sh" --upstream
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$CURL_CALLS")" -eq 2 ]
 }

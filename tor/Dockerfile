@@ -6,6 +6,8 @@ FROM ${REMOTE_CR}/library/alpine:${OS_IMAGE_TAG}
 ARG FLAVOR=default
 # Tor version announced by the image tag. Alpine's repositories carry one tor
 # version at a time, so the installation below fails when it gets another one.
+# UPSTREAM_VERSION is passed only when it differs from VERSION.
+ARG VERSION
 ARG UPSTREAM_VERSION
 ARG LYREBIRD_VERSION
 ARG NYX_VERSION
@@ -36,7 +38,8 @@ RUN set -eu; \
             echo "WARNING: ${package} installed upstream version ${actual} differs from declared ${declared}; keeping build non-failing and recording installed version" >&2; \
         fi; \
     }; \
-    : "${UPSTREAM_VERSION:?required}" "${LYREBIRD_VERSION:?required}"; \
+    tor_expected_version="${UPSTREAM_VERSION:-${VERSION:?required}}"; \
+    : "${LYREBIRD_VERSION:?required}"; \
     nyx_installed_version=""; \
     apk upgrade --no-cache; \
     apk add --no-cache \
@@ -50,8 +53,8 @@ RUN set -eu; \
         tor; \
     tor_installed_version="$(apk_upstream_version tor)"; \
     lyrebird_installed_version="$(apk_upstream_version lyrebird)"; \
-    if [ "$tor_installed_version" != "$UPSTREAM_VERSION" ]; then \
-        echo "ERROR: Alpine provides tor ${tor_installed_version}, but the image tag announces ${UPSTREAM_VERSION}" >&2; \
+    if [ "$tor_installed_version" != "$tor_expected_version" ]; then \
+        echo "ERROR: Alpine provides tor ${tor_installed_version}, but the image tag announces ${tor_expected_version}" >&2; \
         exit 1; \
     fi; \
     warn_declared_version_drift lyrebird "$LYREBIRD_VERSION" "$lyrebird_installed_version"; \
