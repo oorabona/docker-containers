@@ -28,6 +28,14 @@ bash examples/<stack-name>/test.sh
 docker compose down -v
 ```
 
+The stacks with OpenResty need Docker Compose 2.17.0 or later.
+
+## Updating a container behind OpenResty
+
+OpenResty looks up the address of the service behind it only when it starts. When `docker compose up -d` recreates that service, for example after `docker compose pull`, it also restarts OpenResty.
+
+It does not when the command names the service, as `docker compose up -d wordpress` does. The site may then answer 502 or time out until you run `docker compose restart openresty`.
+
 ## Tests in CI
 
 The `examples.yaml` workflow runs every `examples/<stack-name>/test.sh` with the published images: every Monday at 01:43 UTC, over three hours after the weekly rebuild starts, on each pull request that changes an example, and by hand. It lists the directories itself and refuses one without a `test.sh`. When a weekly run fails, it opens an issue, which the next run on `master` that passes closes.
