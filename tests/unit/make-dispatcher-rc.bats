@@ -364,3 +364,16 @@ _load_make_build_path() {
 
     [[ "$run_body" == *'[[ -n "$variant" ]] && make_args+=("--variant" "$variant")'* ]]
 }
+
+@test "make build refuses a flavor declared as unavailable for the major, before any build" {
+    mkdir -p "$TEST_TEMP_DIR/bin"
+    printf '#!/bin/sh\necho "$@" >> "%s/docker-calls"\nexit 1\n' "$TEST_TEMP_DIR" > "$TEST_TEMP_DIR/bin/docker"
+    chmod +x "$TEST_TEMP_DIR/bin/docker"
+
+    cd "$PROJECT_ROOT"
+    PATH="$TEST_TEMP_DIR/bin:$PATH" run ./make build postgres 19-alpine --flavor timeseries
+
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"has no timeseries variant: TimescaleDB does not support PostgreSQL 19 yet."* ]]
+    ! grep -q build "$TEST_TEMP_DIR/docker-calls" 2>/dev/null
+}

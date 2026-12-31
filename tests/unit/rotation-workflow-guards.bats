@@ -657,3 +657,26 @@ _uncached_export_violations() {
     [ "$status" -ne 0 ]
     [ -z "$output" ]
 }
+
+@test "rotation dispatch refuses a major without a full variant and accepts one that has it" {
+    local work="$BATS_TEST_TMPDIR/dispatch"
+    mkdir -p "$work/postgres/extensions"
+    cp -r "$PROJECT_ROOT/helpers" "$work/helpers"
+    cp "$PROJECT_ROOT/postgres/extensions/config.yaml" "$work/postgres/extensions/config.yaml"
+    yq -i '.pg_versions = ["18", "17"] | .extensions.pgvector.version = "0.8.6"' "$work/postgres/extensions/config.yaml"
+    printf 'versions:\n  - tag: "18"\n    variants: [{name: full}]\n  - tag: "17"\n    variants: [{name: vector}]\n' \
+        > "$work/postgres/variants.yaml"
+    yq -r '.jobs.select.steps[] | select(.id == "select") | .run' \
+        "$PROJECT_ROOT/.github/workflows/rotation.yaml" > "$work/step.sh"
+
+    run env DISPATCH_EXTENSION=pgvector DISPATCH_MAJOR=17 GITHUB_OUTPUT="$work/out17" \
+        bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"PostgreSQL 17 has no full variant"* ]]
+    [ ! -s "$work/out17" ]
+
+    run env DISPATCH_EXTENSION=pgvector DISPATCH_MAJOR=18 GITHUB_OUTPUT="$work/out18" \
+        bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$work/out18")" = $'selected=true\nextension=pgvector\nmajor=18\nversion=0.8.6' ]
+}

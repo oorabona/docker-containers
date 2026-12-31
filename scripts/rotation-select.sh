@@ -19,6 +19,8 @@ source "${ROOT_DIR}/helpers/logging.sh"
 source "${ROOT_DIR}/helpers/collect-lines.sh"
 # shellcheck source=helpers/extension-utils.sh
 source "${ROOT_DIR}/helpers/extension-utils.sh"
+# shellcheck source=../helpers/variant-utils.sh
+source "${ROOT_DIR}/helpers/variant-utils.sh"
 # shellcheck source=helpers/ghcr-package-utils.sh
 source "${ROOT_DIR}/helpers/ghcr-package-utils.sh"
 
@@ -125,6 +127,13 @@ main() {
         return 1
     fi
 
+    local postgres_dir="${POSTGRES_DIR:-${ROOT_DIR}/postgres}"
+    if [[ ! -f "${postgres_dir}/variants.yaml" ]]; then
+        log_error "Variants file not found: ${postgres_dir}/variants.yaml"
+        _write_selection false "" "" ""
+        return 1
+    fi
+
     if ! validate_extensions_schema "$ext_config"; then
         log_error "Extension config failed schema validation: ${ext_config}"
         _write_selection false "" "" ""
@@ -182,6 +191,12 @@ main() {
             _write_selection false "" "" ""
             return 1
         }
+        # The rotation tests a rebuilt extension in the full image, so a major
+        # without that variant has nothing to test it in.
+        if ! list_variants "$postgres_dir" "$pg_major" | grep -Fx full >/dev/null; then
+            log_info "PostgreSQL ${pg_major} has no full variant; its extensions are not rotated"
+            continue
+        fi
         if ! collect_lines "$extensions_file" -- get_flavor_extensions "$ext_config" full "$pg_major"; then
             rm -f "$majors_file"
             log_error "Could not enumerate extensions for PostgreSQL ${pg_major}"

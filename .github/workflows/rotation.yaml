@@ -94,6 +94,11 @@ jobs:
               exit 1
             fi
             source helpers/extension-utils.sh
+            source helpers/variant-utils.sh
+            if ! list_variants postgres "$DISPATCH_MAJOR" | grep -Fx full >/dev/null; then
+              echo "PostgreSQL $DISPATCH_MAJOR has no full variant to test the extension in" >&2
+              exit 1
+            fi
             full_extensions=$(get_flavor_extensions postgres/extensions/config.yaml full "$DISPATCH_MAJOR")
             if ! printf '%s\n' "$full_extensions" | grep -Fx -- "$DISPATCH_EXTENSION" >/dev/null; then
               echo "Extension is not in the full flavor for PostgreSQL $DISPATCH_MAJOR: $DISPATCH_EXTENSION" >&2

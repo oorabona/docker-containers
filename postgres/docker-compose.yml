@@ -1,7 +1,8 @@
 services:
   postgres:
-    # Another flavor or major: TAG=18-alpine-vector docker compose up -d
-    image: ghcr.io/oorabona/postgres:${TAG:-18-alpine}
+    # Another flavor: FLAVOR_SUFFIX=-vector docker compose up -d
+    # Another major: change it here, and for 16 or 17 also the volume path below.
+    image: ${DOCKER_REGISTRY:-ghcr.io/oorabona/}postgres:18-alpine${FLAVOR_SUFFIX:-}
     container_name: postgres
     # Security hardening
     read_only: true

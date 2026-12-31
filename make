@@ -433,6 +433,12 @@ do_buildx() {
 
   if [[ "$op" == "build" ]]; then
     if [[ -n "${FLAVOR:-}" ]]; then
+      local missing_reason
+      missing_reason=$(unavailable_variant_reason "$PWD" "$FLAVOR" "$(resolve_major_version "$PWD" "$VERSION")") || return 1
+      if [[ -n "$missing_reason" ]]; then
+        log_error "$container $VERSION has no $FLAVOR variant: $missing_reason"
+        return 1
+      fi
       # Single-flavor build (CI mode or explicit --flavor)
       log_info "Building $container with flavor: $FLAVOR${BUILD_FLAVOR:+ (build_flavor: $BUILD_FLAVOR)}"
       build_container "$container" "$VERSION" "$TAG" "$FLAVOR" "${DOCKERFILE:-Dockerfile}" "${BUILD_FLAVOR:-}" "${IS_DEFAULT:-}" "${variant:-}"
