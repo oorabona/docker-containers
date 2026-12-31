@@ -1348,7 +1348,7 @@ generate_dockerfile() {
 
     # Without its main extension, the image would not be the flavor asked for.
     local missing_reason
-    missing_reason=$(unavailable_variant_reason "$(dirname "$template")" "$flavor" "$pg_major") || return 1
+    missing_reason=$(unavailable_variant_reason "$(dirname "$config_file")/.." "$flavor" "$pg_major") || return 1
     if [[ -n "$missing_reason" ]]; then
         log_error "PostgreSQL ${pg_major} has no ${flavor} variant: ${missing_reason}"
         return 1

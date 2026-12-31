@@ -679,4 +679,11 @@ _uncached_export_violations() {
         bash -c 'cd "$1" && bash step.sh' _ "$work"
     [ "$status" -eq 0 ]
     [ "$(cat "$work/out18")" = $'selected=true\nextension=pgvector\nmajor=18\nversion=0.8.6' ]
+
+    printf 'versions: [\n' > "$work/postgres/variants.yaml"
+    run env DISPATCH_EXTENSION=pgvector DISPATCH_MAJOR=18 GITHUB_OUTPUT="$work/outbad" \
+        bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Could not read the variants of PostgreSQL 18"* ]]
+    [ ! -s "$work/outbad" ]
 }

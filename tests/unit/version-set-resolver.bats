@@ -915,4 +915,12 @@ YAMLEOF
     [ "$status" -eq 0 ]
     run cat "$work/calls"
     [ "$output" = $'18\n19\n17\n16' ]
+
+    # With every major above the cap, the step stops and names the cause.
+    yq -i '.extensions.timescaledb.max_pg_version = 15' "$work/postgres/extensions/config.yaml"
+    rm "$work/calls"
+    run bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"No PostgreSQL major is within max_pg_version (15)"* ]]
+    [ ! -e "$work/calls" ]
 }

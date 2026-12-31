@@ -23,10 +23,11 @@ services:
       - POSTGRES_USER
       - POSTGRES_DB
       - PGHOST=127.0.0.1
-      # The default path depends on the major; this one is in the volume for all.
-      - PGDATA=/var/lib/postgresql/pgdata
+      # From PostgreSQL 18 on, the default path is elsewhere. This one works for
+      # every major, and keeps the data of a volume created by 16 or 17.
+      - PGDATA=/var/lib/postgresql/data
     volumes:
-      - postgres_data:/var/lib/postgresql
+      - postgres_data:/var/lib/postgresql/data
     ports:
       - "127.0.0.1:5432:5432"
     restart: unless-stopped

@@ -67,9 +67,11 @@ list_versions() {
 # or without that version.
 version_has_variant() {
     local names
-    names=$(version="$2" yq -er '.versions[] | select(.tag == strenv(version)) | [.variants[].name] | join(" ")' \
+    # The leading item tells a version without variants from a missing version.
+    names=$(version="$2" yq -r '.versions[] | select(.tag == strenv(version)) | (["found"] + [.variants[].name])[]' \
         "$1/variants.yaml") || return 2
-    [[ " $names " == *" $3 "* ]]
+    [[ -n "$names" ]] || return 2
+    tail -n +2 <<< "$names" | grep -Fx -- "$3" >/dev/null
 }
 
 # Get version count

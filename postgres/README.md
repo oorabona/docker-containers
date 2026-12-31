@@ -184,7 +184,7 @@ PostgreSQL 19 has no `timeseries` or `full` flavor because the pinned TimescaleD
 
 ### Upgrading to a New Major
 
-A data directory created by one PostgreSQL major does not start on another. On a volume created by PostgreSQL 18, the PostgreSQL 19 image stops with an explanation and leaves the data as it is. Move the data with `pg_upgrade` or with `pg_dumpall` and a restore into a new volume.
+A data directory created by one PostgreSQL major does not start on another. On a volume created by PostgreSQL 18, with the same mount path and the same `PGDATA`, the PostgreSQL 19 image stops with an explanation and leaves the data as it is. Move the data with `pg_upgrade` or with `pg_dumpall` and a restore into a new volume.
 
 ### Image Tags
 
@@ -229,6 +229,8 @@ volumes:
 ### Docker Run
 
 ```bash
+export POSTGRES_PASSWORD=choose-one
+
 docker run -d \
   --name postgres \
   -e POSTGRES_DB=myapp \

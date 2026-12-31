@@ -2938,6 +2938,13 @@ main() {
     major_ver=$(detect_major_version)
     log_info "$CONTAINER major version: $major_ver"
 
+    # Handle list mode
+    if [[ "$LIST_ONLY" == "true" ]]; then
+        list_extension_status "$config_file" "$major_ver"
+        _ROTATION_BUILD_STATUS=success
+        return 0
+    fi
+
     # A run limited to one extension covers every major, so skip the majors
     # that extension does not support, as an unlimited run does.
     if [[ -n "$EXTENSION" && -f "$config_file" ]]; then
@@ -2948,13 +2955,6 @@ main() {
             _ROTATION_BUILD_STATUS=success
             return 0
         fi
-    fi
-
-    # Handle list mode
-    if [[ "$LIST_ONLY" == "true" ]]; then
-        list_extension_status "$config_file" "$major_ver"
-        _ROTATION_BUILD_STATUS=success
-        return 0
     fi
 
     # Handle finalize-multiarch mode (stage B: merge per-arch manifests, write artifact).

@@ -51,7 +51,7 @@ For a database you intend to keep, use a tag with the major in it, such as `18-a
 
 ## Moving a database from 18 to 19
 
-If you start the 19 image on a volume created by 18, it stops with an explanation and does not touch the data.
+If you start the 19 image on a volume created by 18, with the same mount path and the same `PGDATA`, it stops with an explanation and does not touch the data.
 
 PostgreSQL documents [three ways to upgrade](https://www.postgresql.org/docs/19/upgrading.html): a dump and a restore, `pg_upgrade`, or replication. With our images:
 
@@ -64,7 +64,7 @@ We restored a small 18 database into 19 with `pg_dumpall` and found its tables a
 
 From PostgreSQL 18, the volume goes on `/var/lib/postgresql`. Up to 17 it goes on `/var/lib/postgresql/data`. Unless you set `PGDATA` yourself, an 18 or 19 container started with a volume at the old path exits immediately.
 
-Our README gave the old path without saying that it was only for 16 and 17, and the example `docker-compose.yml` had the same mistake. Both are fixed. The README also listed tags such as `17-analytics-alpine` that do not exist: the flavor comes last, as in `17-alpine-analytics`.
+Our README gave the old path without saying that it was only for 16 and 17, and the example `docker-compose.yml` had the same mistake. The README now gives both paths. The compose file sets `PGDATA`, so one path works for every major and a volume it created with 16 or 17 is still found. The README also listed tags such as `17-analytics-alpine` that do not exist: the flavor comes last, as in `17-alpine-analytics`.
 
 ## On the site
 

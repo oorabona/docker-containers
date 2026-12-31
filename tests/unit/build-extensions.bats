@@ -776,4 +776,8 @@ EOF
         [ "$status" -eq 0 ]
         [[ "$output" == *"timescaledb supports PostgreSQL up to 18; nothing to do for 19"* ]]
     done
+
+    # The list is a query about the major, not a build.
+    run bash -c '"$@" 2>&1' _ "$SCRIPTS_DIR/build-extensions.sh" postgres --major-version 19 --extension timescaledb --list
+    [[ "$output" != *"nothing to do for 19"* ]]
 }

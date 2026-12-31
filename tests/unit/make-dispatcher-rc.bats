@@ -255,6 +255,7 @@ _export_stubs() {
 # ---------------------------------------------------------------------------
 
 _load_make_build_path() {
+    source "$PROJECT_ROOT/helpers/extension-utils.sh"
     # Evaluate only the production function definitions: sourcing ./make runs
     # its top-level command dispatcher and needs a real Docker environment.
     eval "$(awk '/^do_buildx\(\)/{found=1} found{print} found && /^}$/{exit}' "$PROJECT_ROOT/make")"
@@ -372,14 +373,17 @@ _load_make_build_path() {
     export PATH="$TEST_TEMP_DIR/bin:$PATH"
     cd "$PROJECT_ROOT"
 
-    local flavor
-    for flavor in timeseries full distributed; do
-        : > "$TEST_TEMP_DIR/docker-calls"
-        run ./make build postgres 19-alpine --flavor "$flavor"
-        [ "$status" -ne 0 ]
-        [[ "$output" == *"PostgreSQL 19 has no $flavor variant: "* ]]
-        run grep -c 'build .*--file\|build .*-f ' "$TEST_TEMP_DIR/docker-calls"
-        [ "$output" = 0 ]
+    local flavor dockerfile
+    for flavor in "timeseries TimescaleDB" "full TimescaleDB" "distributed Citus"; do
+        # Dockerfile.base has no extension marker, so the generator never sees it.
+        for dockerfile in Dockerfile Dockerfile.base; do
+            : > "$TEST_TEMP_DIR/docker-calls"
+            run ./make build postgres 19-alpine --flavor "${flavor% *}" --dockerfile "$dockerfile"
+            [ "$status" -ne 0 ]
+            [[ "$output" == *"postgres 19-alpine has no ${flavor% *} variant: "*"${flavor#* }"* ]]
+            run grep -c 'build .*--file\|build .*-f ' "$TEST_TEMP_DIR/docker-calls"
+            [ "$output" = 0 ]
+        done
     done
 
     # The same call for a flavor 19 has reaches the image build.

@@ -251,6 +251,15 @@ _output_value() {
     [[ "$(_output_value selected)" == "false" ]]
 }
 
+@test "a major missing from the variants file refuses instead of being left out" {
+    yq -i 'del(.versions[] | select(.tag == "18"))' "$POSTGRES_DIR/variants.yaml"
+
+    _run_selector
+
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"Could not read the variants of PostgreSQL 18"* ]]
+}
+
 @test "an unreadable variants file refuses instead of leaving majors out" {
     printf 'versions: [\n' > "$POSTGRES_DIR/variants.yaml"
 
