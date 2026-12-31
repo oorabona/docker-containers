@@ -24,11 +24,13 @@ $types = [
 $file = $_SERVER['DOCUMENT_ROOT'] . $_SERVER['DOCUMENT_URI'];
 $type = $types[strtolower(pathinfo($file, PATHINFO_EXTENSION))] ?? null;
 
-if ($type === null || !is_file($file)) {
+$stream = $type !== null && is_file($file) ? @fopen($file, 'rb') : false;
+
+if ($stream === false) {
     http_response_code(404);
     exit;
 }
 
 header("Content-Type: $type");
-header('Content-Length: ' . filesize($file));
-readfile($file);
+header('Content-Length: ' . fstat($stream)['size']);
+fpassthru($stream);
