@@ -75,10 +75,11 @@ jobs:
         run: bash "examples/$EXAMPLE/test.sh"
 
   # One open issue at a time: created by the first failure, commented by the next ones,
-  # closed by the first run that passes.
+  # closed by the first run that passes. Not on a re-run, which tests the commit of its
+  # first attempt: an old success would close the issue of a newer failure.
   report:
     needs: [discover, test]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && github.run_attempt == 1 }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -107,5 +108,5 @@ jobs:
             gh issue create --title "$title" --label automation --body \
               "The tests of the stacks under \`examples/\` failed or could not all run with the published images: $RUN_URL
 
-          Run it locally with \`bash examples/<name>/test.sh\`. The next run on master that passes closes this issue."
+          Run it locally with \`bash examples/<name>/test.sh\`. The next new run on master that passes closes this issue."
           fi

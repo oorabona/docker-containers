@@ -152,14 +152,14 @@ while [ $elapsed -lt $TIMEOUT ]; do
     query=$(jq -c --argjson ds "$datasource" '{from: "now-1h", to: "now", queries: [
         .dashboard.panels[] | select(.title == "Vector Internal Metrics")
         | (if (.datasource.uid // "") == "" then $ds else .datasource end) as $source
-        | .targets[] | select(.hide | not) | . + {datasource: $source}]}' <<< "$answer" || true)
+        | .targets[] | select(.hide | not) | {datasource: $source} + .]}' <<< "$answer" || true)
     if [ -n "$query" ]; then
         answer=$(grafana_api -H 'Content-Type: application/json' -d "$query" http://127.0.0.1:3000/api/ds/query || true)
     fi
-    # One line per row of the table: its value, or "null"
-    values=$(jq -r '.results.A.frames[0] | (.schema.fields | map(.name) | index("value")) as $i | .data.values[$i][]' <<< "$answer" || true)
-    rows=$(grep -c . <<< "$values" || true)
-    with_value=$(grep -cE '^-?[0-9]' <<< "$values" || true)
+    table=$(jq -c '[.results[].frames[0] | (.schema.fields | map(.name)) as $fields | .data.values
+        | [.[$fields | index("name")], .[$fields | index("value")]] | transpose[] | {name: .[0], value: .[1]}]' <<< "$answer" || true)
+    rows=$(jq 'length' <<< "${table:-[]}")
+    with_value=$(jq 'map(select(.value | type == "number")) | length' <<< "${table:-[]}")
     if [ "$rows" -gt 0 ]; then
         break
     fi
@@ -172,6 +172,19 @@ if [ "$rows" -gt 0 ] && [ "$with_value" -eq "$rows" ]; then
 else
     echo "  FAIL: $with_value of $rows metrics have a value; last answer of Grafana:"
     echo "  ${answer:0:500}"
+    exit 1
+fi
+
+# Test: the table shows what Vector stored, checked on its largest value
+largest=$(jq -c 'max_by(.value)' <<< "$table")
+stored=$(docker compose -f "$COMPOSE_FILE" exec -T postgres psql -U vector -d observability -tAc \
+    "SELECT count(*) > 0 FROM metrics, (SELECT '$largest'::jsonb AS shown) AS s
+     WHERE name = shown->>'name' AND shown->>'value' <> '0'
+       AND (COALESCE(counter, gauge)->>'value')::float = (shown->>'value')::float")
+if [ "$stored" = "t" ]; then
+    echo "  OK The table shows the stored values"
+else
+    echo "  FAIL: PostgreSQL does not contain the value of the table: $largest"
     exit 1
 fi
 

@@ -30,7 +30,7 @@ docker compose down -v
 
 ## Tests in CI
 
-The `examples.yaml` workflow runs every `examples/<stack-name>/test.sh` with the published images: every Monday at 01:43 UTC, over three hours after the weekly rebuild starts, on each pull request that changes an example, and by hand. It lists the directories itself and refuses one without a `test.sh`. When a weekly run fails, it opens an issue, which the next run on `master` that passes closes.
+The `examples.yaml` workflow runs every `examples/<stack-name>/test.sh` with the published images: every Monday at 01:43 UTC, over three hours after the weekly rebuild starts, on each pull request that changes an example, and by hand. It lists the directories itself and refuses one without a `test.sh`. When a weekly run fails, it opens an issue, which the next new run on `master` that passes closes.
 
 ## Architecture
 
