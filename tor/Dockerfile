@@ -5,8 +5,7 @@ FROM ${REMOTE_CR}/library/alpine:${OS_IMAGE_TAG}
 
 ARG FLAVOR=default
 # Tor version announced by the image tag. Alpine's repositories carry one tor
-# version at a time, so the build fails when they no longer (or do not yet)
-# provide this one.
+# version at a time, so the installation below fails when it gets another one.
 ARG UPSTREAM_VERSION
 ARG LYREBIRD_VERSION
 ARG NYX_VERSION

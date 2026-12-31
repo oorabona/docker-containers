@@ -55,16 +55,21 @@ fi
 
 th_group "Control port"
 
-# 0100007F:235B is 127.0.0.1:9051 and state 0A is LISTEN in /proc/net/tcp.
-if th_capture "the listening sockets can be read" in_container \
-        "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '\$4 == \"0A\" && \$2 ~ /:235B\$/ {print \$2}'"; then
+# 0100007F:235B is 127.0.0.1:9051 and state 0A is LISTEN. The IPv6 table is
+# absent when the kernel has IPv6 disabled; one that exists must be readable.
+if th_capture "the listening sockets can be read" in_container "
+        sockets=\$(cat /proc/net/tcp) || exit 1
+        if [ -e /proc/net/tcp6 ]; then sockets6=\$(cat /proc/net/tcp6) || exit 1; fi
+        printf '%s\n' \"\$sockets\" \"\${sockets6:-}\" | awk '\$4 == \"0A\" && \$2 ~ /:235B\$/ {print \$2}'"; then
     th_assert_eq "the control port listens on loopback only" "$TH_OUTPUT" "0100007F:235B"
 fi
 
-# With no authentication configured, Tor accepts an empty AUTHENTICATE; a command
-# sent before AUTHENTICATE is refused either way and would prove nothing.
+# PROTOCOLINFO lists every accepted method. A command sent before AUTHENTICATE
+# is refused whatever the configuration and would prove nothing.
 if th_capture "the control port answers without a cookie" in_container \
-        'printf "AUTHENTICATE\r\nQUIT\r\n" | nc -w 5 127.0.0.1 9051'; then
+        'printf "PROTOCOLINFO 1\r\nAUTHENTICATE\r\nQUIT\r\n" | nc -w 5 127.0.0.1 9051'; then
+    th_assert_contains "the cookie is the only way to authenticate" \
+        "$TH_OUTPUT" "250-AUTH METHODS=COOKIE,SAFECOOKIE COOKIEFILE="
     th_assert_contains "the control port refuses a client without the cookie" \
         "$TH_OUTPUT" "515 Authentication failed"
 fi

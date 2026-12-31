@@ -23,6 +23,7 @@ case "$url" in
 esac
 [[ -f "$INDEX_DIR/$arch.tar.gz" ]] || exit 22
 cat "$INDEX_DIR/$arch.tar.gz"
+exit "${CURL_EXIT_STATUS:-0}"
 STUB
     chmod +x "$TEST_TEMP_DIR/bin/curl"
     PATH="$TEST_TEMP_DIR/bin:$PATH"
@@ -57,18 +58,36 @@ publish_index() {
     [ "$output" = "0.4.9.15" ]
 }
 
-@test "tor version stays on the older one until both architectures have the new one" {
+@test "tor version fails while the two architectures have different versions" {
     publish_index x86_64 0.4.9.10-r0
     publish_index aarch64 0.4.9.9-r0
-    run "$PROJECT_ROOT/tor/version.sh" --upstream
-    [ "$status" -eq 0 ]
-    [ "$output" = "0.4.9.9" ]
+    run --separate-stderr "$PROJECT_ROOT/tor/version.sh"
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *"0.4.9.10"*"0.4.9.9"* ]]
 
     publish_index x86_64 0.4.9.9-r0
     publish_index aarch64 0.4.9.10-r0
+    run --separate-stderr "$PROJECT_ROOT/tor/version.sh"
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+}
+
+@test "tor version ignores a package revision that differs between architectures" {
+    publish_index x86_64 0.4.9.18-r1
+    publish_index aarch64 0.4.9.18-r0
     run "$PROJECT_ROOT/tor/version.sh" --upstream
     [ "$status" -eq 0 ]
-    [ "$output" = "0.4.9.9" ]
+    [ "$output" = "0.4.9.18" ]
+}
+
+@test "tor version fails when a download breaks after a readable index" {
+    publish_index x86_64 0.4.9.18-r0
+    publish_index aarch64 0.4.9.18-r0
+    export CURL_EXIT_STATUS=18
+    run --separate-stderr "$PROJECT_ROOT/tor/version.sh"
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
 }
 
 @test "tor version fails when one architecture's index cannot be fetched" {

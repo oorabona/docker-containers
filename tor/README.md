@@ -48,9 +48,9 @@ Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, 
 
 Tor, Lyrebird, and Nyx are installed from Alpine packages. The image records the actual installed package versions in `/usr/local/share/tor/package-versions.env`.
 
-**Only the current Tor version is kept**, in both flavors. Alpine's repositories carry one Tor version at a time, so an older version cannot be rebuilt with the operating system's security updates. The build fails when the Tor that Alpine provides is not the one in the tag.
+**Only the current Tor version is kept**, in both flavors. Alpine's repositories carry one Tor version at a time, so an older version cannot be rebuilt with the operating system's security updates. The build fails when it installs a Tor that is not the one in the tag.
 
-A new version is published once Alpine has packaged it for amd64 and arm64, usually a few hours to a few days after the Tor Project's release; a Tor release that Alpine skips is skipped here too. The previous version's tags are then removed from GHCR and Docker Hub. Use `latest` or `latest-monitoring` to follow Tor's updates; to stay on one exact image, mirror it to your own registry.
+A new version is published once Alpine has packaged it for amd64 and arm64, usually a few hours to a few days after the Tor Project's release; a Tor release that Alpine skips is skipped here too. The previous version is then no longer declared, and the daily registry cleanup removes its tags from GHCR and Docker Hub. Use `latest` or `latest-monitoring` to follow Tor's updates; to stay on one exact image, mirror it to your own registry.
 
 Lyrebird and Nyx remain tracked against upstream releases as an advisory traceability signal. A PR such as `LYREBIRD_VERSION: 0.8.1 -> 0.9.0` means upstream released a new version and Alpine should be checked; merging that PR updates the declared signal, but the running image changes only after Alpine repackages and the image is rebuilt.
 

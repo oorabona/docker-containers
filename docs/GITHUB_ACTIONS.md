@@ -655,9 +655,8 @@ The guard is deliberate: running a fork's code with this workflow's `DOCKERHUB_T
 `GITHUB_TOKEN` in scope is the escalation class `pull_request_target` is known for, and it
 is not worth trading for a green mark on a check that blocks nothing.
 
-Every container shipping a `test.sh` is e2e-enabled — ansible, debian, jekyll, openresty,
-openvpn, php, postgres, sslh, terraform, opentofu, tor, vector, web-shell, wordpress — so a pull
-request touching any of them reaches this.
+This concerns every container whose `variants.yaml` sets `tests.e2e.enabled: true`, when the pull
+request builds its image or changes its `test.sh`.
 
 ### Workflow Architecture Issues
 

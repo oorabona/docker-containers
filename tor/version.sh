@@ -23,15 +23,19 @@ case "${1:-}" in
         ;;
 esac
 
-# Version of the tor package in Alpine's current stable release, the one
-# library/alpine:latest is built from, for one architecture.
+# Version of the tor package in Alpine's current stable release, for one
+# architecture. The base image can stay on the previous release for a short
+# time after a new one; the build then checks the version it really installs.
 alpine_tor_version() {
     local arch="$1" package_version
 
-    package_version=$(curl -fsSL --retry 2 --connect-timeout 15 --max-time 60 \
+    package_version=$(curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 --max-time 60 \
         "https://dl-cdn.alpinelinux.org/alpine/latest-stable/community/${arch}/APKINDEX.tar.gz" \
         | tar -xzO -f - APKINDEX \
-        | awk '/^P:/ { name = substr($0, 3) } /^V:/ && name == "tor" { print substr($0, 3) }')
+        | awk '/^P:/ { name = substr($0, 3) } /^V:/ && name == "tor" { print substr($0, 3) }') || {
+        echo "Could not read Alpine's ${arch} package index" >&2
+        return 1
+    }
 
     if [[ ! "$package_version" =~ ^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)-r[0-9]+$ ]]; then
         echo "No usable tor version in Alpine's ${arch} package index: '${package_version}'" >&2
@@ -42,8 +46,13 @@ alpine_tor_version() {
 
 amd64_version=$(alpine_tor_version x86_64)
 arm64_version=$(alpine_tor_version aarch64)
-# Alpine publishes each architecture on its own: a version is available once both have it.
-upstream_version=$(printf '%s\n' "$amd64_version" "$arm64_version" | sort -V | head -n 1)
+# Alpine publishes each architecture on its own. While they differ, no version
+# can be built for both.
+if [[ "$amd64_version" != "$arm64_version" ]]; then
+    echo "Alpine has tor ${amd64_version} for x86_64 and ${arm64_version} for aarch64" >&2
+    exit 1
+fi
+upstream_version="$amd64_version"
 
 case "${1:-}" in
     --upstream)
