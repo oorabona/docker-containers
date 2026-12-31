@@ -18,6 +18,8 @@ Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, 
 
 ## Quick Start
 
+Put `nginx.conf` and `static.php` from [`examples/wordpress-stack`](https://github.com/oorabona/docker-containers/tree/master/examples/wordpress-stack) beside this file. `static.php` sends the stylesheets, scripts and images that only the WordPress container holds.
+
 ```yaml
 services:
   openresty:
@@ -84,7 +86,7 @@ volumes:
 
 With `WP_AUTO_INSTALL=true`, the site is fully operational on first boot — no setup wizard needed.
 
-**Important:** This container runs PHP-FPM on port 9000. It requires a reverse proxy (OpenResty, Nginx, Caddy) to serve HTTP traffic. The proxy does not see the stylesheets, scripts and images inside this container: [`examples/wordpress-stack`](https://github.com/oorabona/docker-containers/tree/master/examples/wordpress-stack) holds a complete `nginx.conf` and the `static.php` that sends them.
+**Important:** This container runs PHP-FPM on port 9000. It requires a reverse proxy (OpenResty, Nginx, Caddy) to serve HTTP traffic.
 
 ## Features
 

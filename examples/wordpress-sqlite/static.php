@@ -33,4 +33,5 @@ if ($stream === false) {
 
 header("Content-Type: $type");
 header('Content-Length: ' . fstat($stream)['size']);
+header('Cache-Control: max-age=2592000'); // 30 days
 fpassthru($stream);

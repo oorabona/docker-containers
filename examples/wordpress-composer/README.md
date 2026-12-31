@@ -50,7 +50,9 @@ docker compose exec wordpress wp core install \
 
 ## Static files
 
-The files of WordPress core, themes and plugins exist only in the WordPress container, so OpenResty asks PHP-FPM for them: `static.php` sends `.css`, `.js`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.ico`, `.svg`, `.webp`, `.avif`, `.woff`, `.woff2`, `.ttf` and `.eot` files. To serve another type, add it to `static.php` and to its location in `nginx.conf`. A rebuilt image needs no other step. OpenResty reads uploads itself, from the `wp_uploads` volume mounted read-only.
+The files of WordPress core, themes and plugins exist only in the WordPress container, so OpenResty asks PHP-FPM for them: `static.php` sends `.css`, `.js`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.ico`, `.svg`, `.webp`, `.avif`, `.woff`, `.woff2`, `.ttf` and `.eot` files. To serve another type, add it to `static.php` and to its location in `nginx.conf`. Browsers keep these files for 30 days, so a changed file needs a new URL; WordPress adds `?ver=` for that.
+
+OpenResty reads uploads itself, from the `wp_uploads` volume mounted read-only, and everything there is public except `.php` files and `woocommerce_uploads/`. If another plugin stores private files under `uploads/`, deny its directory in `nginx.conf`.
 
 ## Admin access
 

@@ -8,6 +8,8 @@ set -euo pipefail
 COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
 # Not the default project: the cleanup must not delete the volumes of a stack in use
 export COMPOSE_PROJECT_NAME="wordpress-stack-test"
+# The login is visible at first, whatever the environment or .env says
+export WP_ADMIN_PATH=
 TIMEOUT=90
 
 # Helper: run wp-cli in the WordPress container (stderr suppressed for PHP deprecation noise)
@@ -153,7 +155,7 @@ fi
 # Requests a path and compares the answer with the file in the WordPress container.
 check_static_file() {
     local label=$1 path=$2 want_type=$3 got
-    got=$(curl -sS -o "$work_dir/got" -w '%{http_code} %{content_type}' "http://${host_addr}/$path") || got="a transfer error"
+    got=$(curl -sS --max-time 20 -o "$work_dir/got" -w '%{http_code} %{content_type}' "http://${host_addr}/$path") || got="a transfer error"
     docker compose -f "$COMPOSE_FILE" exec -T wordpress cat "/var/www/html/${path%%\?*}" > "$work_dir/want"
     # PHP adds a charset to text types
     if [ "${got%%;*}" = "200 $want_type" ] && [ -s "$work_dir/want" ] && cmp -s "$work_dir/got" "$work_dir/want"; then
@@ -168,7 +170,7 @@ check_static_file() {
 check_status() {
     local want=$1 path=$2 got
     shift 2
-    got=$(curl -sS --path-as-is -o "$work_dir/got" -w '%{http_code}' "$@" "http://${host_addr}/$path") || got="a transfer error"
+    got=$(curl -sS --max-time 20 --path-as-is -o "$work_dir/got" -w '%{http_code}' "$@" "http://${host_addr}/$path") || got="a transfer error"
     if [ "$got" != "$want" ]; then
         echo "  FAIL: /$path answered '$got' (expected $want)"
         exit 1
@@ -180,7 +182,7 @@ echo "  Checking static files..."
 check_static_file "WordPress stylesheet" "wp-includes/css/dashicons.min.css?ver=1" text/css
 check_status 404 wp-includes/css/missing.css
 
-# WordPress stores the image itself, so this also checks the owner of the uploads volume
+# WordPress stores the image itself, so this also checks that it can write to the volume
 # shellcheck disable=SC2016  # PHP variables, not shell ones
 upload=$(wp_exec eval '$f = wp_upload_bits("probe.png", null, file_get_contents(ABSPATH . "wp-admin/images/w-logo-blue.png")); echo "\n", wp_parse_url($f["url"], PHP_URL_PATH);' | tail -n 1 || true)
 check_static_file "uploaded image" "${upload#/}" image/png
@@ -204,23 +206,46 @@ check_status 403 wp-content/uploads/probe.PHP
 check_status 404 wp-content/uploads/probe.php/x.css
 echo "  OK .php files in uploads are refused"
 
+# Test: private files are refused even with the extension of a public one
+echo "  Checking that private files are refused..."
+for file in wp-content/plugins/probe/.env.css wp-content/uploads/.env.css \
+    wp-content/uploads/woocommerce_uploads/probe.png; do
+    docker compose -f "$COMPOSE_FILE" exec -T wordpress sh -c \
+        'mkdir -p "${1%/*}" && echo private > "$1"' sh "/var/www/html/$file"
+    check_status 403 "$file"
+done
+echo "  OK private files are refused"
+
 # Test: WP_ADMIN_PATH hides the login and the admin files, and its URL opens them.
 # Its value ends like a static file, which must not change anything.
 echo "  Checking the hidden login..."
 admin_css=wp-admin/css/login.min.css
 check_status 200 "$admin_css"
+check_status 200 wp-login.php
 WP_ADMIN_PATH=entry.webp docker compose -f "$COMPOSE_FILE" up -d --no-deps openresty
 elapsed=0
-until curl -s -o /dev/null "http://${host_addr}/" || [ $elapsed -ge $TIMEOUT ]; do
+until curl -sf --max-time 5 -o /dev/null "http://${host_addr}/" || [ $elapsed -ge $TIMEOUT ]; do
     sleep 1
     elapsed=$((elapsed + 1))
 done
-for path in wp-login.php wp-admin/ "$admin_css"; do
+for path in wp-login.php wp-admin/ wp-admin/index.php "$admin_css"; do
     check_status 404 "$path"
+    check_status 404 "$path" -b _wpa=wrong
 done
-check_status 302 entry.webp -c "$work_dir/cookies"
+check_status 302 entry.webp -c "$work_dir/cookies" -D "$work_dir/headers"
+if ! grep -qiE '^Location: [^ ]*/wp-login\.php\s*$' "$work_dir/headers" ||
+    grep -qiE '^(Expires|Cache-Control):' "$work_dir/headers"; then
+    echo "  FAIL: the secret URL must lead to the login form and must not be cached"
+    cat "$work_dir/headers"
+    exit 1
+fi
 check_status 200 wp-login.php -b "$work_dir/cookies"
 check_status 200 "$admin_css" -b "$work_dir/cookies"
 echo "  OK hidden login"
+
+# Test: a permalink reaches the post that WordPress creates at installation
+check_status 200 hello-world/ -H "Host: localhost:8080"
+grep -q "Hello world!" "$work_dir/got" || { echo "  FAIL: the permalink did not show the post"; exit 1; }
+echo "  OK permalink"
 
 echo "  All WordPress Stack tests passed"
