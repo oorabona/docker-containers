@@ -18,6 +18,12 @@ setup() {
 #!/usr/bin/env bash
 url="${!#}"
 echo "$url" >> "$CURL_CALLS"
+# A retry would write a second archive after a broken one in the caller's pipe.
+# curl reads .curlrc, which can ask for retries too, unless -q comes first.
+if [[ "$1" != "-q" || " $* " == *" --retry"* ]]; then
+    echo "retries are possible: $*" >&2
+    exit 2
+fi
 case "$url" in
     https://dl-cdn.alpinelinux.org/alpine/latest-stable/community/x86_64/APKINDEX.tar.gz) arch=x86_64 ;;
     https://dl-cdn.alpinelinux.org/alpine/latest-stable/community/aarch64/APKINDEX.tar.gz) arch=aarch64 ;;
@@ -107,12 +113,14 @@ publish_index() {
     run --separate-stderr "$PROJECT_ROOT/tor/version.sh"
     [ "$status" -ne 0 ]
     [ -z "$output" ]
+    [ "$stderr" = "No usable tor version in Alpine's x86_64 package index" ]
 
     publish_index x86_64 0.5.0.1_alpha-r0
     publish_index aarch64 0.5.0.1_alpha-r0
     run --separate-stderr "$PROJECT_ROOT/tor/version.sh"
     [ "$status" -ne 0 ]
     [ -z "$output" ]
+    [ "$stderr" = "No usable tor version in Alpine's x86_64 package index" ]
 }
 
 @test "tor tag suffix and registry pattern need no network" {
