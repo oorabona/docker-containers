@@ -109,11 +109,14 @@ The process is **idempotent** — restarting the container skips installation if
 
 ## Environment Variables
 
-### Database (required)
+### Database
+
+The entrypoint generates `wp-config.php` when there is none, and needs either `WORDPRESS_DB_HOST` or `WP_DB_TYPE=sqlite` for it.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `WORDPRESS_DB_HOST` | Database hostname | — |
+| `WP_DB_TYPE` | `sqlite` for a site without a database server | `mysql` |
+| `WORDPRESS_DB_HOST` | MariaDB/MySQL hostname | — |
 | `WORDPRESS_DB_NAME` | Database name | `wordpress` |
 | `WORDPRESS_DB_USER` | Database username | `root` |
 | `WORDPRESS_DB_PASSWORD` | Database password | — |
@@ -132,7 +135,7 @@ The process is **idempotent** — restarting the container skips installation if
 | `WP_TIMEZONE` | Timezone (e.g. `Europe/Paris`) | — |
 | `WP_PLUGINS` | Comma-separated plugin slugs | — |
 
-All variables support the `_FILE` suffix for Docker secrets (e.g. `WP_ADMIN_PASSWORD_FILE`).
+`WORDPRESS_DB_NAME`, `WORDPRESS_DB_USER`, `WORDPRESS_DB_PASSWORD`, `WP_SITE_URL`, `WP_SITE_TITLE` and the `WP_ADMIN_*` variables support the `_FILE` suffix for Docker secrets (e.g. `WP_ADMIN_PASSWORD_FILE`).
 
 ### Build Arguments
 
@@ -237,9 +240,10 @@ services:
 
 | Path | Description | Notes |
 |------|-------------|-------|
-| `/var/www/html/wp-content/uploads` | Media uploads | Only writable volume needed |
+| `/var/www/html/wp-content/uploads` | Media uploads | Keeps them when the container is recreated |
+| `/var/www/html/wp-content/database` | SQLite database file | Only for a site that uses SQLite |
 
-WordPress core, plugins, and themes are baked into the image. Only the uploads directory needs persistent storage.
+WordPress core, plugins, and themes are baked into the image. The image holds both directories, owned by the `wordpress` user (uid 1000), and Docker by default gives that owner to an empty named volume mounted there. A bind mount, a volume that already holds files, or one mounted with `volume-nocopy` keeps its owner: uid 1000, as seen in the container, must be able to write to it.
 
 ## WP-CLI Usage
 
@@ -323,9 +327,9 @@ Alpine Linux
 
 ### Database Backend
 
-This image is designed for **MariaDB/MySQL**, which is WordPress's native and most battle-tested database backend.
+**MariaDB/MySQL** is the default and WordPress's native, most battle-tested database backend.
 
-WordPress 6.4+ introduced experimental SQLite support via a drop-in plugin. A future lightweight variant could leverage SQLite for single-container deployments (dev environments, static-ish sites, edge hosting), eliminating the MariaDB dependency. This is not currently implemented.
+When `WP_DB_TYPE=sqlite` is set at the first start, while no `wp-config.php` exists, WordPress stores its data in `wp-content/database/.ht.sqlite` through the SQLite Database Integration plugin, which the image contains, and needs no database server. See [`examples/wordpress-sqlite`](https://github.com/oorabona/docker-containers/tree/master/examples/wordpress-sqlite).
 
 ## Building Locally
 
