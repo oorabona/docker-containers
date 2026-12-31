@@ -1360,3 +1360,24 @@ YAML
     echo "$output" | grep -qx 60
     echo "$output" | grep -qx 120
 }
+
+@test "aggregate_build_results: a red image test is not a missing result, only the refused container is retried" {
+    local workflow="${ORIG_DIR}/.github/workflows/auto-build.yaml" jobs results result
+    # The names GitHub shows for the jobs of a run where the amd64 test of sslh failed.
+    jobs=$(yq -o=json '.jobs' "$workflow" | jq -c '. as $jobs | {jobs: ({
+        "bake-build-amd64": "success", "bake-build-arm64": "success", "test-images-arm64": "success",
+        "test-images-amd64": "failure", "bake-merge": "failure"}
+        | to_entries | map({name: $jobs[.key].name, conclusion: .value}))}')
+    [ "$(jq '.jobs | length' <<< "$jobs")" -eq 5 ]
+    [ "$(jq '[.jobs[].name | strings] | length' <<< "$jobs")" -eq 5 ]
+    results='[{"container":"sslh","variant":"","tag":"v2","arch":"amd64","result":"success"},
+        {"container":"sslh","variant":"","tag":"v2","arch":"arm64","result":"success"},
+        {"container":"sslh","variant":"","tag":"v2","arch":"manifest","result":"failure"},
+        {"container":"vector","variant":"","tag":"0.59","arch":"amd64","result":"success"},
+        {"container":"vector","variant":"","tag":"0.59","arch":"arm64","result":"success"},
+        {"container":"vector","variant":"","tag":"0.59","arch":"manifest","result":"success"}]'
+    result=$(aggregate_build_results "$results" '["sslh","vector"]' "$jobs")
+    [ "$(jq -c .failed_this_run <<< "$result")" = '["sslh"]' ]
+    [ "$(jq -c .recovered_candidates <<< "$result")" = '["vector"]' ]
+    [ "$(jq -c .unmapped_failure <<< "$result")" = 'false' ]
+}

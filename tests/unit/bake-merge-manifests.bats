@@ -19,18 +19,40 @@ load "../test_helper"
 # Helpers
 # ---------------------------------------------------------------------------
 
-# Create a mock docker script that records every invocation to a log file.
-# DOCKER_LOG is set to the log file path; the mock always exits 0.
+# Create a mock docker script that records every write to a log file.
+# DOCKER_LOG is set to the log file path. A tag has the digest written in
+# $REGISTRY/<reference with / as _>, or one computed from the reference; a file
+# that is there but empty is a tag that cannot be read.
 _setup_docker_mock() {
     export DOCKER_LOG="${TEST_TEMP_DIR}/docker-calls.log"
     touch "$DOCKER_LOG"
     cat > "${TEST_TEMP_DIR}/bin/docker" <<'MOCK'
 #!/usr/bin/env bash
+if [[ "$1 $2 $3 $4 $5" == "buildx imagetools inspect --format {{json .Manifest}}" ]]; then
+    file="${REGISTRY}/${6//\//_}"
+    if [[ -f "$file" ]]; then
+        digest=$(cat "$file")
+        [[ -n "$digest" ]] || { echo "unauthorized" >&2; exit 1; }
+    else
+        digest="sha256:$(printf '%s' "$6" | sha256sum | cut -d' ' -f1)"
+    fi
+    printf '{"digest":"%s"}\n' "$digest"
+    exit 0
+fi
+# The version declared by the image of a digest; a moving tag has none here.
+if [[ "$1 $2 $3 $4 $5" == "buildx imagetools inspect --format {{json .Image}}" ]]; then
+    version=$(cat "${REGISTRY}/version-${6##*@}") || exit 1
+    printf '{"config":{"Env":["PG_VERSION=%s"]}}\n' "$version"
+    exit 0
+fi
 # Append the full invocation to the log file (one space-joined line)
 printf '%s\n' "$*" >> "${DOCKER_LOG}"
 exit 0
 MOCK
-    chmod +x "${TEST_TEMP_DIR}/bin/docker"
+    printf '%s\n' '#!/bin/sh' 'exit 0' > "${TEST_TEMP_DIR}/bin/sleep"
+    chmod +x "${TEST_TEMP_DIR}/bin/docker" "${TEST_TEMP_DIR}/bin/sleep"
+    export REGISTRY="${TEST_TEMP_DIR}/registry"
+    mkdir -p "$REGISTRY"
     export DOCKER="${TEST_TEMP_DIR}/bin/docker"
     export PATH="${TEST_TEMP_DIR}/bin:$PATH"
 }
@@ -43,7 +65,32 @@ setup() {
     setup_temp_dir
     mkdir -p "${TEST_TEMP_DIR}/bin"
     _setup_docker_mock
-    unset BAKE_MERGE_PUBLISHED_TAGS_FILE
+    unset BAKE_MERGE_PUBLISHED_TAGS_FILE BAKE_MERGE_RECEIPT_DIR BAKE_TESTED_AMD64 BAKE_TESTED_ARM64 DRY_RUN
+    unset GITHUB_RUN_ATTEMPT GITHUB_REF GITHUB_SHA GITHUB_SERVER_URL GITHUB_REPOSITORY
+}
+
+# _digest_of <reference>: the digest the mock gives to a tag that has no file.
+_digest_of() {
+    printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"
+}
+
+# _pass <container>:<tag>...: both lists of tested images, with the present
+# digests of the two architecture tags.
+_pass() {
+    local arch cell entries
+    for arch in amd64 arm64; do
+        entries=()
+        for cell in "$@"; do
+            entries+=("$(_entry "$cell" "$(_digest_of "ghcr.io/oorabona/${cell}-${arch}")")")
+        done
+        export "BAKE_TESTED_${arch^^}=$(printf '%s\n' "${entries[@]}" | jq -cs .)"
+    done
+}
+
+# _entry <container>:<tag> <digest>
+_entry() {
+    jq -cn --arg container "${1%%:*}" --arg tag "${1#*:}" --arg digest "$2" \
+        '{container: $container, tag: $tag, version: "1", variant: "", flavor: "", digest: $digest}'
 }
 
 teardown() {
@@ -52,6 +99,11 @@ teardown() {
 
 # Run the merge script with the mock DOCKER
 _run_merge() {
+    local cells
+    cells=$(bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --cells "$@" 2>/dev/null \
+        | jq -r '.[] | "\(.container):\(.tag)"')
+    # shellcheck disable=SC2086 # one word per cell
+    _pass $cells
     run bash "${PROJECT_ROOT}/scripts/bake-merge-manifests.sh" "$@"
 }
 
@@ -63,20 +115,9 @@ receipt_path_for_pair() {
 }
 
 _set_postgres_inspect_mock() {
-    local amd64_version="$1" arm64_version="$2"
-    cat > "$DOCKER" <<MOCK
-#!/usr/bin/env bash
-if [[ "\$*" == *"imagetools inspect"* ]]; then
-    if [[ "\$*" == *"-arm64" ]]; then
-        printf '%s\\n' '{"config":{"Env":["PG_VERSION=${arm64_version}"]}}'
-    else
-        printf '%s\\n' '{"config":{"Env":["PG_VERSION=${amd64_version}"]}}'
-    fi
-    exit 0
-fi
-printf '%s\\n' "\$*" >> "\${DOCKER_LOG}"
-MOCK
-    chmod +x "$DOCKER"
+    local image="ghcr.io/oorabona/postgres:16-alpine-vector"
+    printf '%s\n' "$1" > "${REGISTRY}/version-$(_digest_of "${image}-amd64")"
+    printf '%s\n' "$2" > "${REGISTRY}/version-$(_digest_of "${image}-arm64")"
 }
 
 @test "postgres retained bake cell publishes its PG_VERSION-verified precise alias" {
@@ -213,21 +254,18 @@ EOF
 # ---------------------------------------------------------------------------
 # STRICT — both arch sources always present in every GHCR create call.
 # Assert every "imagetools create" line that has a ghcr.io -t ref also
-# passes both -amd64 and -arm64 sources.
+# passes the digests of both architectures.
 # ---------------------------------------------------------------------------
-@test "strict — every GHCR imagetools create call lists both -amd64 and -arm64 sources" {
+@test "strict — every GHCR imagetools create call lists two sources by digest" {
     _run_merge web-shell github-runner debian
     [ "$status" -eq 0 ]
 
     # Every imagetools create line that targets GHCR must end with both arch sources
-    local line
+    local line first second
+    [ -s "$DOCKER_LOG" ]
     while IFS= read -r line; do
-        [[ "$line" == *"imagetools create"* ]] || continue
-        [[ "$line" == *"ghcr.io/oorabona/"* ]] || continue
-        # The line must contain an -amd64 source ref
-        [[ "$line" == *"-amd64"* ]]
-        # The line must contain an -arm64 source ref
-        [[ "$line" == *"-arm64"* ]]
+        read -r first second <<< "$(grep -oE '@sha256:[a-f0-9]{64}' <<< "$line" | paste -sd' ')"
+        [ -n "$first" ] && [ -n "$second" ] && [ "$first" != "$second" ] || return 1
     done < "$DOCKER_LOG"
 }
 
@@ -241,22 +279,15 @@ EOF
     [ "$status" -eq 0 ]
 
     # A line is "single-arch rolling" if it has -t *:latest* but only one
-    # arch suffix in the source refs (i.e. has -amd64 XOR -arm64, not both).
+    # source digest.
     local line
     local bad=0
     while IFS= read -r line; do
         [[ "$line" == *"imagetools create"* ]] || continue
         [[ "$line" == *":latest"* ]] || continue
 
-        local has_amd=0 has_arm=0
-        [[ "$line" == *"-amd64"* ]] && has_amd=1
-        [[ "$line" == *"-arm64"* ]] && has_arm=1
-
         # Both must be present for any :latest rolling publish
-        if [[ "$has_amd" -eq 1 && "$has_arm" -eq 1 ]]; then
-            continue  # correct
-        fi
-        bad=$(( bad + 1 ))
+        [ "$(grep -oE '@sha256:[a-f0-9]{64}' <<< "$line" | sort -u | wc -l)" -eq 2 ] || bad=$(( bad + 1 ))
     done < "$DOCKER_LOG"
 
     [ "$bad" -eq 0 ]
@@ -327,6 +358,7 @@ source "${PROJECT_ROOT}/scripts/bake-merge-manifests.sh"
 _merge_cell "$@"
 CALLER
     chmod +x "$caller_script"
+    _pass "$1:$2"
     run bash "$caller_script" "$@"
 }
 
@@ -392,6 +424,7 @@ main github-runner
 EOF
     chmod +x "$caller_script"
 
+    _pass github-runner:2.337.0-windows-ltsc2022-dev
     run bash "$caller_script"
 
     [ "$status" -eq 0 ]
@@ -495,13 +528,8 @@ EOF
     printf '%s\n' '#!/usr/bin/env bash' \
         'printf '\''[{"container":"debian","tag":"trixie","flavor":"","variant":"","is_default":true,"is_latest_version":true,"intermediate_ref":"ghcr.io/oorabona/debian:trixie"},{"container":"debian","tag":"bookworm","flavor":"","variant":"","is_default":true,"is_latest_version":false,"intermediate_ref":"ghcr.io/oorabona/debian:bookworm"}]\n'\''' > "$mock_gen"
     chmod +x "$mock_gen"
-    cat > "${TEST_TEMP_DIR}/bin/docker" <<'MOCK'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >> "${DOCKER_LOG}"
-[[ "$*" == *"bookworm-amd64"* ]] && exit 1
-exit 0
-MOCK
-    chmod +x "${TEST_TEMP_DIR}/bin/docker"
+    sed -i 's/^exit 0$/[[ "$*" != *":bookworm "* ]]/' "${TEST_TEMP_DIR}/bin/docker"
+    _pass debian:trixie debian:bookworm
 
     local caller_script="${TEST_TEMP_DIR}/_partial_merge_caller.sh"
     cat > "$caller_script" <<'EOF'
@@ -561,6 +589,7 @@ compute_cell_publisher_tag_suffixes() { printf 'partial\n'; return 1; }
 _merge_cell debian trixie '' true ghcr.io/oorabona/debian:trixie true
 EOF
     chmod +x "$caller_script"
+    _pass debian:trixie
 
     run bash "$caller_script"
 
@@ -603,6 +632,7 @@ compute_cell_publisher_tag_suffixes() { return 0; }
 _merge_cell debian trixie '' true ghcr.io/oorabona/debian:trixie true
 EOF
     chmod +x "$caller_script"
+    _pass debian:trixie
 
     run bash "$caller_script"
 
@@ -701,10 +731,279 @@ _run_containers_guard() {
     bad_lines=$(grep "imagetools" "$DOCKER_LOG" | grep -vc "imagetools create" || true)
     [ "$bad_lines" -eq 0 ]
 
-    # The args must include at least one -t ref and both arch source refs
+    # The args must include at least one -t ref and both arch sources
     local log_line
     log_line=$(grep "imagetools create" "$DOCKER_LOG" | head -1)
     [[ "$log_line" == *"-t "* ]]
-    [[ "$log_line" == *"-amd64"* ]]
-    [[ "$log_line" == *"-arm64"* ]]
+    [ "$(grep -oE '@sha256:[a-f0-9]{64}' <<< "$log_line" | sort -u | wc -l)" -eq 2 ]
+}
+
+# ---------------------------------------------------------------------------
+# Only tested digests are published. These tests run the script by its command
+# line in a copy of the checkout, whose generator plans the cells given here.
+#
+# Every architecture tag of the mock registry points to the digests A (amd64) and
+# B (arm64) unless a test says otherwise.
+# ---------------------------------------------------------------------------
+A="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+B="sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+C="sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+# _plan <container>:<tag>...: the cells of the run; the tag "1" is the latest version.
+_plan() {
+    REPO="${TEST_TEMP_DIR}/repo"
+    mkdir -p "$REPO/scripts"
+    cp -r "${PROJECT_ROOT}/helpers" "$REPO/"
+    cp "${PROJECT_ROOT}/scripts/bake-merge-manifests.sh" "$REPO/scripts/"
+    printf '%s\n' "$@" | jq -Rc 'split(":") | {container: .[0], tag: .[1], variant: "", flavor: "", os: "linux",
+        is_default: true, is_latest_version: (.[1] == "1"), matrix_version: .[1], full_version: "",
+        intermediate_ref: "ghcr.io/oorabona/\(.[0]):\(.[1])"}' | jq -sc . > "$REPO/cells.json"
+    printf '%s\n' '#!/bin/sh' 'cat "$(dirname "$0")/../cells.json"' > "$REPO/scripts/generate-bake-hcl.sh"
+    chmod +x "$REPO/scripts/generate-bake-hcl.sh"
+    local cell
+    for cell in "$@"; do
+        _tag_points_to "$cell-amd64" "$A"
+        _tag_points_to "$cell-arm64" "$B"
+    done
+}
+
+_tag_points_to() {
+    printf '%s' "$2" > "${REGISTRY}/ghcr.io_oorabona_$1"
+}
+
+# _tested <amd64|arm64> <entry>...
+_tested() {
+    local name="BAKE_TESTED_${1^^}"
+    shift
+    export "$name=$(printf '%s\n' "$@" | jq -cs .)"
+}
+
+_merge() {
+    : > "$DOCKER_LOG"
+    run bash "$REPO/scripts/bake-merge-manifests.sh"
+}
+
+# The final tags written, one line per cell: "<container>:<tag>,<alias> <sources>"
+_published() {
+    sed -E 's/^buildx imagetools create//; s/ -t ghcr\.io\/oorabona\// +/g; s/ ghcr\.io\/oorabona\/[^@ ]*@sha256:(.)[a-f0-9]{63}/ \1/g; s/^ \+//; s/ \+/,/g' "$DOCKER_LOG"
+}
+
+@test "the final tags are written from the two tested digests" {
+    _plan app:1
+    _tested amd64 "$(_entry app:1 "$A")"
+    _tested arm64 "$(_entry app:1 "$B")"
+    _merge
+    [ "$status" -eq 0 ]
+    [ "$(cat "$DOCKER_LOG")" = "buildx imagetools create -t ghcr.io/oorabona/app:1 -t ghcr.io/oorabona/app:latest ghcr.io/oorabona/app@$A ghcr.io/oorabona/app@$B" ]
+}
+
+@test "the PostgreSQL version is read from the two tested digests" {
+    local arm64_version expected
+    _plan postgres:18-alpine
+    jq -c '.[0].full_version = "18.4-alpine" | .[0].matrix_version = "18"' "$REPO/cells.json" > "$REPO/cells"
+    mv "$REPO/cells" "$REPO/cells.json"
+    _tested amd64 "$(_entry postgres:18-alpine "$A")"
+    _tested arm64 "$(_entry postgres:18-alpine "$B")"
+    echo 18.4 > "${REGISTRY}/version-$A"
+    while read -r arm64_version expected; do
+        echo "$arm64_version" > "${REGISTRY}/version-$B"
+        _merge
+        [ "$status" -eq 0 ]
+        [ "$(_published)" = "$expected a b" ]
+    done <<'EOF'
+18.4 postgres:18-alpine,postgres:18.4-alpine
+18.3 postgres:18-alpine
+EOF
+}
+
+@test "a refused cell does not stop the next ones, and the run fails naming it" {
+    _plan first:1 second:1
+    _tested amd64 "$(_entry second:1 "$A")"
+    _tested arm64 "$(_entry first:1 "$B")" "$(_entry second:1 "$B")"
+    _merge
+    [ "$status" -eq 1 ]
+    [ "$(_published)" = "second:1,second:latest a b" ]
+    [[ "$output" == *'::error::first:1 refused: not in the list of images that passed the job "Test images (amd64)"'* ]]
+    [[ "$output" != *"second:1 refused"* ]]
+}
+
+# _refuses <text of the error>: "bad:1" is refused, "good:1" is published.
+_refuses() {
+    _merge
+    [ "$status" -eq 1 ] || return 1
+    [ "$(_published)" = "good:1,good:latest a b" ] || return 1
+    [[ "$output" == *"::error::bad:1 refused: "*"$1"* ]]
+}
+
+@test "a cell without exactly one valid entry on each architecture is refused" {
+    local good_a good_b upper
+    upper="sha256:$(tr a-f A-F <<< "${A#sha256:}")"
+    _plan bad:1 good:1
+    good_a=$(_entry good:1 "$A") good_b=$(_entry good:1 "$B")
+
+    # Tested on one architecture only.
+    _tested amd64 "$good_a" "$(_entry bad:1 "$A")"
+    _tested arm64 "$good_b"
+    _refuses 'Test images (arm64)'
+    _tested amd64 "$good_a"
+    _tested arm64 "$good_b" "$(_entry bad:1 "$B")"
+    _refuses 'Test images (amd64)'
+
+    # The tag of another container, or another tag of the container.
+    _tested amd64 "$good_a" "$(_entry other:1 "$A")"
+    _refuses 'Test images (amd64)'
+    _tested amd64 "$good_a" "$(_entry good:2 "$A")" "$(_entry bad:2 "$A")"
+    _refuses 'Test images (amd64)'
+
+    # Several entries: other digests, the same digest, one of them malformed.
+    _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 "$C")"
+    _refuses 'several entries or a malformed digest'
+    _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 "$A")"
+    _refuses 'several entries or a malformed digest'
+    _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 latest)"
+    _refuses 'several entries or a malformed digest'
+
+    # A malformed digest, that the registry gives too.
+    local malformed
+    for malformed in latest "$upper" "${A}a" "$A"$'\n' ""; do
+        _tag_points_to bad:1-amd64 "${malformed:-$A}"
+        _tested amd64 "$good_a" "$(_entry bad:1 "$malformed")"
+        _refuses 'several entries or a malformed digest'
+    done
+}
+
+@test "an unusable list refuses every cell and names the job to run again" {
+    local list
+    _plan app:1 app:2
+    _tested arm64 "$(_entry app:1 "$B")" "$(_entry app:2 "$B")"
+    for list in absent '' '{not json' '{}' '"app"' '[][]' '[]'; do
+        export BAKE_TESTED_AMD64="$list"
+        [[ "$list" != absent ]] || unset BAKE_TESTED_AMD64
+        _merge
+        [ "$status" -eq 1 ]
+        [ ! -s "$DOCKER_LOG" ]
+        [[ "$output" == *'app:1 refused: '*'"Test images (amd64)"'* ]]
+        [[ "$output" == *'app:2 refused: '*'"Test images (amd64)"'* ]]
+    done
+    _tested amd64 "$(_entry app:1 "$A")" "$(_entry app:2 "$A")"
+    _merge
+    [ "$status" -eq 0 ]
+    [ "$(_published)" = $'app:1,app:latest a b\napp:2 a b' ]
+}
+
+@test "a cell whose architecture tag moved since its test, or cannot be read, is refused" {
+    local arch
+    _plan bad:1 good:1
+    _tested amd64 "$(_entry bad:1 "$A")" "$(_entry good:1 "$A")"
+    _tested arm64 "$(_entry bad:1 "$B")" "$(_entry good:1 "$B")"
+    for arch in amd64 arm64; do
+        _plan bad:1 good:1
+        _tag_points_to "bad:1-$arch" "$C"
+        _refuses "a newer build replaced ghcr.io/oorabona/bad:1-$arch"
+        _tag_points_to "bad:1-$arch" ''
+        _refuses "could not read the current digest of ghcr.io/oorabona/bad:1-$arch"
+        # An answer without a valid digest is not another digest.
+        _tag_points_to "bad:1-$arch" 'sha256:abc'
+        _refuses "could not read the current digest of ghcr.io/oorabona/bad:1-$arch"
+    done
+}
+
+@test "the receipt and the published tags are written even when the other cannot be" {
+    _plan app:1
+    _tested amd64 "$(_entry app:1 "$A")"
+    _tested arm64 "$(_entry app:1 "$B")"
+    : > "$TEST_TEMP_DIR/file"
+
+    export BAKE_MERGE_RECEIPT_DIR="$TEST_TEMP_DIR/file/receipts" BAKE_MERGE_PUBLISHED_TAGS_FILE="$TEST_TEMP_DIR/tags.jsonl"
+    _merge
+    [ "$status" -eq 1 ]
+    [ "$(cat "$BAKE_MERGE_PUBLISHED_TAGS_FILE")" = '{"container":"app","tag":"1","published_tags":["1","latest"]}' ]
+
+    export BAKE_MERGE_RECEIPT_DIR="$TEST_TEMP_DIR/receipts" BAKE_MERGE_PUBLISHED_TAGS_FILE="$TEST_TEMP_DIR/file/tags.jsonl"
+    _merge
+    [ "$status" -eq 1 ]
+    [ "$(jq -r '.container + ":" + .tag' "$BAKE_MERGE_RECEIPT_DIR"/*.json)" = "app:1" ]
+}
+
+# A repository served from the disk, with a branch, a tag and an annotated tag on
+# the commit of the run.
+_origin() {
+    export GITHUB_SERVER_URL="file://${TEST_TEMP_DIR}" GITHUB_REPOSITORY="origin.git"
+    ORIGIN="${TEST_TEMP_DIR}/origin.git"
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test \
+        GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
+    git init -q --bare "$ORIGIN"
+    local tree
+    tree=$(git -C "$ORIGIN" mktree < /dev/null)
+    GITHUB_SHA=$(git -C "$ORIGIN" commit-tree -m one "$tree")
+    OTHER_COMMIT=$(git -C "$ORIGIN" commit-tree -m two "$tree")
+    export GITHUB_SHA
+    _refs_at "$GITHUB_SHA"
+}
+
+_refs_at() {
+    git -C "$ORIGIN" update-ref refs/heads/main "$1"
+    git -C "$ORIGIN" tag -f light "$1" > /dev/null
+    git -C "$ORIGIN" tag -f -a -m annotated annotated "$1" > /dev/null
+}
+
+@test "a re-run publishes only while its branch or tag points to its commit" {
+    local ref
+    _plan app:1
+    _tested amd64 "$(_entry app:1 "$A")"
+    _tested arm64 "$(_entry app:1 "$B")"
+    _origin
+    for ref in refs/heads/main refs/tags/light refs/tags/annotated; do
+        export GITHUB_REF="$ref" GITHUB_RUN_ATTEMPT=2
+        _refs_at "$GITHUB_SHA"
+        _merge
+        [ "$status" -eq 0 ]
+        [ "$(_published)" = "app:1,app:latest a b" ]
+
+        _refs_at "$OTHER_COMMIT"
+        _merge
+        [ "$status" -eq 1 ]
+        [ ! -s "$DOCKER_LOG" ]
+        [[ "$output" == *"::error::Nothing published: $ref moved"*"Start a new run"* ]]
+
+        # A later push does not concern a first attempt.
+        GITHUB_RUN_ATTEMPT=1 _merge
+        [ "$status" -eq 0 ]
+        [ "$(_published)" = "app:1,app:latest a b" ]
+
+        # A dry run writes nothing: its plan is shown wherever the ref points.
+        DRY_RUN=true _merge
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"DRY-RUN: docker buildx imagetools create"* ]]
+    done
+}
+
+@test "a re-run whose branch or tag cannot be read publishes nothing" {
+    local ref
+    _plan app:1
+    _tested amd64 "$(_entry app:1 "$A")"
+    _tested arm64 "$(_entry app:1 "$B")"
+    _origin
+    export GITHUB_RUN_ATTEMPT=2
+    for ref in refs/heads/deleted ''; do
+        export GITHUB_REF="$ref"
+        _merge
+        [ "$status" -eq 1 ]
+        [ ! -s "$DOCKER_LOG" ]
+        [[ "$output" == *"::error::Nothing published: could not read the commit"*"Start a new run"* ]]
+    done
+    export GITHUB_REF=refs/heads/main
+    _merge
+    [ "$status" -eq 0 ]
+    GITHUB_REPOSITORY=absent.git _merge
+    [ "$status" -eq 1 ]
+    [ ! -s "$DOCKER_LOG" ]
+}
+
+@test "a dry run prints its plan without the lists of tested images" {
+    _plan app:1
+    DRY_RUN=true _merge
+    [ "$status" -eq 0 ]
+    [ ! -s "$DOCKER_LOG" ]
+    [[ "$output" == *"DRY-RUN: docker buildx imagetools create -t ghcr.io/oorabona/app:1 -t ghcr.io/oorabona/app:latest ghcr.io/oorabona/app:1-amd64 ghcr.io/oorabona/app:1-arm64"* ]]
 }

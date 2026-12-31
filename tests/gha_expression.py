@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Evaluate GitHub Actions expressions, for the tests that run workflow parts.
+
+  gha_expression.py if '<condition>' < context.json     prints true or false
+  gha_expression.py render < {"text": ..., "context": ...}
+
+The context holds the objects an expression reads (needs, steps, inputs, github,
+env) and "status" (success, failure or cancelled) for the status functions.
+As on GitHub, a name that does not exist gives an empty value.
+"""
+import json
+import re
+import sys
+
+TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|(\d+)|([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*))")
+STATUS = ("always", "success", "failure", "cancelled")
+
+
+def tokens(text):
+    position, found, text = 0, [], text.strip()
+    while position < len(text):
+        match = TOKEN.match(text, position)
+        if not match:
+            raise SystemExit(f"unsupported expression near: {text[position:position + 40]}")
+        operator, string, number, name = match.groups()
+        if operator:
+            found.append(("op", operator))
+        elif string is not None:
+            found.append(("value", string.replace("''", "'")))
+        elif number:
+            found.append(("value", int(number)))
+        else:
+            found.append(("name", name))
+        position = match.end()
+    return found
+
+
+def number(value):
+    if value is None or value == "":
+        return 0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+def equal(left, right):
+    if isinstance(left, str) and isinstance(right, str):
+        return left.lower() == right.lower()
+    if isinstance(left, (dict, list)) or isinstance(right, (dict, list)):
+        return left is right
+    return number(left) == number(right)
+
+
+class Expression:
+    def __init__(self, text, context):
+        self.tokens, self.context, self.at = tokens(text), context, 0
+
+    def take(self, operator):
+        if self.at < len(self.tokens) and self.tokens[self.at] == ("op", operator):
+            self.at += 1
+            return True
+        return False
+
+    def result(self):
+        value = self.any()
+        if self.at != len(self.tokens):
+            raise SystemExit(f"unsupported expression after token {self.at}")
+        return value
+
+    def any(self):
+        value = self.all()
+        while self.take("||"):
+            other = self.all()
+            value = value or other
+        return value
+
+    def all(self):
+        value = self.comparison()
+        while self.take("&&"):
+            other = self.comparison()
+            value = value and other
+        return value
+
+    def comparison(self):
+        value = self.unary()
+        while True:
+            if self.take("=="):
+                value = equal(value, self.unary())
+            elif self.take("!="):
+                value = not equal(value, self.unary())
+            else:
+                return value
+
+    def unary(self):
+        if self.take("!"):
+            return not self.unary()
+        if self.take("("):
+            value = self.any()
+            if not self.take(")"):
+                raise SystemExit("missing )")
+            return value
+        kind, value = self.tokens[self.at]
+        self.at += 1
+        if kind == "value":
+            return value
+        if self.take("("):
+            arguments = []
+            while not self.take(")"):
+                arguments.append(self.any())
+                self.take(",")
+            return self.call(value.lower(), arguments)
+        if value in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[value]
+        found = self.context
+        for key in value.split("."):
+            found = found.get(key) if isinstance(found, dict) else None
+        return found
+
+    def call(self, name, arguments):
+        if name == "always":
+            return True
+        if name in STATUS:
+            return self.context.get("status", "success") == name
+        if name == "fromjson":
+            return json.loads(arguments[0])
+        if name == "tojson":
+            return json.dumps(arguments[0])
+        raise SystemExit(f"unsupported function: {name}")
+
+
+def condition(text, context):
+    text = re.sub(r"^\s*\$\{\{(.*)\}\}\s*$", r"\1", text, flags=re.S) or "success()"
+    if not re.search(r"\b(%s)\s*\(" % "|".join(STATUS), text):
+        text = f"success() && ({text})"
+    return bool(Expression(text, context).result())
+
+
+def shown(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(value).lower()
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+if sys.argv[1] == "if":
+    print(str(condition(sys.argv[2], json.load(sys.stdin))).lower())
+else:
+    request = json.load(sys.stdin)
+    print(re.sub(r"\$\{\{(.*?)\}\}",
+                 lambda part: shown(Expression(part[1], request["context"]).result()),
+                 request["text"], flags=re.S))

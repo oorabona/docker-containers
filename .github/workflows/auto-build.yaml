@@ -2025,7 +2025,9 @@ jobs:
   #
   # Architecture:
   #   bake-build-amd64 / bake-build-arm64  — Stage A: per-arch native builds
-  #   bake-merge                            — Stage B: multi-arch manifest merge +
+  #   test-images-amd64 / test-images-arm64 — start and test each pushed digest
+  #   bake-merge                            — Stage B: multi-arch manifest merge of
+  #                                           the images that passed on both archs +
   #                                           best-effort DockerHub mirror
   # ---------------------------------------------------------------------------
 
@@ -2219,6 +2221,8 @@ jobs:
       needs.bake-plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      pushed_cells: ${{ steps.build-results.outputs.pushed_cells }}
     env:
       CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
@@ -2483,6 +2487,7 @@ jobs:
           fi
 
       - name: Emit build-result artifacts (amd64)
+        id: build-results
         if: always() && env.DRY_RUN != 'true'
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
@@ -2497,6 +2502,7 @@ jobs:
           # Captured bake output (tee in the build step): lets the emitter tell the target
           # that failed from the siblings buildx cancelled. Absent file = no attribution.
           export BAKE_LOG_FILE="${RUNNER_TEMP}/bake-log-amd64.txt"
+          export BAKE_PUSHED_CELLS_FILE="${RUNNER_TEMP}/bake-pushed-cells.jsonl"
 
           mkdir -p .build-lineage
           # BAKE_CONTAINERS is operator-set (trusted context)
@@ -2521,6 +2527,9 @@ jobs:
               .build-lineage \
               ${BAKE_RETAINED_CONTAINERS}
           fi
+
+          pushed_cells=$(bake_pushed_cells "$BAKE_PUSHED_CELLS_FILE")
+          printf 'pushed_cells=%s\n' "$pushed_cells" >> "$GITHUB_OUTPUT"
 
       - name: Upload build-result artifacts (amd64)
         id: upload-bres-amd64
@@ -2829,6 +2838,8 @@ jobs:
       needs.bake-plan.result == 'success'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    outputs:
+      pushed_cells: ${{ steps.build-results.outputs.pushed_cells }}
     env:
       CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
@@ -3072,6 +3083,7 @@ jobs:
           fi
 
       - name: Emit build-result artifacts (arm64)
+        id: build-results
         if: always() && env.DRY_RUN != 'true'
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
@@ -3086,6 +3098,7 @@ jobs:
           # Captured bake output (tee in the build step): lets the emitter tell the target
           # that failed from the siblings buildx cancelled. Absent file = no attribution.
           export BAKE_LOG_FILE="${RUNNER_TEMP}/bake-log-arm64.txt"
+          export BAKE_PUSHED_CELLS_FILE="${RUNNER_TEMP}/bake-pushed-cells.jsonl"
 
           mkdir -p .build-lineage
           export BAKE_GENERATE_ALL_RETAINED=false
@@ -3109,6 +3122,9 @@ jobs:
               .build-lineage \
               ${BAKE_RETAINED_CONTAINERS}
           fi
+
+          pushed_cells=$(bake_pushed_cells "$BAKE_PUSHED_CELLS_FILE")
+          printf 'pushed_cells=%s\n' "$pushed_cells" >> "$GITHUB_OUTPUT"
 
       - name: Upload build-result artifacts (arm64)
         id: upload-bres-arm64
@@ -3184,8 +3200,7 @@ jobs:
         # surfaced in this job's log/annotations but does NOT fail the run.
         # bake-merge does not depend on bake-test, so a hard failure here would
         # only mark the run failed AFTER publish already happened — incoherent.
-        # (If tests should gate release, that's a separate change: make publish
-        # depend on bake-test, applied to both bake + matrix paths.)
+        # The tests that decide the publication are test-images-amd64/-arm64.
         # STEP-level timeout (not just job-level): a step timeout is absorbed by
         # continue-on-error, whereas a JOB timeout would cancel+fail the run. The
         # job-level timeout below is only a backstop. Mirrors the legacy step.
@@ -3389,13 +3404,133 @@ jobs:
           retention-days: 1
           overwrite: true
 
+  # ---------------------------------------------------------------------------
+  # Start and test every image the two bake builds pushed, on a machine of its
+  # architecture, before bake-merge publishes it. bake-merge publishes only the
+  # cells listed in passed_cells of both jobs. GitHub keeps this output when the
+  # job fails, and replaces it when the job is run again.
+  #
+  # The names must not start with "Bake build" or "Bake merge", nor contain the
+  # name of a container: helpers/coverage-checkpoint-utils.sh would take a red job
+  # for a missing build result.
+  # ---------------------------------------------------------------------------
+  test-images-amd64:
+    name: Test images (amd64)
+    needs: [detect-containers, bake-build-amd64, bake-build-arm64]
+    if: |
+      !cancelled() &&
+      github.event_name != 'pull_request' &&
+      inputs.dry_run != true &&
+      inputs.rebuild != 'sync' &&
+      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.bake-build-amd64.result == 'success' &&
+      needs.bake-build-arm64.result == 'success'
+    runs-on: ubuntu-latest
+    # A weekly rebuild tests about 90 images one after the other, in 40 minutes.
+    # A job stopped here gives no list, so nothing of the run is published.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      passed_cells: ${{ steps.test.outputs.passed_cells }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install yq
+        timeout-minutes: 5
+        uses: ./.github/actions/retry-run
+        with:
+          run: |
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.52.4/yq_linux_amd64
+            echo "0c4d965ea944b64b8fddaf7f27779ee3034e5693263786506ccd1c120f184e8c  /usr/local/bin/yq" | sha256sum -c -
+            sudo chmod +x /usr/local/bin/yq
+          max-attempts: '3'
+          timeout: '60s'
+
+      - name: Log in to container registries
+        uses: ./.github/actions/docker-login
+        timeout-minutes: 5
+        with:
+          ghcr_username: ${{ github.actor }}
+          ghcr_password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure /dev/net/tun
+        run: sudo modprobe tun 2>/dev/null || { sudo mkdir -p /dev/net && sudo mknod /dev/net/tun c 10 200 && sudo chmod 600 /dev/net/tun; }; test -c /dev/net/tun
+
+      - name: Test the pushed images (amd64)
+        id: test
+        env:
+          PUSHED_CELLS: ${{ needs.bake-build-amd64.outputs.pushed_cells }}
+          REMOTE_CR: ghcr.io/${{ github.repository_owner }}
+        run: ./scripts/test-pushed-images.sh amd64
+
+  test-images-arm64:
+    name: Test images (arm64)
+    needs: [detect-containers, bake-build-amd64, bake-build-arm64]
+    if: |
+      !cancelled() &&
+      github.event_name != 'pull_request' &&
+      inputs.dry_run != true &&
+      inputs.rebuild != 'sync' &&
+      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.bake-build-amd64.result == 'success' &&
+      needs.bake-build-arm64.result == 'success'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      passed_cells: ${{ steps.test.outputs.passed_cells }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install yq
+        timeout-minutes: 5
+        uses: ./.github/actions/retry-run
+        with:
+          run: |
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.52.4/yq_linux_arm64
+            echo "4c2cc022a129be5cc1187959bb4b09bebc7fb543c5837b93001c68f97ce39a5d  /usr/local/bin/yq" | sha256sum -c -
+            sudo chmod +x /usr/local/bin/yq
+          max-attempts: '3'
+          timeout: '60s'
+
+      - name: Log in to container registries
+        uses: ./.github/actions/docker-login
+        timeout-minutes: 5
+        with:
+          ghcr_username: ${{ github.actor }}
+          ghcr_password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure /dev/net/tun
+        run: sudo modprobe tun 2>/dev/null || { sudo mkdir -p /dev/net && sudo mknod /dev/net/tun c 10 200 && sudo chmod 600 /dev/net/tun; }; test -c /dev/net/tun
+
+      - name: Test the pushed images (arm64)
+        id: test
+        env:
+          PUSHED_CELLS: ${{ needs.bake-build-arm64.outputs.pushed_cells }}
+          REMOTE_CR: ghcr.io/${{ github.repository_owner }}
+        run: ./scripts/test-pushed-images.sh arm64
+
   bake-merge:
     # Require BOTH arch builds to succeed before merging.  If either fails the
     # mutable :<tag>-amd64 / :<tag>-arm64 intermediate refs may be stale from a
     # prior run; fusing them would produce a corrupt canonical multi-arch manifest.
     # A failed build leaves the failure visible and the run re-runnable.
+    # It runs whatever the result of the two test jobs: one failed image must not
+    # hold back the others, and the script refuses each cell that did not pass.
     name: Bake merge manifests + DockerHub mirror
-    needs: [detect-containers, bake-build-amd64, bake-build-arm64]
+    needs: [detect-containers, bake-build-amd64, bake-build-arm64, test-images-amd64, test-images-arm64]
     if: |
       !cancelled() &&
       github.event_name != 'pull_request' &&
@@ -3409,7 +3544,8 @@ jobs:
     # bake-merge and create-manifest write disjoint ref sets, so no serialization
     # is needed (same rationale as build-and-push).
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The weekly merge and copy take 25 minutes.
+    timeout-minutes: 45
     env:
       CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
     permissions:
@@ -3472,6 +3608,8 @@ jobs:
           BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           DRY_RUN: ${{ env.DRY_RUN }}
+          BAKE_TESTED_AMD64: ${{ needs.test-images-amd64.outputs.passed_cells }}
+          BAKE_TESTED_ARM64: ${{ needs.test-images-arm64.outputs.passed_cells }}
           BAKE_MERGE_RECEIPT_DIR: .bake-merge-receipts
           BAKE_MERGE_PUBLISHED_TAGS_FILE: .bake-merge-published-tags.jsonl
         run: |
@@ -3503,31 +3641,34 @@ jobs:
           # Bake defaults to latest-only.  When build_all_retained is true,
           # merge retained cells only for the retained-eligible container subset.
           # BAKE_CONTAINERS is empty when no container belongs to the latest plan.
+          # Both plans run: a cell refused in the first must not hold back the second.
+          merge_result=0
           if [[ -z "$BAKE_CONTAINERS" ]]; then
             echo "::notice::no latest version to merge"
           elif [[ "$DRY_RUN" == "true" ]]; then
             echo "::notice::manifest merge running in DRY-RUN (no canonical tags published; dry_run=${DRY_RUN})"
             # shellcheck disable=SC2086
             DRY_RUN=true REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/bake-merge-manifests.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS}
+              ./scripts/bake-merge-manifests.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} || merge_result=1
           else
             # BAKE_CONTAINERS is operator-set from bake_builds JSON (trusted context)
             # shellcheck disable=SC2086
             REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/bake-merge-manifests.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS}
+              ./scripts/bake-merge-manifests.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} || merge_result=1
           fi
 
           if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
             if [[ "$DRY_RUN" == "true" ]]; then
               # shellcheck disable=SC2086
               DRY_RUN=true REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=true \
-                ./scripts/bake-merge-manifests.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS}
+                ./scripts/bake-merge-manifests.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS} || merge_result=1
             else
               # shellcheck disable=SC2086
               REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=true \
-                ./scripts/bake-merge-manifests.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS}
+                ./scripts/bake-merge-manifests.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS} || merge_result=1
             fi
           fi
+          exit "$merge_result"
 
       - name: Upload bake merge receipts
         if: always()
@@ -3541,7 +3682,9 @@ jobs:
           retention-days: 1
 
       - name: Best-effort DockerHub mirror (bake)
-        if: always() && steps.bake-merge-step.outcome == 'success'
+        # After a merge that refused some cells too: the helper copies only the
+        # cells that the merge recorded as published.
+        if: always() && (steps.bake-merge-step.outcome == 'success' || steps.bake-merge-step.outcome == 'failure')
         continue-on-error: true
         env:
           BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
@@ -3587,14 +3730,26 @@ jobs:
           RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
           MERGE_OUTCOME: ${{ steps.bake-merge-step.outcome }}
+          BAKE_MERGE_PUBLISHED_TAGS_FILE: .bake-merge-published-tags.jsonl
         run: |
           set -euo pipefail
           chmod +x scripts/generate-bake-hcl.sh
 
           mkdir -p .build-lineage
 
-          result="failure"
-          [[ "$MERGE_OUTCOME" == "success" ]] && result="success"
+          # A cell succeeded when the merge recorded it as published. A dry run
+          # publishes and records nothing: its cells take the result of the step.
+          cell_result() {
+            if [[ "${DRY_RUN:-false}" == "true" ]]; then
+              [[ "$MERGE_OUTCOME" == "success" ]] && echo success || echo failure
+            elif [[ -f "$BAKE_MERGE_PUBLISHED_TAGS_FILE" ]] \
+              && jq -es --arg c "$1" --arg t "$2" 'any(.[]; .container == $c and .tag == $t)' \
+                "$BAKE_MERGE_PUBLISHED_TAGS_FILE" >/dev/null; then
+              echo success
+            else
+              echo failure
+            fi
+          }
 
           scope_args=()
           [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
@@ -3623,7 +3778,7 @@ jobs:
                 --arg v "$variant" \
                 --arg t "$tag" \
                 --arg a "manifest" \
-                --arg r "$result" \
+                --arg r "$(cell_result "$container" "$tag")" \
                 '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}' \
                 > "$out_file" || true
             done
@@ -4058,7 +4213,7 @@ jobs:
           echo "failed_this_run=${ftr_safe}" >> "$GITHUB_OUTPUT"
 
   summary:
-    needs: [detect-containers, build-extensions, merge-extension-manifests, build-and-push, create-manifest, sync-registries, publish-coverage-checkpoint, bake-build-amd64, bake-build-arm64, bake-merge, bake-attest, e2e-gate]
+    needs: [detect-containers, build-extensions, merge-extension-manifests, build-and-push, create-manifest, sync-registries, publish-coverage-checkpoint, bake-build-amd64, bake-build-arm64, test-images-amd64, test-images-arm64, bake-merge, bake-attest, e2e-gate]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -4111,6 +4266,8 @@ jobs:
           cm_result="${{ needs.create-manifest.result }}"
           bake_amd64_result="${{ needs.bake-build-amd64.result }}"
           bake_arm64_result="${{ needs.bake-build-arm64.result }}"
+          test_images_amd64_result="${{ needs.test-images-amd64.result }}"
+          test_images_arm64_result="${{ needs.test-images-arm64.result }}"
           bake_merge_result="${{ needs.bake-merge.result }}"
           e2egate_result="${{ needs.e2e-gate.result }}"
           dry_run_flag="${{ env.DRY_RUN }}"
@@ -4119,8 +4276,9 @@ jobs:
           # Includes bake jobs so a bake-only master run surfaces failures correctly.
           build_failed=false
           for _r in "$detect_result" "$bap_result" "$bex_result" "$mem_result" "$cm_result" \
-                    "$bake_amd64_result" "$bake_arm64_result" "$bake_merge_result" \
-                    "$e2egate_result"; do
+                    "$bake_amd64_result" "$bake_arm64_result" \
+                    "$test_images_amd64_result" "$test_images_arm64_result" \
+                    "$bake_merge_result" "$e2egate_result"; do
             if [ "$_r" = "failure" ] || [ "$_r" = "cancelled" ]; then
               build_failed=true
             fi
