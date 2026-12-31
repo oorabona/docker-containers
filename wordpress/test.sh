@@ -58,19 +58,49 @@ else
     th_fail "the WordPress core files are in place" "/var/www/html/wp-settings.php is absent"
 fi
 
-# Docker creates a new named volume owned by root when the image does not hold the
-# directory it covers, and WordPress then cannot write to it. No -u: the check has
-# to run as the image's own user, since root can write anywhere.
+th_group "Volumes"
+
+# No -u: the check has to run as the image's own user, since root can write anywhere.
+# The README gives uid 1000 as the owner a bind mount needs.
+# shellcheck disable=SC2016  # expanded in the container
+writable='uid=$(id -u) && [ "$uid" = 1000 ] && [ "$(stat -c %u "$1")" = 1000 ] &&
+    probe=$(mktemp "$1/.e2e.XXXXXX") && rm "$probe"'
 for dir in uploads database; do
-    if docker exec "$CONTAINER_NAME" sh -c \
-        '[ "$(id -u)" != 0 ] && probe=$(mktemp "$1/.e2e.XXXXXX") && rm "$probe"' \
+    if docker exec "$CONTAINER_NAME" sh -c "$writable" \
         sh "/var/www/html/wp-content/$dir" >/dev/null 2>&1; then
-        th_pass "WordPress can write to wp-content/$dir"
+        th_pass "WordPress owns wp-content/$dir and can write to it"
     else
-        th_fail "WordPress can write to wp-content/$dir" \
+        th_fail "WordPress owns wp-content/$dir and can write to it" \
             "the directory is missing or not writable by the image's user"
     fi
 done
+
+# Docker creates a new volume owned by root when the image does not hold the directory
+# it covers. Podman gives it to the container's user, so only Docker shows that defect.
+# --rm also removes the anonymous volumes.
+if th_capture "the container names its image" \
+        docker inspect --format '{{.Image}}' "$CONTAINER_NAME"; then
+    image="$TH_OUTPUT"
+    if docker run --rm --label autoclean=true --entrypoint sh \
+        -v /var/www/html/wp-content/uploads "$image" \
+        -c "$writable" sh /var/www/html/wp-content/uploads >/dev/null 2>&1; then
+        th_pass "WordPress can write to a new uploads volume"
+    else
+        th_fail "WordPress can write to a new uploads volume" \
+            "the volume does not belong to the image's user"
+    fi
+    # The entrypoint installs the site, then `php-fpm -t` ends the container.
+    if docker run --rm --label autoclean=true \
+        -v /var/www/html/wp-content/uploads -v /var/www/html/wp-content/database \
+        -e WP_DB_TYPE=sqlite -e WP_AUTO_INSTALL=true \
+        -e WP_ADMIN_PASSWORD=e2e-only -e WP_ADMIN_EMAIL=admin@example.com \
+        "$image" php-fpm -t >/dev/null 2>&1; then
+        th_pass "WordPress installs with SQLite on new volumes"
+    else
+        th_fail "WordPress installs with SQLite on new volumes" \
+            "the entrypoint did not finish the installation"
+    fi
+fi
 
 th_group "PHP-FPM"
 

@@ -237,10 +237,10 @@ services:
 
 | Path | Description | Notes |
 |------|-------------|-------|
-| `/var/www/html/wp-content/uploads` | Media uploads | Always needed |
-| `/var/www/html/wp-content/database` | SQLite database file | Only with `WP_DB_TYPE=sqlite` |
+| `/var/www/html/wp-content/uploads` | Media uploads | Keeps them when the container is recreated |
+| `/var/www/html/wp-content/database` | SQLite database file | Only for a site that uses SQLite |
 
-WordPress core, plugins, and themes are baked into the image. The image holds both directories, owned by the `wordpress` user (uid 1000), so a new named volume mounted there is writable. A bind mount keeps the owner it has on the host: give it to uid 1000.
+WordPress core, plugins, and themes are baked into the image. The image holds both directories, owned by the `wordpress` user (uid 1000), and Docker gives that owner to an empty named volume mounted there. A bind mount, or a volume that already holds files, keeps its owner: uid 1000, as seen in the container, must be able to write to it.
 
 ## WP-CLI Usage
 
@@ -326,7 +326,7 @@ Alpine Linux
 
 **MariaDB/MySQL** is the default and WordPress's native, most battle-tested database backend.
 
-With `WP_DB_TYPE=sqlite`, WordPress stores its data in `wp-content/database/.ht.sqlite` through the SQLite Database Integration plugin, which the image contains, and needs no database server. See [`examples/wordpress-sqlite`](../examples/wordpress-sqlite/).
+When `WP_DB_TYPE=sqlite` is set at the first start, while no `wp-config.php` exists, WordPress stores its data in `wp-content/database/.ht.sqlite` through the SQLite Database Integration plugin, which the image contains, and needs no database server. See [`examples/wordpress-sqlite`](https://github.com/oorabona/docker-containers/tree/master/examples/wordpress-sqlite).
 
 ## Building Locally
 
