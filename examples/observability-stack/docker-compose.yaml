@@ -14,11 +14,13 @@
 #
 # Query examples (via Grafana or psql):
 #   SELECT * FROM logs ORDER BY timestamp DESC LIMIT 20;
-#   SELECT * FROM metrics ORDER BY timestamp DESC LIMIT 20;
+#   SELECT timestamp, name, (COALESCE(counter, gauge)->>'value')::float AS value
+#     FROM metrics WHERE counter IS NOT NULL OR gauge IS NOT NULL
+#     ORDER BY timestamp DESC LIMIT 20;
 
 services:
   postgres:
-    image: ghcr.io/oorabona/postgres:17-full-alpine
+    image: ghcr.io/oorabona/postgres:17-alpine-full
     environment:
       POSTGRES_USER: vector
       POSTGRES_PASSWORD: vector
@@ -27,7 +29,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     ports:
-      - "15432:5432"
+      - "127.0.0.1:15432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U vector -d observability"]
       interval: 10s
@@ -41,7 +43,7 @@ services:
     volumes:
       - ./vector.yaml:/etc/vector/vector.yaml:ro
     ports:
-      - "8686:8686"
+      - "127.0.0.1:8686:8686"
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,7 +61,7 @@ services:
       - ./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/dashboards.yaml:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       postgres:
         condition: service_healthy

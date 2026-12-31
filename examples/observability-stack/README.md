@@ -45,16 +45,22 @@ SELECT * FROM logs ORDER BY timestamp DESC LIMIT 20;
 
 -- Log volume by host
 SELECT host, count(*) FROM logs GROUP BY host ORDER BY count DESC;
+
+-- Recent counters and gauges, with their value
+SELECT timestamp, name, (COALESCE(counter, gauge)->>'value')::float AS value
+FROM metrics
+WHERE counter IS NOT NULL OR gauge IS NOT NULL
+ORDER BY timestamp DESC LIMIT 20;
 ```
 
 ## Customizing
 
 - Edit `vector.yaml` to add your own sources (files, syslog, Docker, etc.)
-- Edit `init.sql` to adjust table schemas
+- Edit `init.sql` to adjust table schemas. PostgreSQL reads it only when its volume is empty: `docker compose down -v` deletes the stored data and applies the new schema on the next start
 - Add Grafana dashboards in `grafana/dashboards/`
 
 ## Testing
 
 ```bash
-bash test.sh
+bash test.sh   # needs jq on the host
 ```

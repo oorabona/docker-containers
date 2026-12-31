@@ -64,7 +64,7 @@
       "datasource": { "type": "postgres", "uid": "" },
       "targets": [
         {
-          "rawSql": "SELECT timestamp, name, value, tags FROM metrics ORDER BY timestamp DESC LIMIT 50",
+          "rawSql": "SELECT timestamp, name, (COALESCE(counter, gauge)->>'value')::double precision AS value, tags FROM metrics WHERE counter IS NOT NULL OR gauge IS NOT NULL ORDER BY timestamp DESC LIMIT 50",
           "format": "table",
           "refId": "A"
         }

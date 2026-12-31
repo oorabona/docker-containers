@@ -2,7 +2,12 @@
 # Integration test for WordPress Composer stack
 set -euo pipefail
 
+# In the checks below, grep -q reads a here-string rather than a pipe: it stops at the
+# first match, and pipefail would report the interrupted writer as a failed check.
+
 COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
+# Not the default project: the cleanup must not delete the volumes of a stack in use
+export COMPOSE_PROJECT_NAME="wordpress-composer-test"
 TIMEOUT=120
 
 # wp-cli runs from /var/www where wp-cli.yml points to public/wp
@@ -11,6 +16,10 @@ wp_exec() {
 }
 
 cleanup() {
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        docker compose -f "$COMPOSE_FILE" logs --tail 50 || true
+    fi
     echo "  Cleaning up..."
     docker compose -f "$COMPOSE_FILE" down -v --remove-orphans 2>/dev/null || true
 }
@@ -20,13 +29,13 @@ echo "  Testing WordPress Composer Stack..."
 
 # Build and start (Composer resolves deps during docker build)
 echo "  Building image and starting services..."
-docker compose -f "$COMPOSE_FILE" up -d --build 2>/dev/null
+docker compose -f "$COMPOSE_FILE" up -d --build
 
 # Wait for WordPress to be ready
 echo "  Waiting for WordPress to be ready..."
 elapsed=0
 while [ $elapsed -lt $TIMEOUT ]; do
-    if wp_exec core version | grep -qE '^[0-9]'; then
+    if out=$(wp_exec core version) && grep -qE '^[0-9]' <<< "$out"; then
         break
     fi
     sleep 5
@@ -35,7 +44,6 @@ done
 
 if [ $elapsed -ge $TIMEOUT ]; then
     echo "  FAIL: WordPress did not become ready in ${TIMEOUT}s"
-    docker compose -f "$COMPOSE_FILE" logs 2>/dev/null || true
     exit 1
 fi
 
@@ -71,7 +79,7 @@ fi
 
 # Test: Security hardening
 echo "  Checking security hardening..."
-if wp_exec config get DISALLOW_FILE_MODS | grep -q "1"; then
+if out=$(wp_exec config get DISALLOW_FILE_MODS --format=json) && grep -qx "true" <<< "$out"; then
     echo "  OK DISALLOW_FILE_MODS is active"
 else
     echo "  FAIL: DISALLOW_FILE_MODS not set"
@@ -108,7 +116,7 @@ fi
 
 # Test: Site title
 echo "  Checking site configuration..."
-if wp_exec option get blogname | grep -q "Composer WordPress"; then
+if out=$(wp_exec option get blogname) && grep -q "Composer WordPress" <<< "$out"; then
     echo "  OK Site title configured correctly"
 else
     echo "  FAIL: Site title does not match"
@@ -128,8 +136,18 @@ fi
 # a routable loopback address.
 host_addr="${host_addr/#0.0.0.0:/127.0.0.1:}"
 host_addr="${host_addr/#\[::\]:/[::1]:}"
-status=$(curl -sS -o /dev/null -w '%{http_code}' "http://${host_addr}/" 2>/dev/null || true)
-if echo "$status" | grep -qE '^[23][0-9][0-9]$'; then
+# Until PHP-FPM listens, OpenResty answers 502. (Not curl --retry: it gives up after
+# an answer with a body when the output is /dev/null.)
+elapsed=0
+while [ $elapsed -lt $TIMEOUT ]; do
+    status=$(curl -sS -o /dev/null -w '%{http_code}' "http://${host_addr}/" || true)
+    if grep -qE '^[23][0-9][0-9]$' <<< "$status"; then
+        break
+    fi
+    sleep 2
+    elapsed=$((elapsed + 2))
+done
+if grep -qE '^[23][0-9][0-9]$' <<< "$status"; then
     echo "  OK OpenResty serving on the published port (HTTP $status)"
 else
     echo "  FAIL: OpenResty did not return 2xx/3xx on the published port (got: ${status:-no response})"
