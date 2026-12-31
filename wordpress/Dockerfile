@@ -124,6 +124,9 @@ RUN set -ex; \
         "https://downloads.wordpress.org/plugin/sqlite-database-integration.${SQLITE_PLUGIN_VERSION}.zip"; \
     unzip -qo /tmp/sqlite-plugin.zip -d /var/www/html/wp-content/plugins/; \
     rm /tmp/sqlite-plugin.zip; \
+    # By default Docker gives a new named volume the owner of the directory it covers in the
+    # image, and root when the image does not hold that directory.
+    mkdir -p /var/www/html/wp-content/uploads /var/www/html/wp-content/database; \
     chown -R wordpress:wordpress /var/www/
 
 LABEL org.opencontainers.image.title="WordPress" \
