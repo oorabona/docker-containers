@@ -37,8 +37,8 @@ Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, 
 
 ## Tags
 
-- `latest`, `0.4.9.11-alpine` - Tor + Lyrebird
-- `latest-monitoring`, `0.4.9.11-alpine-monitoring` - Tor + Lyrebird + Nyx + py3-stem
+- `latest`, `<version>-alpine` (for example `0.4.9.18-alpine`) - Tor + Lyrebird
+- `latest-monitoring`, `<version>-alpine-monitoring` - Tor + Lyrebird + Nyx + py3-stem
 
 **Lyrebird** is the Tor Project's pluggable-transport binary, the maintained successor to `obfs4proxy`. It disguises Tor traffic as something else — plain-looking TLS, depending on the transport — so a bridge stays usable on networks where Tor's normal traffic pattern is blocked or fingerprinted. It's installed in every tag; it does nothing unless a mounted torrc sets a `ClientTransportPlugin` or `ServerTransportPlugin` line.
 
@@ -47,6 +47,10 @@ Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, 
 ## Versioning
 
 Tor, Lyrebird, and Nyx are installed from Alpine packages. The image records the actual installed package versions in `/usr/local/share/tor/package-versions.env`.
+
+**Only the current Tor version is kept**, in both flavors. Alpine's repositories carry one Tor version at a time, so an older version cannot be rebuilt with the operating system's security updates. The build fails when it installs a Tor that is not the one in the tag.
+
+A new version is proposed once Alpine has packaged it for amd64 and arm64, usually a few hours to a few days after the Tor Project's release; a Tor release that Alpine skips is skipped here too. Merging the proposal replaces the previous version and starts the publication on GHCR, then Docker Hub. From that merge on, the daily registry cleanup can delete the previous version's tags without notice. Use `latest` or `latest-monitoring` to follow Tor's updates; to stay on one exact image, mirror it to your own registry.
 
 Lyrebird and Nyx remain tracked against upstream releases as an advisory traceability signal. A PR such as `LYREBIRD_VERSION: 0.8.1 -> 0.9.0` means upstream released a new version and Alpine should be checked; merging that PR updates the declared signal, but the running image changes only after Alpine repackages and the image is rebuilt.
 

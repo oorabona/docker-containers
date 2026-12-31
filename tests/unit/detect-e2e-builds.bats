@@ -47,6 +47,15 @@ add_e2e_config_fixture() {
     export SPLIT_BUILD_ENGINE_ROOT="$TEST_TEMP_DIR/e2e-config-fixture"
 }
 
+# Every real container is e2e-enabled, so the opt-in check needs its own one.
+add_container_without_e2e_fixture() {
+    local container="$1"
+
+    mkdir -p "$TEST_TEMP_DIR/e2e-config-fixture/$container"
+    printf 'versions:\n  - tag: 1.0-alpine\n' > "$TEST_TEMP_DIR/e2e-config-fixture/$container/variants.yaml"
+    export SPLIT_BUILD_ENGINE_ROOT="$TEST_TEMP_DIR/e2e-config-fixture"
+}
+
 @test "deleting e2e filtering would stop an enabled changed container from running its latest Linux suite" {
     builds=$(jq -cn '
       [
@@ -65,9 +74,10 @@ add_e2e_config_fixture() {
 }
 
 @test "deleting the e2e opt-in check would run a non-enabled container's suite" {
+    add_container_without_e2e_fixture no-e2e
     builds=$(jq -cn '
       [
-        {"container":"tor","version":"0.4.9.18","tag":"0.4.9.18-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
+        {"container":"no-e2e","version":"1.0","tag":"1.0-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
       ]')
 
     run_split_build_engine_step "$builds"
@@ -106,9 +116,10 @@ add_e2e_config_fixture() {
 }
 
 @test "deleting the e2e opt-in check would run a verification-only non-enabled container" {
+    add_container_without_e2e_fixture no-e2e
     verification_builds=$(jq -cn '
       [
-        {"container":"tor","version":"0.4.9.18","tag":"0.4.9.18-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
+        {"container":"no-e2e","version":"1.0","tag":"1.0-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
       ]')
 
     run_split_build_engine_step "[]" "$verification_builds"
