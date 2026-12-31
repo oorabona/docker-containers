@@ -34,7 +34,7 @@ The stacks with OpenResty need Docker Compose 2.17.0 or later.
 
 OpenResty looks up the address of the service behind it only when it starts. When `docker compose up -d` recreates that service, for example after `docker compose pull`, it also restarts OpenResty.
 
-It does not when the command names the service, as `docker compose up -d wordpress` does. The site may then answer 502 or time out until you run `docker compose restart openresty`.
+It does not when the command names only that service, as `docker compose up -d wordpress` does. The site may then answer 502 or time out until you run `docker compose restart openresty`.
 
 ## Tests in CI
 
