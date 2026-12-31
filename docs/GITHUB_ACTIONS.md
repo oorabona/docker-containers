@@ -108,6 +108,14 @@ Builds and pushes containers when triggered by upstream monitor or code changes.
 6. `cache-lineage` — Cache `.build-lineage/` JSON artifacts + process SBOMs (changelog, build history)
 7. `update-dashboard` — Trigger dashboard regeneration
 
+Most images are built by the bake jobs instead of stages 4 and 5:
+1. `bake-build-amd64`, `bake-build-arm64` — Build and push `<tag>-<arch>` to GHCR
+2. `test-images-amd64`, `test-images-arm64` — Start and test each pushed image on its architecture
+3. `bake-merge` — Publish the final tags of the images that passed on both, then copy them to Docker Hub
+
+An image that fails its test is not published, and the run is red. See
+[Tests before publication](WORKFLOW_ARCHITECTURE.md#tests-before-publication-bake-images) for what to do then.
+
 **Features:**
 - Native multi-architecture builds (separate amd64/arm64 runners, no QEMU)
 - **Hybrid detection**: Matrix for upstream changes, path filtering for code changes
@@ -159,7 +167,7 @@ gh workflow run auto-build.yaml \
 
 ### 2b. Recreate Manifests (`recreate-manifests.yaml`) - Manifest-Only
 
-Recreates multi-arch manifest lists without rebuilding containers. Use when manifests need to be regenerated (e.g., after a manifest fix, or to sync Docker Hub with GHCR).
+Recreates multi-arch manifest lists without rebuilding containers. Use when manifests need to be regenerated (e.g., after a manifest fix, or to sync Docker Hub with GHCR). It does not check that the images were tested: do not use it to publish an image that `auto-build.yaml` refused.
 
 **Triggers:**
 - **Manual only**: `gh workflow run recreate-manifests.yaml`

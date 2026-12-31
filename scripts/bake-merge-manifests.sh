@@ -9,8 +9,18 @@
 # The cell plan comes from:
 #   scripts/generate-bake-hcl.sh --cells [containers...]
 #
-# For each cell the script creates a merged manifest from:
-#   <intermediate_ref>-amd64  and  <intermediate_ref>-arm64
+# For each cell the script creates a merged manifest from the two digests that
+# scripts/test-pushed-images.sh tested, one per architecture. A cell is refused
+# when either list lacks it, or when <intermediate_ref>-amd64 or -arm64 no longer
+# points to the tested digest. The other cells are still published, and the
+# script exits non-zero.
+#
+# Environment outside a dry run:
+#   BAKE_TESTED_AMD64, BAKE_TESTED_ARM64: JSON arrays of the cells that passed
+#     their test, as given by the jobs "Test images (amd64)" and "(arm64)".
+#   GITHUB_RUN_ATTEMPT above 1: nothing is published unless GITHUB_REF still
+#     points to GITHUB_SHA on GITHUB_SERVER_URL/GITHUB_REPOSITORY when the script
+#     starts. A later move does not stop it, as in a first attempt.
 #
 # GHCR-ONLY: bake intermediates live only on GHCR (REMOTE_CR) per the
 # egress-containment design (ADR-013).  Cross-registry DockerHub manifest
@@ -24,7 +34,7 @@
 # aliases are gated on is_latest_version==true to prevent retained versions
 # clobbering :latest.
 #
-# Dry-run: set DRY_RUN=true (or DOCKER="echo docker") to emit the
+# Dry-run: set DRY_RUN=true to emit the
 # imagetools create command lines without executing them.
 #
 # Requirements:
@@ -99,6 +109,86 @@ _emit_published_tags() {
     fi
     if ! printf '%s\n' "$record" >> "$BAKE_MERGE_PUBLISHED_TAGS_FILE"; then
         printf '::error::Could not persist published-tag verdict for %s:%s\n' "$container" "$tag" >&2
+        return 1
+    fi
+}
+
+# Prints the digest that passed its test for a cell on one architecture. Fails,
+# saying what to do, unless the list has exactly one well-formed entry for it.
+_tested_digest() {
+    local arch="$1" container="$2" tag="$3" list entries digest
+    local job="Test images (${arch})"
+    case "$arch" in
+        amd64) list="${BAKE_TESTED_AMD64:-}" ;;
+        arm64) list="${BAKE_TESTED_ARM64:-}" ;;
+    esac
+    if ! entries=$(jq -ces --arg container "$container" --arg tag "$tag" '
+            if length == 1 and (.[0] | type == "array") then .[0] else error("not one array") end
+            | map(select(type == "object" and .container == $container and .tag == $tag))
+        ' <<< "$list" 2>/dev/null); then
+        printf '::error::%s:%s refused: the list of tested images from the job "%s" is not usable. Run that job again.\n' \
+            "$container" "$tag" "$job" >&2
+        return 1
+    fi
+    if [[ "$entries" == "[]" ]]; then
+        printf '::error::%s:%s refused: not in the list of images that passed the job "%s". Run that job again; if its log does not list the image, its build gave no valid digest: start a new run.\n' \
+            "$container" "$tag" "$job" >&2
+        return 1
+    fi
+    if ! digest=$(jq -er 'if length == 1 then .[0] else empty end
+            | select(all(.version, .variant, .flavor, .digest; type == "string") and .version != "")
+            | .digest | select(test("\\Asha256:[a-f0-9]{64}\\z"))' <<< "$entries"); then
+        printf '::error::%s:%s refused: the job "%s" gave several entries or a malformed one for it. Start a new run.\n' \
+            "$container" "$tag" "$job" >&2
+        return 1
+    fi
+    printf '%s\n' "$digest"
+}
+
+# Prints the digest a tag names now, or fails on an unreadable or partial answer.
+_read_tag_digest() {
+    local answer
+    answer=$(timeout -k 5 30 "$DOCKER" buildx imagetools inspect --format '{{json .Manifest}}' "$1") || return 1
+    jq -er '.digest | strings | select(test("\\Asha256:[a-f0-9]{64}\\z"))' <<< "$answer"
+}
+
+# Refuses a cell whose architecture tag moved since the test: a newer build exists.
+_require_tag_at_digest() {
+    local cell="$1" ref="$2" expected="$3" current
+    if ! current=$(retry_with_backoff 3 5 _read_tag_digest "$ref"); then
+        printf '::error::%s refused: could not read the current digest of %s. Run the failed jobs again.\n' \
+            "$cell" "$ref" >&2
+        return 1
+    fi
+    if [[ "$current" != "$expected" ]]; then
+        printf '::error::%s refused: a newer build replaced %s (tested %s, now %s). Start a new run.\n' \
+            "$cell" "$ref" "$expected" "$current" >&2
+        return 1
+    fi
+}
+
+# Prints the commit a branch or a tag points to; an annotated tag gives its commit.
+_read_ref_commit() {
+    local refs
+    refs=$(timeout -k 5 30 git ls-remote "$1" "$2" "$2^{}") || return 1
+    awk -v ref="$2" '$2 == ref { commit = $1 } $2 == ref "^{}" { peeled = $1 }
+        END { if (peeled != "") commit = peeled; if (commit == "") exit 1; print commit }' <<< "$refs"
+}
+
+# A re-run keeps the commit and the versions of the first attempt. It may start to
+# publish only while its branch or tag still points to that commit.
+_require_current_ref() {
+    [[ "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]] || return 0
+    local ref="${GITHUB_REF:-}" commit
+    if [[ -z "$ref" ]] || ! commit=$(retry_with_backoff 3 5 _read_ref_commit \
+            "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}" "$ref"); then
+        printf '::error::These versions are not published: could not read the commit of %s, which this re-run needs. Start a new run.\n' \
+            "${ref:-GITHUB_REF}" >&2
+        return 1
+    fi
+    if [[ "$commit" != "${GITHUB_SHA:-}" ]]; then
+        printf '::error::These versions are not published: %s moved to %s since this run started on %s. Start a new run.\n' \
+            "$ref" "$commit" "${GITHUB_SHA:-an unknown commit}" >&2
         return 1
     fi
 }
@@ -179,7 +269,7 @@ _emit_merge_receipt() (
 # egress-containment design (ADR-013).  Cross-registry DockerHub manifest
 # creation is deferred to the production cutover.
 #
-# GHCR: strict / fail-closed.  Requires both -amd64 and -arm64 sources.
+# GHCR: strict / fail-closed.  Requires the tested amd64 and arm64 digests.
 # No single-arch fallback (ADR-013 §4).
 #
 # F2 / is_latest_version gate: when true, all suffixes from
@@ -211,6 +301,18 @@ _merge_cell() {
 
     local src_amd64="${intermediate_ref}-amd64"
     local src_arm64="${intermediate_ref}-arm64"
+
+    # A dry run has no tested image: its plan shows the architecture tags.
+    if [[ "${DRY_RUN:-false}" != "true" ]]; then
+        local digest_amd64 digest_arm64 refused=false
+        digest_amd64=$(_tested_digest amd64 "$container" "$tag") || refused=true
+        digest_arm64=$(_tested_digest arm64 "$container" "$tag") || refused=true
+        [[ "$refused" == "false" ]] || return 1
+        _require_tag_at_digest "${container}:${tag}" "$src_amd64" "$digest_amd64" || return 1
+        _require_tag_at_digest "${container}:${tag}" "$src_arm64" "$digest_arm64" || return 1
+        src_amd64="${ghcr_image}@${digest_amd64}"
+        src_arm64="${ghcr_image}@${digest_arm64}"
+    fi
 
     # ------------------------------------------------------------------
     # Compute GHCR final tag refs via the manifest publisher's ownership view.
@@ -323,10 +425,13 @@ _merge_cell() {
             "$container" "$tag" "$err_output" >&2
         return 1
     fi
+    # Two readers: the lineage cache takes the receipt; the Docker Hub copy and the
+    # cell's result take the published tags. Losing one must not lose the other.
+    local recorded=true
     if ! _emit_merge_receipt "$container" "$tag"; then
         printf '::error::GHCR manifest published but receipt emission failed for %s:%s\n' \
             "$container" "$tag" >&2
-        return 1
+        recorded=false
     fi
     local -a published_suffixes=()
     for ref in "${ghcr_refs[@]}"; do
@@ -335,8 +440,9 @@ _merge_cell() {
     if ! _emit_published_tags "$container" "$tag" "${published_suffixes[@]}"; then
         printf '::error::GHCR manifest published but published-tag verdict emission failed for %s:%s\n' \
             "$container" "$tag" >&2
-        return 1
+        recorded=false
     fi
+    [[ "$recorded" == "true" ]] || return 1
     printf '::notice::GHCR manifest created for %s:%s (%d refs)\n' \
         "$container" "$tag" "${#ghcr_refs[@]}" >&2
 
@@ -377,6 +483,10 @@ main() {
     if [[ "$ncells" -eq 0 ]]; then
         printf '::warning::No cells to merge (empty plan)\n' >&2
         exit 0
+    fi
+
+    if [[ "${DRY_RUN:-false}" != "true" ]]; then
+        _require_current_ref || exit 1
     fi
 
     printf '::notice::Merging %d cells\n' "$ncells" >&2

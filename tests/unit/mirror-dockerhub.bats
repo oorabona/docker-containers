@@ -142,6 +142,21 @@ EOF
     grep -Fq -- '-t docker.io/testuser/postgres:16.13-alpine-vector ghcr.io/oorabona/postgres:16.13-alpine-vector' "$DOCKER_LOG"
 }
 
+@test "after a merge that refused a cell, the copy handles only the recorded ones" {
+    local generator="${TEST_LOG_DIR}/two-cells-generator.sh"
+    export BAKE_MERGE_PUBLISHED_TAGS_FILE="${TEST_LOG_DIR}/published-tags.jsonl"
+    printf '%s\n' '#!/bin/sh' "echo '[{\"container\":\"sslh\",\"tag\":\"v2\",\"is_default\":true},{\"container\":\"vector\",\"tag\":\"0.59\",\"is_default\":true}]'" > "$generator"
+    chmod +x "$generator"
+    echo '{"container":"vector","tag":"0.59","published_tags":["0.59","latest"]}' > "$BAKE_MERGE_PUBLISHED_TAGS_FILE"
+    export _MDH_GENERATOR_OVERRIDE="$generator"
+
+    run _run_mirror sslh vector
+
+    [ "$status" -eq 0 ]
+    [ "$(grep -o 'imagetools create .*' "$DOCKER_LOG")" = "imagetools create -t docker.io/testuser/vector:0.59 ghcr.io/oorabona/vector:0.59
+imagetools create -t docker.io/testuser/vector:latest ghcr.io/oorabona/vector:latest" ]
+}
+
 @test "mirror treats duplicate identical merge verdict records as one" {
     local generator verdict record
     generator="${TEST_LOG_DIR}/postgres-cell-generator.sh"

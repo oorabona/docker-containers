@@ -84,6 +84,17 @@ This document describes the complete CI/CD architecture: version detection, mult
 └───────────────────────────────────────────────────────────────┘
 ```
 
+Most images do not go through `build-and-push`: they are built by the bake jobs of the same
+workflow, which run beside it:
+
+```
+detect-containers ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ test-images-amd64 ──┐
+                               └──▶ bake-build-arm64 ──┴──▶ test-images-arm64 ──┴──▶ bake-merge
+                                    push <tag>-amd64        start and test each      publish the final
+                                    and <tag>-arm64         pushed image             tags of the images
+                                    to GHCR                                          that passed on both
+```
+
 ## Workflows
 
 ### 1. auto-build.yaml (Main Pipeline)
@@ -99,6 +110,9 @@ This document describes the complete CI/CD architecture: version detection, mult
 | `build-extensions` | Build PostgreSQL extension images (pgvector, etc.) | sync |
 | `build-and-push` | Multi-platform builds per container (amd64 + arm64 runners) + SBOM + attestation | extensions |
 | `create-manifest` | Create multi-arch manifest lists and push | build |
+| `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and push `<tag>-<arch>` to GHCR, one job per architecture | bake-plan |
+| `test-images-amd64`, `test-images-arm64` | Start every image just pushed on a machine of its architecture and run its `test.sh` | both bake builds |
+| `bake-merge` | Publish the final tags of the images that passed on both architectures, then copy them to Docker Hub | image tests |
 | `cache-lineage` | Cache `.build-lineage/` artifacts + process SBOMs (changelog, history) | manifest |
 | `update-dashboard` | Trigger dashboard regeneration | cache-lineage |
 
@@ -110,6 +124,30 @@ This document describes the complete CI/CD architecture: version detection, mult
 - `skip_extensions` input: skip extension compilation, reuse existing GHCR extension images
 - **Scoped builds**: `scope_versions`, `scope_flavors`, `scope_extensions` inputs filter the build matrix to only affected builds. Upstream-monitor computes the scope automatically (e.g., PG 18 base update → only PG 18 variants, citus update → only distributed+full flavors). Empty scope = build everything (backward compatible).
 - Docker Hub manifests created via cross-registry from GHCR sources
+
+#### Tests before publication (bake images)
+
+`scripts/test-pushed-images.sh` pulls each image by the digest that the build pushed, and runs
+the test of its container. `scripts/bake-merge-manifests.sh` publishes the digests that passed, and nothing
+else. It refuses an image that did not pass on both architectures, or that a newer build replaced.
+A refused image does not hold back the others: the run is red, and the final tags of that image do not
+change. The images of `build-and-push` do not have this check yet.
+
+A pull request skips these test jobs and the merge of the bake images. A dry run tests no bake image and
+publishes no tag for it.
+
+What to do when an image is not published:
+
+| Message | Action |
+|---------|--------|
+| `<image> failed its test`, `could not pull` | Read the log of `Test images (<arch>)`. For a passing problem, choose "Re-run failed jobs": the images already built are used. Otherwise fix the image |
+| `the list of tested images … is not usable`, `not in the list of images that passed` | Run the job `Test images (<arch>)` named in the message again. If its log does not list the image, start a new run |
+| `The build gave no usable list`, `invalid entries` | Start a new run |
+| `a newer build replaced …`, `<branch> moved …` | Start a new run: this one would publish an older image |
+| `could not read the current digest` | Choose "Re-run failed jobs" |
+
+"Re-run failed jobs" also refuses to publish when the branch or tag of the run has moved, or cannot be
+read. The merge reads it once before the latest versions, and once before the older ones.
 
 ### 2. upstream-monitor.yaml
 
@@ -145,6 +183,9 @@ Recreates multi-arch manifest lists without rebuilding containers. Useful when m
 1. `detect-containers` action lists all containers/variants (force_rebuild=true)
 2. `create-manifest` matrix creates manifest lists using `docker buildx imagetools create`
 3. Docker Hub manifests use GHCR images as cross-registry sources
+
+This workflow does not check that the images were tested. Do not use it to publish an image that
+`auto-build.yaml` refused: it would put the refused image under the final tags.
 
 **Usage:**
 ```bash
@@ -190,6 +231,8 @@ All located in `.github/actions/`:
 | `build-container.sh` | Orchestrates Docker Buildx builds, cache, build args, lineage |
 | `build-extensions.sh` | Builds PostgreSQL extension images |
 | `push-container.sh` | Pushes images to GHCR and Docker Hub |
+| `test-pushed-images.sh` | Starts and tests the images a bake build pushed, before their publication |
+| `bake-merge-manifests.sh` | Publishes the final tags of the bake images that passed their test |
 | `check-version.sh` | Detects upstream versions via version.sh |
 
 ### Shared Utilities (`helpers/`)

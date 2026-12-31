@@ -47,6 +47,12 @@
 # Environment variables honoured:
 #   BAKE_GENERATE_ALL_RETAINED  — when "true", pass --all-retained to the generator
 #   BAKE_GENERATE_FINAL_BUILD   — when "true", pass --include-final-build to the generator
+#   BAKE_PUSHED_CELLS_FILE      — when set, append one JSON line per successful cell
+#                                 {"container","tag","version","variant","flavor","digest"};
+#                                 bake_pushed_cells turns the file into the list that
+#                                 scripts/test-pushed-images.sh reads. `version` is the
+#                                 matrix version. A digest of another form than
+#                                 sha256:<64 lowercase hex digits> is left out.
 #
 # Requirements: bash 4+, jq
 
@@ -196,6 +202,16 @@ emit_bake_build_results() {
             > "$out_file"
 
         if [[ "$result" == "success" ]]; then
+            if [[ -n "${BAKE_PUSHED_CELLS_FILE:-}" ]]; then
+                # The digest is checked in the metadata: Bash drops a final newline.
+                jq -c --arg tid "$target_id" --argjson cell "$cell" '
+                    .[$tid]["containerimage.digest"]
+                    | select(type == "string" and test("\\Asha256:[a-f0-9]{64}\\z")) as $digest
+                    | $cell
+                    | {container, tag, version: (.matrix_version // ""),
+                       variant: (.variant // ""), flavor: (.flavor // ""), digest: $digest}
+                ' <<< "$metadata" >> "$BAKE_PUSHED_CELLS_FILE"
+            fi
             (( n_success++ )) || true
         else
             (( n_failure++ )) || true
@@ -209,6 +225,15 @@ emit_bake_build_results() {
         "$n_success" "$n_failure" "$arch" >&2
 
     return 0
+}
+
+# ---------------------------------------------------------------------------
+# bake_pushed_cells <file> — the lines of BAKE_PUSHED_CELLS_FILE as one JSON
+# array on one line. A cell of both plans is there once.
+# ---------------------------------------------------------------------------
+bake_pushed_cells() {
+    [[ -f "$1" ]] || { echo '[]'; return 0; }
+    jq -cs 'unique_by([.container, .tag])' "$1"
 }
 
 # ---------------------------------------------------------------------------
