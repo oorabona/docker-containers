@@ -132,7 +132,8 @@ the test of its container. `scripts/bake-merge-manifests.sh` publishes the diges
 else. An image that fails on one architecture is not published; the other images of the run are.
 The run is red, and the final tags of a failed image stay on the previous image. The images of `build-and-push` do not have this check yet.
 
-A pull request does not publish: it tests its images in `e2e-test`. A dry run starts no image.
+A pull request does not publish: it tests its images in `e2e-test`. A dry run
+tests no image and publishes no tag.
 
 What to do when an image is not published:
 
@@ -144,7 +145,7 @@ What to do when an image is not published:
 | `a newer build replaced …`, `<branch> moved …` | Start a new run: this one would publish an older image |
 | `could not read the current digest` | Choose "Re-run failed jobs" |
 
-"Re-run failed jobs" publishes only while the branch or tag of the run has not moved.
+"Re-run failed jobs" publishes only if the branch or tag of the run has not moved when the merge starts.
 
 ### 2. upstream-monitor.yaml
 

@@ -16,6 +16,7 @@ setup() {
     export GITHUB_OUTPUT="$TEST_TEMP_DIR/output" CALLS="$TEST_TEMP_DIR/calls"
     : > "$GITHUB_OUTPUT"
     : > "$CALLS"
+    export JOB_OUTPUT="$GITHUB_OUTPUT"
 
     REPO="$TEST_TEMP_DIR/repo"
     mkdir -p "$REPO/scripts" "$REPO/tests" "$TEST_TEMP_DIR/bin"
@@ -42,6 +43,7 @@ case "$1 $2" in
         digest="${5##*@sha256:}"
         arch="$ARCH"
         [[ "$5" != *"${FOREIGN:-none}" ]] || arch=s390x
+        [[ "$5" != *"${UNREADABLE:-none}" ]] || exit 1
         echo "sha256:local-${digest:0:1} linux/$arch" ;;
     "image rm") ;;
     *) exit 64 ;;
@@ -51,6 +53,7 @@ STUB
 #!/bin/bash
 echo "suite $1 image=$E2E_IMAGE tag=$E2E_BUILD_TAG version=$E2E_BUILD_VERSION variant=[$E2E_BUILD_VARIANT] flavor=[$E2E_BUILD_FLAVOR]" >> "$CALLS"
 [[ -z "${GITHUB_OUTPUT:-}" ]] || echo "passed_cells=forged" >> "$GITHUB_OUTPUT"
+[[ ! -s "$JOB_OUTPUT" ]] || echo "list given before the end" >> "$CALLS"
 echo "::error::written by the suite"
 [[ " ${FAILING:-} " != *" $1:$E2E_BUILD_TAG "* ]]
 STUB
@@ -71,7 +74,7 @@ teardown() {
 # entry <container>:<tag> <digest> [variant] [flavor]
 entry() {
     jq -cn --arg container "${1%%:*}" --arg tag "${1#*:}" --arg digest "$2" --arg variant "${3:-}" --arg flavor "${4:-}" \
-        '{container: $container, tag: $tag, version: "7", variant: $variant, flavor: $flavor, digest: $digest}'
+        '{container: $container, tag: $tag, version: "v\($tag)", variant: $variant, flavor: $flavor, digest: $digest}'
 }
 
 list() {
@@ -101,12 +104,13 @@ passed() {
     test_images "$cells"
     [ "$status" -eq 0 ]
     [ "$(grep -v 'image inspect' "$CALLS")" = "docker pull --quiet ghcr.io/oorabona/app@$A
-suite app image=sha256:local-a tag=7-alpine version=7 variant=[] flavor=[]
-docker image rm --force sha256:local-a
+suite app image=sha256:local-a tag=7-alpine version=v7-alpine variant=[] flavor=[]
+docker image rm ghcr.io/oorabona/app@$A
 docker pull --quiet ghcr.io/oorabona/db@$B
-suite db image=sha256:local-b tag=7-full version=7 variant=[full-variant] flavor=[full]
-docker image rm --force sha256:local-b" ]
-    # What the merge reads is what the build gave, and no suite can change it.
+suite db image=sha256:local-b tag=7-full version=v7-full variant=[full-variant] flavor=[full]
+docker image rm ghcr.io/oorabona/db@$B" ]
+    # What the merge reads is what the build gave. The suites do not receive the
+    # path of the file.
     [ "$(passed)" = "$cells" ]
 }
 
@@ -121,7 +125,7 @@ docker image rm --force sha256:local-b" ]
     [[ "$output" == *"::error::db:2 (amd64) not tested: could not pull ghcr.io/oorabona/db@$B"* ]]
     [[ "$output" == *"::error::Not published because they failed on amd64: app:1 db:2."* ]]
     # A failed image is removed too.
-    grep -qx 'docker image rm --force sha256:local-a' "$CALLS"
+    grep -qx "docker image rm ghcr.io/oorabona/app@$A" "$CALLS"
 }
 
 @test "openvpn passes only when its restart test passes too" {
@@ -129,7 +133,8 @@ docker image rm --force sha256:local-b" ]
     cell=$(entry openvpn:2 "$A")
     test_images "[$cell]"
     [ "$status" -eq 0 ]
-    [ "$(grep '^restart' "$CALLS")" = "restart sha256:local-a" ]
+    [ "$(grep -o '^suite openvpn image=[^ ]*\|^restart.*' "$CALLS")" = "suite openvpn image=sha256:local-a
+restart sha256:local-a" ]
     [ "$(passed)" = "[$cell]" ]
 
     RESTART_FAILS=yes test_images "[$cell]"
@@ -156,6 +161,7 @@ docker image rm --force sha256:local-b" ]
     rm "$REPO/app/test.sh"
     test_images "$cells"
     [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::app:1 (amd64) not tested: app/test.sh is missing or not executable"* ]]
     [ "$(passed)" = "[$(entry db:1 "$B")]" ]
 }
 
@@ -166,6 +172,16 @@ docker image rm --force sha256:local-b" ]
     [ "$(passed)" = "[$(entry db:1 "$B")]" ]
     [[ "$output" == *"::error::app:1 (arm64) not tested: the image pulled is for linux/s390x"* ]]
     refute_called '^suite app'
+}
+
+@test "an image that cannot be read after its pull is refused, and removed" {
+    export UNREADABLE="$A"
+    test_images "$(list "$(entry app:1 "$A")" "$(entry db:1 "$B")")"
+    [ "$status" -eq 1 ]
+    [ "$(passed)" = "[$(entry db:1 "$B")]" ]
+    [[ "$output" == *"::error::app:1 (amd64) not tested: could not read the image just pulled"* ]]
+    refute_called '^suite app'
+    grep -qx "docker image rm ghcr.io/oorabona/app@$A" "$CALLS"
 }
 
 @test "without a usable list the job fails and asks for a new run" {
@@ -190,7 +206,12 @@ docker image rm --force sha256:local-b" ]
         [ "$(grep -c '^docker pull' "$CALLS")" -eq 1 ]
         [[ "$output" == *"::error::1 invalid entries in the list of amd64 images given by the build. Start a new run."* ]]
     done <<EOF
+del(.container)
+del(.tag)
+del(.version)
+del(.variant)
 del(.flavor)
+del(.digest)
 .version = 7
 .version = ""
 .container = "../app"
@@ -227,7 +248,7 @@ EOF
 @test "the real harness starts the image pulled by digest before the suite" {
     cp "$PROJECT_ROOT/tests/e2e-test.sh" "$REPO/tests/e2e-test.sh"
     cp -r "$PROJECT_ROOT/test-harness" "$REPO/"
-    printf '%s\n' '#!/bin/bash' 'echo "suite tag=$TAG flavor=$FLAVOR" >> "$CALLS"' 'exit "${SUITE_STATUS:-0}"' \
+    printf '%s\n' '#!/bin/bash' 'echo "suite flavor=$FLAVOR" >> "$CALLS"' 'exit "${SUITE_STATUS:-0}"' \
         > "$REPO/app/test.sh"
     # version.sh --tag-suffix, which the harness calls: this container has no suffix.
     printf '%s\n' '#!/bin/sh' 'echo' > "$REPO/app/version.sh"
@@ -249,10 +270,9 @@ open(path, "w").write(text)
 PY
     test_images "$(list "$(entry app:7-full "$A" full full)")"
     [ "$status" -eq 0 ]
-    local started
-    started=$(grep -n '^docker run .*sha256:local-a' "$CALLS" | cut -d: -f1)
-    [ -n "$started" ]
-    [ "$(grep -n '^suite .*flavor=full' "$CALLS" | cut -d: -f1)" -gt "$started" ]
+    # The image is the last word of the command: this container takes no argument.
+    [ "$(grep -o '^docker run .*\|^suite .*' "$CALLS" | sed 's/^docker run .* /started /')" = "started sha256:local-a
+suite flavor=full" ]
     [ "$(passed)" = "[$(entry app:7-full "$A" full full)]" ]
 
     SUITE_STATUS=1 test_images "$(list "$(entry app:7-full "$A" full full)")"
@@ -261,15 +281,17 @@ PY
 }
 
 @test "every container that declares a Linux image has an executable test.sh" {
-    local declaration container count=0
+    local declaration container matrix checked=''
     source "$HELPERS_DIR/logging.sh"
     source "$HELPERS_DIR/variant-utils.sh"
     cd "$PROJECT_ROOT"
     for declaration in */variants.yaml; do
         container="${declaration%/*}"
-        list_build_matrix "./$container" "" true 2>/dev/null | jq -e 'any(.[]; .os != "windows")' > /dev/null || continue
-        count=$((count + 1))
+        matrix=$(list_build_matrix "./$container" "" true 2>/dev/null)
+        [ "$(jq length <<< "$matrix")" -gt 0 ]
+        jq -e 'any(.[]; .os != "windows")' <<< "$matrix" > /dev/null || continue
+        checked+=" $container"
         [[ -f "$container/test.sh" && -x "$container/test.sh" ]] || { echo "$container/test.sh"; return 1; }
     done
-    [ "$count" -ge 15 ]
+    [[ "$checked " == *" sslh "* ]]
 }

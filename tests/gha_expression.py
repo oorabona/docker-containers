@@ -53,6 +53,9 @@ def equal(left, right):
 
 
 class Expression:
+    """Each parsing method returns a function that gives the value, so that the
+    right side of && and || is evaluated only when GitHub would evaluate it."""
+
     def __init__(self, text, context):
         self.tokens, self.context, self.at = tokens(text), context, 0
 
@@ -66,35 +69,34 @@ class Expression:
         value = self.any()
         if self.at != len(self.tokens):
             raise SystemExit(f"unsupported expression after token {self.at}")
-        return value
+        return value()
 
     def any(self):
         value = self.all()
         while self.take("||"):
-            other = self.all()
-            value = value or other
+            value = (lambda left, right: lambda: left() or right())(value, self.all())
         return value
 
     def all(self):
         value = self.comparison()
         while self.take("&&"):
-            other = self.comparison()
-            value = value and other
+            value = (lambda left, right: lambda: left() and right())(value, self.comparison())
         return value
 
     def comparison(self):
         value = self.unary()
         while True:
             if self.take("=="):
-                value = equal(value, self.unary())
+                value = (lambda left, right: lambda: equal(left(), right()))(value, self.unary())
             elif self.take("!="):
-                value = not equal(value, self.unary())
+                value = (lambda left, right: lambda: not equal(left(), right()))(value, self.unary())
             else:
                 return value
 
     def unary(self):
         if self.take("!"):
-            return not self.unary()
+            value = self.unary()
+            return lambda: not value()
         if self.take("("):
             value = self.any()
             if not self.take(")"):
@@ -103,17 +105,20 @@ class Expression:
         kind, value = self.tokens[self.at]
         self.at += 1
         if kind == "value":
-            return value
+            return lambda: value
         if self.take("("):
             arguments = []
             while not self.take(")"):
                 arguments.append(self.any())
                 self.take(",")
-            return self.call(value.lower(), arguments)
+            return lambda: self.call(value.lower(), [argument() for argument in arguments])
         if value in ("true", "false", "null"):
-            return {"true": True, "false": False, "null": None}[value]
+            return lambda: {"true": True, "false": False, "null": None}[value]
+        return lambda: self.read(value)
+
+    def read(self, name):
         found = self.context
-        for key in value.split("."):
+        for key in name.split("."):
             found = found.get(key) if isinstance(found, dict) else None
         return found
 

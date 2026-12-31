@@ -794,7 +794,7 @@ EOF
     {
         cat scripts/log-request.sh
         echo 'echo "dry_run=${DRY_RUN:-false}" >> "$PLAN_LOG.merge"'
-        echo 'echo "$BAKE_TESTED_AMD64 $BAKE_TESTED_ARM64" > "$PLAN_LOG.tested"'
+        echo 'echo "$BAKE_TESTED_AMD64 $BAKE_TESTED_ARM64" >> "$PLAN_LOG.tested"'
         echo '[[ "$plan" != "${REFUSED_PLAN:-none}" ]]'
     } > scripts/bake-merge-manifests.sh
     chmod +x scripts/bake-merge-manifests.sh
@@ -932,12 +932,14 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
     _logging_checkout
     for refused in latest retained; do
         : > "$PLAN_LOG"
+        : > "$PLAN_LOG.tested"
         REFUSED_PLAN=$refused TESTED_AMD64='["amd64"]' TESTED_ARM64='["arm64"]' \
             run _run_plan_step bake-merge "$MERGE_STEP" \
             "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" ''
         [ "$status" -eq 1 ]
         [ "$(cat "$PLAN_LOG")" = $'latest - debian\nretained - wordpress' ]
-        [ "$(cat "$PLAN_LOG.tested")" = '["amd64"] ["arm64"]' ]
+        # Each plan receives both lists.
+        [ "$(cat "$PLAN_LOG.tested")" = $'["amd64"] ["arm64"]\n["amd64"] ["arm64"]' ]
     done
 }
 
@@ -961,8 +963,9 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
     [ "$(_delivered_cells Emit)" = "debian_new wordpress_new:failure wordpress_old" ]
 
     # A receipt is not that record, nor is the success of the step.
-    mkdir -p .bake-merge-receipts
-    echo '{"container":"wordpress","tag":"new"}' > .bake-merge-receipts/bake-merge-1.json
+    BAKE_MERGE_RECEIPT_DIR="$PWD/.bake-merge-receipts" DRY_RUN=false bash -c \
+        'source "$1/scripts/bake-merge-manifests.sh"; _emit_merge_receipt wordpress new' _ "$PROJECT_ROOT"
+    [ "$(jq -r '.container + ":" + .tag' .bake-merge-receipts/*.json)" = "wordpress:new" ]
     run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" "$builds" ''
     [ "$status" -eq 0 ]
     [ "$(_delivered_cells Emit)" = "debian_new wordpress_new:failure wordpress_old" ]
@@ -977,17 +980,19 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
 }
 
 @test "each bake build gives the list of its pushed cells, once per cell" {
-    local arch a b
+    local arch a b c malformed
+    c="sha256:$(printf 'c%.0s' {1..64})"
     a="sha256:$(printf 'a%.0s' {1..64})"
     b="sha256:$(printf 'b%.0s' {1..64})"
     _logging_checkout
-    for arch in amd64 arm64; do
+    while read -r arch malformed; do
         rm -rf runner .build-lineage
         mkdir runner
-        # debian_new is in both plans. wordpress has a digest in capitals, one too
-        # short and no digest at all.
-        jq -cn --arg a "$a" --arg b "$b" '{debian_new: $a, debian_old: $b, wordpress_new: ($a | ascii_upcase | sub("SHA"; "sha")),
-            wordpress_old: "sha256:0"} | map_values({"containerimage.digest": .})' > "runner/bake-metadata-$arch.json"
+        # debian_new is in both plans, and terraform_old has the tag of debian_old.
+        # wordpress has no usable digest, terraform_new has none at all.
+        jq -cn --arg a "$a" --arg b "$b" --arg c "$c" --argjson malformed "$malformed" '{debian_new: $a, debian_old: $b,
+            terraform_old: $c, wordpress_new: ($a | ascii_upcase | sub("SHA"; "sha")),
+            wordpress_old: $malformed} | map_values({"containerimage.digest": .})' > "runner/bake-metadata-$arch.json"
         run _run_plan_step "bake-build-$arch" "Emit build-result artifacts ($arch)" \
             "$(_cells debian:trixie:true debian:bookworm:false wordpress:7.2.0-alpine:true wordpress:6.9.4-alpine:false terraform:1.17.2-alpine:false)" ''
         [ "$status" -eq 0 ]
@@ -995,8 +1000,64 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
             = "\${{ steps.$(_workflow_step "bake-build-$arch" "Emit build-result artifacts ($arch)" | jq -r .id).outputs.pushed_cells }}" ]
         [ "$(grep '^pushed_cells=' outputs)" = "pushed_cells=[\
 {\"container\":\"debian\",\"tag\":\"new\",\"version\":\"2\",\"variant\":\"\",\"flavor\":\"\",\"digest\":\"$a\"},\
-{\"container\":\"debian\",\"tag\":\"old\",\"version\":\"1\",\"variant\":\"old-slim\",\"flavor\":\"slim\",\"digest\":\"$b\"}]" ]
+{\"container\":\"debian\",\"tag\":\"old\",\"version\":\"1\",\"variant\":\"old-slim\",\"flavor\":\"slim\",\"digest\":\"$b\"},\
+{\"container\":\"terraform\",\"tag\":\"old\",\"version\":\"1\",\"variant\":\"old-slim\",\"flavor\":\"slim\",\"digest\":\"$c\"}]" ]
+    done <<EOF
+amd64 "sha256:0"
+amd64 "${b}b"
+arm64 "$b\n"
+EOF
+}
+
+@test "the workflow publishes, copies and records the tested cells of both plans, and nothing of a refused one" {
+    local arch list='' calls="$TEST_OUT_DIR/calls"
+    declare -A digests=([amd64]="sha256:$(printf 'a%.0s' {1..64})" [arm64]="sha256:$(printf 'b%.0s' {1..64})")
+    _logging_checkout
+    cp "$PROJECT_ROOT/scripts/bake-merge-manifests.sh" scripts/
+    cp "$PROJECT_ROOT/helpers/mirror-dockerhub.sh" helpers/
+    # The latest plan has debian:new; the retained one wordpress:new and wordpress:old.
+    cat > scripts/generate-bake-hcl.sh <<'EOF'
+#!/bin/sh
+cells='["debian:new"]'
+case "$BAKE_GENERATE_ALL_RETAINED $*" in true*|*--all-retained*) cells='["wordpress:new","wordpress:old"]' ;; esac
+jq -cn --argjson cells "$cells" '$cells | map(split(":") | {container: .[0], tag: .[1], variant: "", flavor: "",
+    os: "linux", is_default: true, is_latest_version: (.[1] == "new"), matrix_version: .[1], full_version: "",
+    intermediate_ref: "ghcr.io/oorabona/\(.[0]):\(.[1])"})'
+EOF
+    cat > "$TEST_OUT_DIR/bin/docker" <<EOF
+#!/bin/sh
+case "\$*" in
+    "buildx imagetools create"*) echo "\$*" >> "$calls" ;;
+    *-amd64) echo '{"digest":"${digests[amd64]}"}' ;;
+    *-arm64) echo '{"digest":"${digests[arm64]}"}' ;;
+    *) exit 1 ;;
+esac
+EOF
+    # wordpress:new did not pass on arm64.
+    for arch in amd64 arm64; do
+        list=$(jq -cn --arg digest "${digests[$arch]}" --arg arch "$arch" '["debian:new", "wordpress:old", "wordpress:new"]
+            | map(select($arch == "amd64" or . != "wordpress:new") | split(":")
+            | {container: .[0], tag: .[1], version: .[1], variant: "", flavor: "", digest: $digest})')
+        export "TESTED_${arch^^}=$list"
     done
+    export DOCKERHUB_USERNAME=me
+    local builds
+    builds=$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)
+
+    run _run_plan_step bake-merge "$MERGE_STEP" "$builds" ''
+    [ "$status" -eq 1 ]
+    STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Best-effort DockerHub mirror (bake)" "$builds" ''
+    [ "$status" -eq 0 ]
+    STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" "$builds" ''
+    [ "$status" -eq 0 ]
+
+    [ "$(grep ' ghcr.io/oorabona/[a-z]*@' "$calls")" = "\
+buildx imagetools create -t ghcr.io/oorabona/debian:new -t ghcr.io/oorabona/debian:latest ghcr.io/oorabona/debian@${digests[amd64]} ghcr.io/oorabona/debian@${digests[arm64]}
+buildx imagetools create -t ghcr.io/oorabona/wordpress:old ghcr.io/oorabona/wordpress@${digests[amd64]} ghcr.io/oorabona/wordpress@${digests[arm64]}" ]
+    [ "$(grep -o 'docker.io/me/.*' "$calls")" = "docker.io/me/debian:new ghcr.io/oorabona/debian:new
+docker.io/me/debian:latest ghcr.io/oorabona/debian:latest
+docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
+    [ "$(_delivered_cells Emit)" = "debian_new wordpress_new:failure wordpress_old" ]
 }
 
 @test "a bake build that pushed nothing gives an empty list" {

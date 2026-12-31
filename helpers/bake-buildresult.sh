@@ -203,11 +203,14 @@ emit_bake_build_results() {
 
         if [[ "$result" == "success" ]]; then
             if [[ -n "${BAKE_PUSHED_CELLS_FILE:-}" ]]; then
-                jq -c --arg digest "$digest" '
-                    select($digest | test("\\Asha256:[a-f0-9]{64}\\z"))
+                # The digest is checked in the metadata: Bash drops a final newline.
+                jq -c --arg tid "$target_id" --argjson cell "$cell" '
+                    .[$tid]["containerimage.digest"]
+                    | select(type == "string" and test("\\Asha256:[a-f0-9]{64}\\z")) as $digest
+                    | $cell
                     | {container, tag, version: (.matrix_version // ""),
                        variant: (.variant // ""), flavor: (.flavor // ""), digest: $digest}
-                ' <<< "$cell" >> "$BAKE_PUSHED_CELLS_FILE"
+                ' <<< "$metadata" >> "$BAKE_PUSHED_CELLS_FILE"
             fi
             (( n_success++ )) || true
         else

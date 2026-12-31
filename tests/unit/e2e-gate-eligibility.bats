@@ -72,3 +72,15 @@ teardown() {
     [ "$status" -eq 0 ]
     [ "$output" -ge 2 ]
 }
+
+@test "e2e still tests the images of a pull request, and nothing of a push" {
+    local event
+    for event in pull_request push; do
+        jq -cn --arg event "$event" '{status: "success", github: {event_name: $event, repository: "me/repo",
+            event: {pull_request: {head: {repo: {full_name: "me/repo"}}}}},
+            needs: {"detect-containers": {outputs: {e2e_builds: "[{}]"}}, "build-extensions": {result: "skipped"},
+                "merge-extension-manifests": {result: "skipped"}, "sync-base-images": {result: "success"}}}' \
+            | python3 "$PROJECT_ROOT/tests/gha_expression.py" if "$E2E_IF"
+    done > "$TEST_TEMP_DIR/verdicts"
+    [ "$(cat "$TEST_TEMP_DIR/verdicts")" = $'true\nfalse' ]
+}

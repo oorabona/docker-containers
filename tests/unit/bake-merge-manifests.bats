@@ -39,9 +39,9 @@ if [[ "$1 $2 $3 $4 $5" == "buildx imagetools inspect --format {{json .Manifest}}
     printf '{"digest":"%s"}\n' "$digest"
     exit 0
 fi
-# The version declared by the image of a digest; a moving tag has none here.
+# The version declared by an image, by its whole reference; a moving tag has none.
 if [[ "$1 $2 $3 $4 $5" == "buildx imagetools inspect --format {{json .Image}}" ]]; then
-    version=$(cat "${REGISTRY}/version-${6##*@}") || exit 1
+    version=$(cat "${REGISTRY}/version-${6//\//_}") || exit 1
     printf '{"config":{"Env":["PG_VERSION=%s"]}}\n' "$version"
     exit 0
 fi
@@ -116,8 +116,8 @@ receipt_path_for_pair() {
 
 _set_postgres_inspect_mock() {
     local image="ghcr.io/oorabona/postgres:16-alpine-vector"
-    printf '%s\n' "$1" > "${REGISTRY}/version-$(_digest_of "${image}-amd64")"
-    printf '%s\n' "$2" > "${REGISTRY}/version-$(_digest_of "${image}-arm64")"
+    printf '%s\n' "$1" > "${REGISTRY}/version-ghcr.io_oorabona_postgres@$(_digest_of "${image}-amd64")"
+    printf '%s\n' "$2" > "${REGISTRY}/version-ghcr.io_oorabona_postgres@$(_digest_of "${image}-arm64")"
 }
 
 @test "postgres retained bake cell publishes its PG_VERSION-verified precise alias" {
@@ -261,11 +261,11 @@ EOF
     [ "$status" -eq 0 ]
 
     # Every imagetools create line that targets GHCR must end with both arch sources
-    local line first second
+    local line
     [ -s "$DOCKER_LOG" ]
     while IFS= read -r line; do
-        read -r first second <<< "$(grep -oE '@sha256:[a-f0-9]{64}' <<< "$line" | paste -sd' ')"
-        [ -n "$first" ] && [ -n "$second" ] && [ "$first" != "$second" ] || return 1
+        [ "$(grep -oE '@sha256:[a-f0-9]{64}' <<< "$line" | wc -l)" -eq 2 ] || return 1
+        [ "$(grep -oE '@sha256:[a-f0-9]{64}' <<< "$line" | sort -u | wc -l)" -eq 2 ] || return 1
     done < "$DOCKER_LOG"
 }
 
@@ -804,9 +804,9 @@ _published() {
     mv "$REPO/cells" "$REPO/cells.json"
     _tested amd64 "$(_entry postgres:18-alpine "$A")"
     _tested arm64 "$(_entry postgres:18-alpine "$B")"
-    echo 18.4 > "${REGISTRY}/version-$A"
+    echo 18.4 > "${REGISTRY}/version-ghcr.io_oorabona_postgres@$A"
     while read -r arm64_version expected; do
-        echo "$arm64_version" > "${REGISTRY}/version-$B"
+        echo "$arm64_version" > "${REGISTRY}/version-ghcr.io_oorabona_postgres@$B"
         _merge
         [ "$status" -eq 0 ]
         [ "$(_published)" = "$expected a b" ]
@@ -855,20 +855,34 @@ _refuses() {
     _tested amd64 "$good_a" "$(_entry good:2 "$A")" "$(_entry bad:2 "$A")"
     _refuses 'Test images (amd64)'
 
+    # The entry of the right tag is read, not the first of the container.
+    _tested amd64 "$(_entry good:2 "$C")" "$good_a" "$(_entry bad:2 "$C")" "$(_entry bad:1 "$A")"
+    _tested arm64 "$good_b" "$(_entry bad:1 "$B")"
+    _merge
+    [ "$status" -eq 0 ]
+    [ "$(_published)" = $'bad:1,bad:latest a b\ngood:1,good:latest a b' ]
+
+    # An entry without all its fields.
+    local change
+    for change in 'del(.version)' '.version = ""' 'del(.variant)' '.flavor = null'; do
+        _tested amd64 "$good_a" "$(_entry bad:1 "$A" | jq -c "$change")"
+        _refuses 'several entries or a malformed one'
+    done
+
     # Several entries: other digests, the same digest, one of them malformed.
     _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 "$C")"
-    _refuses 'several entries or a malformed digest'
+    _refuses 'several entries or a malformed one'
     _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 "$A")"
-    _refuses 'several entries or a malformed digest'
+    _refuses 'several entries or a malformed one'
     _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 latest)"
-    _refuses 'several entries or a malformed digest'
+    _refuses 'several entries or a malformed one'
 
     # A malformed digest, that the registry gives too.
     local malformed
     for malformed in latest "$upper" "${A}a" "$A"$'\n' ""; do
         _tag_points_to bad:1-amd64 "${malformed:-$A}"
         _tested amd64 "$good_a" "$(_entry bad:1 "$malformed")"
-        _refuses 'several entries or a malformed digest'
+        _refuses 'several entries or a malformed one'
     done
 }
 
@@ -971,8 +985,9 @@ _refs_at() {
         [ "$status" -eq 0 ]
         [ "$(_published)" = "app:1,app:latest a b" ]
 
-        # A dry run writes nothing: its plan is shown wherever the ref points.
-        DRY_RUN=true _merge
+        # A dry run writes nothing: its plan is shown wherever the ref points, and
+        # without the lists, that it never has.
+        BAKE_TESTED_AMD64='' BAKE_TESTED_ARM64='' DRY_RUN=true _merge
         [ "$status" -eq 0 ]
         [[ "$output" == *"DRY-RUN: docker buildx imagetools create"* ]]
     done

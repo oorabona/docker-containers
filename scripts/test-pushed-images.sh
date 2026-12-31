@@ -6,7 +6,10 @@
 # Runs on a machine of that architecture. For each cell of PUSHED_CELLS it pulls
 # <REMOTE_CR>/<container>@<digest>, runs the container's test through
 # tests/e2e-test.sh on the image just pulled (and the restart test for openvpn),
-# then removes the image. It goes on after a failure.
+# then removes the reference it pulled. It goes on after a failure.
+#
+# It is made for a CI machine: tests/e2e-test.sh removes any container named
+# e2e-<container> before it starts its own.
 #
 # Environment:
 #   PUSHED_CELLS   JSON array of {container, tag, version, variant, flavor, digest},
@@ -84,14 +87,14 @@ _test_cell() {
         _error "${cell} not tested: could not pull ${ref}, see the registry's answer in the log"
         return 1
     fi
-    if ! image=$(timeout -k 5 30 docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$ref") \
-        || ! read -r image_id platform <<< "$image" || [[ -z "$image_id" ]]; then
-        _error "${cell} not tested: could not read the image just pulled"
-        return 1
-    fi
-    echo "${cell}: ${ref} is image ${image_id}, ${platform}, on a $(uname -m) machine"
+    image=$(timeout -k 5 30 docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$ref") || image=""
+    read -r image_id platform <<< "$image"
+    echo "${cell}: ${ref} is image ${image_id:-unknown}, ${platform:-unknown}, on a $(uname -m) machine"
 
-    if [[ "$platform" != "linux/${arch}" ]]; then
+    if [[ -z "$image_id" ]]; then
+        _error "${cell} not tested: could not read the image just pulled"
+        result=1
+    elif [[ "$platform" != "linux/${arch}" ]]; then
         _error "${cell} not tested: the image pulled is for ${platform}"
         result=1
     elif ! E2E_IMAGE="$image_id" E2E_BUILD_TAG="$tag" E2E_BUILD_VERSION="$version" \
@@ -104,9 +107,9 @@ _test_cell() {
         result=1
     fi
 
-    # The weekly rebuild tests more images than the disk of the machine holds.
-    timeout -k 5 60 docker image rm --force "$image_id" >/dev/null \
-        || log_warning "Could not remove the image ${image_id}"
+    # The weekly rebuild tests more images than the disk of the machine holds. Only
+    # the reference pulled here goes: another tag of the same image stays.
+    _shown_only timeout -k 5 60 docker image rm "$ref" || log_warning "Could not remove ${ref}"
     return "$result"
 }
 

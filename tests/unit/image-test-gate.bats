@@ -32,7 +32,7 @@ runs() {
     for job in test-images-amd64 test-images-arm64; do
         [ "$(runs "$job" .)" = true ]
         [ "$(runs "$job" '.github.event_name = "workflow_dispatch" | .inputs = {dry_run: false, rebuild: "force"}')" = true ]
-        [ "$(runs "$job" '.inputs.dry_run = true')" = false ]
+        [ "$(runs "$job" '.github.event_name = "workflow_dispatch" | .inputs.dry_run = true')" = false ]
         [ "$(runs "$job" '.github.event_name = "pull_request"')" = false ]
         [ "$(runs "$job" '.inputs.rebuild = "sync"')" = false ]
         [ "$(runs "$job" '.needs."detect-containers".outputs.bake_builds = "[]"')" = false ]
@@ -42,31 +42,41 @@ runs() {
     done
 }
 
-@test "a pull request still tests its own images" {
-    [ "$(runs e2e-test '.github.event_name = "pull_request" | .github.event.pull_request.head.repo.full_name = "me/repo"')" = true ]
-}
-
 @test "the merge runs whatever the image tests gave, except in a cancelled run" {
     # status is "failure" for a job whose needs contain a failed or cancelled one.
     [ "$(runs bake-merge .)" = true ]
-    [ "$(runs bake-merge '.status = "failure" | .needs."test-images-amd64".result = "failure"')" = true ]
-    [ "$(runs bake-merge '.status = "failure" | .needs."test-images-arm64".result = "cancelled"')" = true ]
+    local arch result event
+    for arch in amd64 arm64; do
+        for result in failure cancelled; do
+            for event in '.github.event_name = "push"' \
+                '.github.event_name = "workflow_dispatch" | .inputs = {dry_run: false, rebuild: "changed"}'; do
+                [ "$(runs bake-merge "$event | .status = \"failure\" | .needs.\"test-images-$arch\".result = \"$result\"")" = true ]
+            done
+        done
+    done
     [ "$(runs bake-merge '.inputs.dry_run = true | .needs."test-images-amd64".result = "skipped" | .needs."test-images-arm64".result = "skipped"')" = true ]
     [ "$(runs bake-merge '.status = "cancelled"')" = false ]
 }
 
 @test "the merge waits for both image test jobs and reads the list of each" {
     [ "$(jq -c '.jobs."bake-merge".needs | map(select(startswith("test-images")))' <<< "$WORKFLOW")" = '["test-images-amd64","test-images-arm64"]' ]
-    local arch machine
+    local arch machine step cells
     while read -r arch machine; do
         jq -e --arg job "test-images-$arch" --arg machine "$machine" --arg arch "$arch" '.jobs[$job]
             | .needs as $needs | .["runs-on"] == $machine
             and (["bake-build-amd64", "bake-build-arm64"] - $needs == [])
             and .permissions == {contents: "read", packages: "read"}
             and .outputs.passed_cells == "${{ steps.test.outputs.passed_cells }}"
-            and (.steps[] | select(.id == "test")
-                | .run == "./scripts/test-pushed-images.sh \($arch)"
-                and .env.PUSHED_CELLS == "${{ needs.bake-build-\($arch).outputs.pushed_cells }}")' <<< "$WORKFLOW" > /dev/null
+            ' <<< "$WORKFLOW" > /dev/null
+        # The step tests the list of its own architecture.
+        mkdir -p "$TEST_TEMP_DIR/scripts"
+        printf '%s\n' '#!/bin/sh' 'echo "$* $PUSHED_CELLS"' > "$TEST_TEMP_DIR/scripts/test-pushed-images.sh"
+        chmod +x "$TEST_TEMP_DIR/scripts/test-pushed-images.sh"
+        step=$(jq -c --arg job "test-images-$arch" '.jobs[$job].steps[] | select(.id == "test")' <<< "$WORKFLOW")
+        cells=$(jq -c '{text: .env.PUSHED_CELLS, context: {needs: {
+            "bake-build-amd64": {outputs: {pushed_cells: "cells of amd64"}},
+            "bake-build-arm64": {outputs: {pushed_cells: "cells of arm64"}}}}}' <<< "$step" | python3 tests/gha_expression.py render)
+        [ "$(cd "$TEST_TEMP_DIR" && PUSHED_CELLS="$cells" bash -e -c "$(jq -r .run <<< "$step")")" = "$arch cells of $arch" ]
     done <<'EOF'
 amd64 ubuntu-latest
 arm64 ubuntu-24.04-arm
@@ -74,9 +84,10 @@ EOF
 }
 
 # gate <results of jobs, JSON object>: runs the summary then build-gate. As on
-# GitHub, the summary only sees the jobs of its own `needs`.
+# GitHub, the summary only sees the jobs of its own `needs`, and build-gate only
+# what the summary declares in its outputs.
 gate() {
-    local context script
+    local context script outputs gate_env
     context=$(jq -c --argjson results "$1" '{github: {}, env: {DRY_RUN: "false"},
         needs: (.jobs.summary.needs | map({(.): {result: ($results[.] // "success"),
             outputs: (if . == "detect-containers" then {count: "1", containers: "[\"sslh\"]"} else {} end)}}) | add)}' <<< "$WORKFLOW")
@@ -86,8 +97,14 @@ gate() {
     : > "$TEST_TEMP_DIR/output"
     (cd "$TEST_TEMP_DIR" && GITHUB_OUTPUT=output GITHUB_STEP_SUMMARY=summary bash -e -c "$script") > "$TEST_TEMP_DIR/log" 2>&1 \
         || { cat "$TEST_TEMP_DIR/log"; return 90; }
-    SUMMARY_RESULT=success BUILD_FAILED=$(sed -n 's/^build_failed=//p' "$TEST_TEMP_DIR/output") \
-        run bash -e -c "$(jq -r '.jobs."build-gate".steps[0].run' <<< "$WORKFLOW")"
+    outputs=$(jq -c --rawfile written "$TEST_TEMP_DIR/output" '{text: (.jobs.summary.outputs | tojson), context: {steps: {summary: {outputs:
+        ($written | split("\n") | map(select(test("^[a-z_]+=")) | capture("^(?<key>[a-z_]+)=(?<value>.*)$")) | from_entries)}}}}' <<< "$WORKFLOW" \
+        | python3 tests/gha_expression.py render)
+    gate_env=$(jq -c --argjson outputs "$outputs" '{text: (.jobs."build-gate".steps[0].env | tojson),
+        context: {needs: {summary: {result: "success", outputs: $outputs}}}}' <<< "$WORKFLOW" \
+        | python3 tests/gha_expression.py render)
+    mapfile -t gate_env < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$gate_env")
+    run env "${gate_env[@]}" bash -e -c "$(jq -r '.jobs."build-gate".steps[0].run' <<< "$WORKFLOW")"
 }
 
 @test "build-gate fails when an image test failed or was stopped, even with a green or skipped merge" {

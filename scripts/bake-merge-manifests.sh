@@ -19,7 +19,8 @@
 #   BAKE_TESTED_AMD64, BAKE_TESTED_ARM64: JSON arrays of the cells that passed
 #     their test, as given by the jobs "Test images (amd64)" and "(arm64)".
 #   GITHUB_RUN_ATTEMPT above 1: nothing is published unless GITHUB_REF still
-#     points to GITHUB_SHA on GITHUB_SERVER_URL/GITHUB_REPOSITORY.
+#     points to GITHUB_SHA on GITHUB_SERVER_URL/GITHUB_REPOSITORY when the script
+#     starts. A later move does not stop it, as in a first attempt.
 #
 # GHCR-ONLY: bake intermediates live only on GHCR (REMOTE_CR) per the
 # egress-containment design (ADR-013).  Cross-registry DockerHub manifest
@@ -134,9 +135,10 @@ _tested_digest() {
             "$container" "$tag" "$job" >&2
         return 1
     fi
-    if ! digest=$(jq -er 'if length == 1 then .[0].digest else empty end
-            | strings | select(test("\\Asha256:[a-f0-9]{64}\\z"))' <<< "$entries"); then
-        printf '::error::%s:%s refused: the job "%s" gave several entries or a malformed digest for it. Start a new run.\n' \
+    if ! digest=$(jq -er 'if length == 1 then .[0] else empty end
+            | select(all(.version, .variant, .flavor, .digest; type == "string") and .version != "")
+            | .digest | select(test("\\Asha256:[a-f0-9]{64}\\z"))' <<< "$entries"); then
+        printf '::error::%s:%s refused: the job "%s" gave several entries or a malformed one for it. Start a new run.\n' \
             "$container" "$tag" "$job" >&2
         return 1
     fi
@@ -173,8 +175,8 @@ _read_ref_commit() {
         END { if (peeled != "") commit = peeled; if (commit == "") exit 1; print commit }' <<< "$refs"
 }
 
-# A re-run keeps the commit and the versions of the first attempt. It may publish
-# only while its branch or tag still points to that commit.
+# A re-run keeps the commit and the versions of the first attempt. It may start to
+# publish only while its branch or tag still points to that commit.
 _require_current_ref() {
     [[ "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]] || return 0
     local ref="${GITHUB_REF:-}" commit
