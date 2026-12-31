@@ -26,6 +26,7 @@ services:
       - "8080:8080"
     volumes:
       - ./nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - wp_uploads:/var/www/html/wp-content/uploads:ro
     depends_on:
       wordpress:
         condition: service_healthy
@@ -33,6 +34,7 @@ services:
   wordpress:
     image: ghcr.io/oorabona/wordpress:latest
     volumes:
+      - ./static.php:/usr/local/share/static.php:ro
       - wp_uploads:/var/www/html/wp-content/uploads
     environment:
       WORDPRESS_DB_HOST: mariadb
@@ -82,7 +84,7 @@ volumes:
 
 With `WP_AUTO_INSTALL=true`, the site is fully operational on first boot — no setup wizard needed.
 
-**Important:** This container runs PHP-FPM on port 9000. It requires a reverse proxy (OpenResty, Nginx, Caddy) to serve HTTP traffic.
+**Important:** This container runs PHP-FPM on port 9000. It requires a reverse proxy (OpenResty, Nginx, Caddy) to serve HTTP traffic. The proxy does not see the stylesheets, scripts and images inside this container: [`examples/wordpress-stack`](../examples/wordpress-stack/) holds a complete `nginx.conf` and the `static.php` that sends them.
 
 ## Features
 

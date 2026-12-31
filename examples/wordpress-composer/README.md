@@ -48,6 +48,10 @@ docker compose exec wordpress wp core install \
     --admin_email=admin@example.com
 ```
 
+## Static files
+
+The files of WordPress core, themes and plugins exist only in the WordPress container, so OpenResty asks PHP-FPM for them: `static.php` sends stylesheets, scripts, fonts and images, and answers 404 for anything else. A rebuilt image needs no other step. OpenResty reads uploads itself, from the `wp_uploads` volume mounted read-only.
+
 ## Admin access
 
 After install, the dashboard is at `http://localhost:8080/wp/wp-admin/`.

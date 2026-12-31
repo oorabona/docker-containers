@@ -42,6 +42,10 @@ The WordPress container includes the [SQLite Database Integration](https://wordp
 2. `wp config create` generates a wp-config.php with `DB_DIR` and `DB_FILE` constants
 3. WordPress uses `wp-content/database/.ht.sqlite` instead of MySQL
 
+## Static files
+
+The files of WordPress core, themes and plugins exist only in the WordPress container, so OpenResty asks PHP-FPM for them: `static.php` sends stylesheets, scripts, fonts and images, and answers 404 for anything else. Plugins added with `WP_PLUGINS` or WP-CLI work the same way. OpenResty reads uploads itself, from the `wp_uploads` volume mounted read-only.
+
 ## Admin access
 
 The WordPress dashboard is at `http://localhost:8080/wp-admin/`. Default credentials are `admin` / `change_me_now`.

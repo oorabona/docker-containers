@@ -27,6 +27,7 @@ services:
       - "8080:8080"
     volumes:
       - ./nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - wp_uploads:/var/www/html/wp-content/uploads:ro
     environment:
       WP_ADMIN_PATH: ${WP_ADMIN_PATH:-}
     depends_on:
@@ -57,6 +58,7 @@ services:
     image: ghcr.io/oorabona/wordpress:latest
     volumes:
       - wp_data:/var/www/html/wp-content/database
+      - ./static.php:/usr/local/share/static.php:ro
       - wp_uploads:/var/www/html/wp-content/uploads
     environment:
       WP_DB_TYPE: sqlite
