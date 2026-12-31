@@ -129,11 +129,12 @@ detect-containers ──▶ bake-plan ──▶ bake-build-amd64 ──┬──
 
 `scripts/test-pushed-images.sh` pulls each image by the digest that the build pushed, and runs
 the test of its container. `scripts/bake-merge-manifests.sh` publishes the digests that passed, and nothing
-else. An image is published when it passed on both architectures and no newer build replaced it.
-One that is refused does not hold back the others: the run is red, and its final tags stay on the
-previous image. The images of `build-and-push` do not have this check yet.
+else. It refuses an image that did not pass on both architectures, or that a newer build replaced.
+A refused image does not hold back the others: the run is red, and the final tags of that image do not
+change. The images of `build-and-push` do not have this check yet.
 
-A pull request does not publish, so these jobs skip it. A dry run tests no image and publishes no tag.
+A pull request skips these test jobs and the merge of the bake images. A dry run tests no bake image and
+publishes no tag for it.
 
 What to do when an image is not published:
 
@@ -145,8 +146,8 @@ What to do when an image is not published:
 | `a newer build replaced …`, `<branch> moved …` | Start a new run: this one would publish an older image |
 | `could not read the current digest` | Choose "Re-run failed jobs" |
 
-"Re-run failed jobs" publishes only if the branch or tag of the run has not moved. The merge reads it
-once before the latest versions, and once before the older ones.
+"Re-run failed jobs" also refuses to publish when the branch or tag of the run has moved, or cannot be
+read. The merge reads it once before the latest versions, and once before the older ones.
 
 ### 2. upstream-monitor.yaml
 

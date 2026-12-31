@@ -143,10 +143,11 @@ restart sha256:local-a" ]
     [ "$(passed)" = "[]" ]
     [[ "$output" == *"::error::openvpn:2 (amd64) failed its restart test"* ]]
 
-    # The other containers have no such test.
-    test_images "$(list "$(entry app:1 "$A")")"
-    [ "$status" -eq 0 ]
-    refute_called '^restart'
+    # The other containers have no such test, and are tested after this failure.
+    RESTART_FAILS=yes test_images "$(list "$cell" "$(entry app:1 "$B")")"
+    [ "$status" -eq 1 ]
+    [ "$(passed)" = "[$(entry app:1 "$B")]" ]
+    [ "$(grep '^restart' "$CALLS")" = "restart sha256:local-a" ]
 }
 
 @test "a container without an executable test.sh is refused before its image starts" {
@@ -213,7 +214,11 @@ del(.version)
 del(.variant)
 del(.flavor)
 del(.digest)
+.container = 7
+.tag = 7
 .version = 7
+.variant = 7
+.flavor = 7
 .version = ""
 .container = "../app"
 .container = "--all"
@@ -224,6 +229,8 @@ del(.digest)
 .digest = "latest"
 .digest = "$(tr a-f A-F <<< "$A")"
 .digest = "$A\n"
+.digest = "${A%?}"
+.digest = "${A}a"
 "app"
 null
 EOF

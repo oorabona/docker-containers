@@ -987,7 +987,7 @@ _refs_at() {
         _merge
         [ "$status" -eq 1 ]
         [ ! -s "$DOCKER_LOG" ]
-        [[ "$output" == *"::error::Nothing more is published: $ref moved"*"Start a new run"* ]]
+        [[ "$output" == *"::error::These versions are not published: $ref moved"*"Start a new run"* ]]
 
         # A later push does not concern a first attempt.
         GITHUB_RUN_ATTEMPT=1 _merge
@@ -1015,7 +1015,7 @@ _refs_at() {
         _merge
         [ "$status" -eq 1 ]
         [ ! -s "$DOCKER_LOG" ]
-        [[ "$output" == *"::error::Nothing more is published: could not read the commit"*"Start a new run"* ]]
+        [[ "$output" == *"::error::These versions are not published: could not read the commit"*"Start a new run"* ]]
     done
     export GITHUB_REF=refs/heads/main
     _merge

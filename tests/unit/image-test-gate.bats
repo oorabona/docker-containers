@@ -86,14 +86,19 @@ arm64 ubuntu-24.04-arm
 EOF
 }
 
-# gate <results of jobs, JSON object>: runs the summary then build-gate. As on
-# GitHub, the summary only sees the jobs of its own `needs`, and build-gate only
-# what the summary declares in its outputs.
+# gate <results of jobs, JSON object>: runs the summary then build-gate, if their
+# conditions allow it. As on GitHub, the summary only sees the jobs of its own
+# `needs`, and build-gate only what the summary declares in its outputs.
 gate() {
-    local context script outputs gate_env
+    local context script outputs gate_env job
     context=$(jq -c --argjson results "$1" '{github: {}, env: {DRY_RUN: "false"},
+        status: (if any($results[]; . == "failure" or . == "cancelled") then "failure" else "success" end),
         needs: (.jobs.summary.needs | map({(.): {result: ($results[.] // "success"),
             outputs: (if . == "detect-containers" then {count: "1", containers: "[\"sslh\"]"} else {} end)}}) | add)}' <<< "$WORKFLOW")
+    for job in summary build-gate; do
+        [ "$(python3 tests/gha_expression.py if "$(jq -r --arg job "$job" '.jobs[$job].if // ""' <<< "$WORKFLOW")" <<< "$context")" = true ] \
+            || { echo "$job does not run"; return 91; }
+    done
     script=$(jq -c --argjson context "$context" '{context: $context,
         text: (.jobs.summary.steps[] | select(.id == "summary") | .run)}' <<< "$WORKFLOW" \
         | python3 tests/gha_expression.py render)
@@ -104,7 +109,7 @@ gate() {
         ($written | split("\n") | map(select(test("^[a-z_]+=")) | capture("^(?<key>[a-z_]+)=(?<value>.*)$")) | from_entries)}}}}' <<< "$WORKFLOW" \
         | python3 tests/gha_expression.py render)
     gate_env=$(jq -c --argjson outputs "$outputs" '{text: (.jobs."build-gate".steps[0].env | tojson),
-        context: {needs: {summary: {result: "success", outputs: $outputs}}}}' <<< "$WORKFLOW" \
+        context: {needs: (.jobs."build-gate".needs | map(select(. == "summary") | {(.): {result: "success", outputs: $outputs}}) | add)}}' <<< "$WORKFLOW" \
         | python3 tests/gha_expression.py render)
     mapfile -t gate_env < <(jq -r 'to_entries[] | "\(.key)=\(.value)"' <<< "$gate_env")
     run env "${gate_env[@]}" bash -e -c "$(jq -r '.jobs."build-gate".steps[0].run' <<< "$WORKFLOW")"

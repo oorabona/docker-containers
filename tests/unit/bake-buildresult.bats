@@ -1048,7 +1048,7 @@ EOF
 }
 
 @test "the workflow publishes, copies and records the tested cells of both plans, and nothing of a refused one" {
-    local builds calls="$TEST_OUT_DIR/calls"
+    local builds upload calls="$TEST_OUT_DIR/calls"
     _real_merge_checkout
     builds=$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)
 
@@ -1061,16 +1061,19 @@ EOF
     STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" "$builds" ''
     [ "$status" -eq 0 ]
 
-    [ "$(grep ' ghcr.io/oorabona/[a-z]*@' "$calls")" = "\
+    [ "$(grep -v ' docker.io/me/' "$calls")" = "\
 buildx imagetools create -t ghcr.io/oorabona/debian:new -t ghcr.io/oorabona/debian:latest ghcr.io/oorabona/debian@${digests[amd64]} ghcr.io/oorabona/debian@${digests[arm64]}
 buildx imagetools create -t ghcr.io/oorabona/wordpress:old ghcr.io/oorabona/wordpress@${digests[amd64]} ghcr.io/oorabona/wordpress@${digests[arm64]}" ]
     [ "$(grep -o 'docker.io/me/.*' "$calls")" = "docker.io/me/debian:new ghcr.io/oorabona/debian:new
 docker.io/me/debian:latest ghcr.io/oorabona/debian:latest
 docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
     [ "$(_delivered_cells Emit)" = "debian_bad:failure debian_new wordpress_new:failure wordpress_old" ]
-    # These results reach the next jobs after a red merge too.
-    [ "$(_workflow_step bake-merge "Upload manifest build-result artifacts (bake)" | jq -r .if \
-        | { read -r condition; _condition "$condition" <<< '{"status":"failure"}'; })" = true ]
+    # The step that uploads these results also runs after a red merge, and finds them.
+    upload=$(_workflow_step bake-merge "Upload manifest build-result artifacts (bake)")
+    [ "$(_condition "$(jq -r .if <<< "$upload")" <<< '{"status":"failure"}')" = true ]
+    [ "$(compgen -G "$(jq -r .with.path <<< "$upload")" | wc -l)" -eq 4 ]
+    # The checkpoint takes the artifacts with such a name.
+    [[ "$(jq -r .with.name <<< "$upload")" == build-result-* ]]
 
     # Without the record of the published tags, the receipts prove nothing.
     [ "$(cat .bake-merge-receipts/*.json | wc -l)" -eq 2 ]
@@ -1080,30 +1083,59 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
     [ "$(_delivered_cells Emit)" = "debian_bad:failure debian_new:failure wordpress_new:failure wordpress_old:failure" ]
 }
 
-@test "the merge step of a re-run publishes only while its branch points to its commit" {
-    local attempt ref at dry_run expected tree other builds calls="$TEST_OUT_DIR/calls"
+@test "the merge step of a re-run publishes only while its branch or tag points to its commit" {
+    local attempt ref at dry_run expected tree other origin="$TEST_OUT_DIR/origin.git" builds calls="$TEST_OUT_DIR/calls" arch all
     _real_merge_checkout
-    builds=$(_cells debian:trixie:true)
+    builds=$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)
+    # Every image of the two plans passed.
+    for arch in amd64 arm64; do
+        export "TESTED_${arch^^}=$(jq -cn --arg digest "${digests[$arch]}" '["debian:new", "debian:bad", "wordpress:new", "wordpress:old"]
+            | map(split(":") | {container: .[0], tag: .[1], version: .[1], variant: "", flavor: "", digest: $digest})')"
+    done
+    all='debian:new debian:latest debian:bad wordpress:new wordpress:latest wordpress:old'
     export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test \
         GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
     export GITHUB_SERVER_URL="file://$TEST_OUT_DIR" GITHUB_REPOSITORY=origin.git GITHUB_SHA
-    git init -q --bare "$TEST_OUT_DIR/origin.git"
-    tree=$(git -C "$TEST_OUT_DIR/origin.git" mktree < /dev/null)
-    GITHUB_SHA=$(git -C "$TEST_OUT_DIR/origin.git" commit-tree -m one "$tree")
-    other=$(git -C "$TEST_OUT_DIR/origin.git" commit-tree -m two "$tree")
+    git init -q --bare "$origin"
+    tree=$(git -C "$origin" mktree < /dev/null)
+    GITHUB_SHA=$(git -C "$origin" commit-tree -m one "$tree")
+    other=$(git -C "$origin" commit-tree -m two "$tree")
     while read -r attempt ref at dry_run expected; do
         : > "$calls"
-        git -C "$TEST_OUT_DIR/origin.git" update-ref refs/heads/main "${!at}"
-        GITHUB_RUN_ATTEMPT=$attempt GITHUB_REF=refs/heads/$ref STEP_DRY_RUN=$dry_run \
+        git -C "$origin" update-ref refs/heads/main "${!at}"
+        git -C "$origin" tag -f -a -m release v1 "${!at}" > /dev/null
+        # A dry run has no list of tested images.
+        [[ "$dry_run" == false ]] || export TESTED_AMD64='' TESTED_ARM64=''
+        GITHUB_RUN_ATTEMPT=$attempt GITHUB_REF=refs/$ref STEP_DRY_RUN=$dry_run \
             run _run_plan_step bake-merge "$MERGE_STEP" "$builds" ''
-        [ "$(grep -c 'debian:new' "$calls")" = "$expected" ]
-        [[ "$dry_run" == false || "$output" == *"DRY-RUN: docker buildx imagetools create"*debian:new* ]]
+        case "$expected" in
+            published)
+                [ "$status" -eq 0 ]
+                [ "$(grep -o -- '-t [^ ]*' "$calls" | sed 's|-t ghcr.io/oorabona/||' | paste -sd' ')" = "$all" ]
+                ;;
+            planned)
+                [ "$status" -eq 0 ]
+                [ ! -s "$calls" ]
+                [ "$(grep 'DRY-RUN: docker buildx imagetools create' <<< "$output" | grep -o -- '-t [^ ]*' \
+                    | sed 's|-t ghcr.io/oorabona/||' | paste -sd' ')" = "$all" ]
+                ;;
+            *)
+                [ "$status" -eq 1 ]
+                [ ! -s "$calls" ]
+                # Each plan says it.
+                [ "$(grep -c "^::error::These versions are not published: .*refs/$ref.*Start a new run" <<< "$output")" -eq 2 ]
+                [[ "$output" == *"$expected"* ]]
+                ;;
+        esac
     done <<'EOF'
-2 main GITHUB_SHA false 1
-2 main other false 0
-2 gone GITHUB_SHA false 0
-1 main other false 1
-2 main other true 0
+2 heads/main GITHUB_SHA false published
+2 heads/main other false moved
+2 heads/gone GITHUB_SHA false could not read
+2 tags/v1 GITHUB_SHA false published
+2 tags/v1 other false moved
+2 tags/gone GITHUB_SHA false could not read
+1 heads/main other false published
+2 heads/main other true planned
 EOF
 }
 

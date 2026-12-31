@@ -1380,4 +1380,35 @@ YAML
     [ "$(jq -c .failed_this_run <<< "$result")" = '["sslh"]' ]
     [ "$(jq -c .recovered_candidates <<< "$result")" = '["vector"]' ]
     [ "$(jq -c .unmapped_failure <<< "$result")" = 'false' ]
+
+    # The step of the workflow, after a run that left both images to build again.
+    local origin="$BATS_TEST_TMPDIR/origin.git" work="$BATS_TEST_TMPDIR/work" tag=auto-build-coverage-master
+    mkdir -p "$work/scripts" "$BATS_TEST_TMPDIR/bin"
+    export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig" JOBS="$jobs" RESULTS="$results" ISSUES="$BATS_TEST_TMPDIR/issues"
+    git init -q --bare "$origin"
+    git init -q "$work"
+    git config --global user.name t
+    git config --global user.email t@example.test
+    git config --global "url.file://$origin.insteadOf" "https://x-access-token:token@github.com/me/repo"
+    cat > "$BATS_TEST_TMPDIR/bin/gh" <<'EOF'
+#!/bin/bash
+case "$1 $2" in
+    "run view") printf '%s\n' "$JOBS" ;;
+    "run download") mkdir -p "${@: -1}/build-result-1" && printf '%s\n' "$RESULTS" | jq -c '.[]' | split -l1 --additional-suffix=.json - "${@: -1}/build-result-1/" ;;
+    *) exit 1 ;;
+esac
+EOF
+    printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$ISSUES"' > "$work/scripts/open-dep-failure-issue.sh"
+    chmod +x "$BATS_TEST_TMPDIR/bin/gh" "$work/scripts/open-dep-failure-issue.sh"
+    cd "$work"
+    git remote add origin "file://$origin"
+    git commit -q --allow-empty -m one
+    git tag -a -m '{"sha":"x","run_id":"1","failed_containers":["sslh","vector"]}' "$tag"
+    git push -q origin "$tag"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH" GITHUB_WORKSPACE="$ORIG_DIR" RUNNER_TEMP="$BATS_TEST_TMPDIR" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/output" \
+        GITHUB_RUN_ID=2 GITHUB_SHA=$(git rev-parse HEAD) GITHUB_TOKEN=token GH_REPOSITORY=me/repo MATRIX_CONTAINERS='["sslh","vector"]' \
+        run bash -c "$(yq -o=json '.jobs' "$workflow" | jq -r '."publish-coverage-checkpoint".steps[] | select(.id == "publish") | .run')"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$origin" for-each-ref --format='%(contents)' "refs/tags/$tag" | jq -c '[.run_id, .failed_containers]')" = '["2",["sslh"]]' ]
+    [ "$(cat "$ISSUES")" = $'--mode failure --container sslh\n--mode recovery --container vector' ]
 }
