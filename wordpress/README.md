@@ -109,11 +109,14 @@ The process is **idempotent** — restarting the container skips installation if
 
 ## Environment Variables
 
-### Database (required)
+### Database
+
+A site needs either `WORDPRESS_DB_HOST` or `WP_DB_TYPE=sqlite`.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `WORDPRESS_DB_HOST` | Database hostname | — |
+| `WP_DB_TYPE` | `sqlite` for a site without a database server | `mysql` |
+| `WORDPRESS_DB_HOST` | MariaDB/MySQL hostname | — |
 | `WORDPRESS_DB_NAME` | Database name | `wordpress` |
 | `WORDPRESS_DB_USER` | Database username | `root` |
 | `WORDPRESS_DB_PASSWORD` | Database password | — |
@@ -240,7 +243,7 @@ services:
 | `/var/www/html/wp-content/uploads` | Media uploads | Keeps them when the container is recreated |
 | `/var/www/html/wp-content/database` | SQLite database file | Only for a site that uses SQLite |
 
-WordPress core, plugins, and themes are baked into the image. The image holds both directories, owned by the `wordpress` user (uid 1000), and Docker gives that owner to an empty named volume mounted there. A bind mount, or a volume that already holds files, keeps its owner: uid 1000, as seen in the container, must be able to write to it.
+WordPress core, plugins, and themes are baked into the image. The image holds both directories, owned by the `wordpress` user (uid 1000), and Docker by default gives that owner to an empty named volume mounted there. A bind mount, a volume that already holds files, or one mounted with `volume-nocopy` keeps its owner: uid 1000, as seen in the container, must be able to write to it.
 
 ## WP-CLI Usage
 

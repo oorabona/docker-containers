@@ -61,46 +61,48 @@ fi
 th_group "Volumes"
 
 # No -u: the check has to run as the image's own user, since root can write anywhere.
-# The README gives uid 1000 as the owner a bind mount needs.
-# shellcheck disable=SC2016  # expanded in the container
-writable='uid=$(id -u) && [ "$uid" = 1000 ] && [ "$(stat -c %u "$1")" = 1000 ] &&
-    probe=$(mktemp "$1/.e2e.XXXXXX") && rm "$probe"'
-for dir in uploads database; do
-    if docker exec "$CONTAINER_NAME" sh -c "$writable" \
-        sh "/var/www/html/wp-content/$dir" >/dev/null 2>&1; then
-        th_pass "WordPress owns wp-content/$dir and can write to it"
+# Docker copies the owner of the directory to a new volume, so the owner is checked too.
+check_writable() {
+    # shellcheck disable=SC2016  # expanded in the container
+    if docker exec "$2" sh -c 'uid=$(id -u) && [ "$uid" = 1000 ] &&
+        [ "$(stat -c %u "$1")" = 1000 ] && probe=$(mktemp "$1/.e2e.XXXXXX") && rm "$probe"' \
+        sh "/var/www/html/wp-content/$3" >/dev/null 2>&1; then
+        th_pass "$1"
     else
-        th_fail "WordPress owns wp-content/$dir and can write to it" \
-            "the directory is missing or not writable by the image's user"
+        th_fail "$1" "$3 is missing, or WordPress does not own it or cannot write to it"
     fi
-done
+}
+check_writable "WordPress can write to wp-content/uploads" "$CONTAINER_NAME" uploads
+check_writable "WordPress can write to wp-content/database" "$CONTAINER_NAME" database
 
 # Docker creates a new volume owned by root when the image does not hold the directory
 # it covers. Podman gives it to the container's user, so only Docker shows that defect.
-# --rm also removes the anonymous volumes.
-if th_capture "the container names its image" \
-        docker inspect --format '{{.Image}}' "$CONTAINER_NAME"; then
-    image="$TH_OUTPUT"
-    if docker run --rm --label autoclean=true --entrypoint sh \
-        -v /var/www/html/wp-content/uploads "$image" \
-        -c "$writable" sh /var/www/html/wp-content/uploads >/dev/null 2>&1; then
-        th_pass "WordPress can write to a new uploads volume"
-    else
-        th_fail "WordPress can write to a new uploads volume" \
-            "the volume does not belong to the image's user"
-    fi
-    # The entrypoint installs the site, then `php-fpm -t` ends the container.
-    if docker run --rm --label autoclean=true \
+volumes_container="${CONTAINER_NAME}-volumes"
+trap 'docker rm -f -v "$volumes_container" >/dev/null 2>&1' EXIT
+if image=$(docker inspect --format '{{.Image}}' "$CONTAINER_NAME") &&
+    docker run -d --name "$volumes_container" --label autoclean=true \
         -v /var/www/html/wp-content/uploads -v /var/www/html/wp-content/database \
         -e WP_DB_TYPE=sqlite -e WP_AUTO_INSTALL=true \
         -e WP_ADMIN_PASSWORD=e2e-only -e WP_ADMIN_EMAIL=admin@example.com \
-        "$image" php-fpm -t >/dev/null 2>&1; then
-        th_pass "WordPress installs with SQLite on new volumes"
-    else
-        th_fail "WordPress installs with SQLite on new volumes" \
-            "the entrypoint did not finish the installation"
-    fi
+        "$image" >/dev/null; then
+    # The entrypoint starts PHP-FPM last, or exits when the installation fails.
+    for ((i = 0; i < 60; i++)); do
+        # shellcheck disable=SC2016  # expanded in the container
+        docker exec "$volumes_container" sh -c \
+            'exe=$(readlink /proc/1/exe) && [ "${exe##*/}" = php-fpm ]' >/dev/null 2>&1 && break
+        [ "$(docker inspect --format '{{.State.Running}}' "$volumes_container")" = true ] || break
+        sleep 1
+    done
 fi
+check_writable "WordPress can write to a new uploads volume" "$volumes_container" uploads
+if docker exec "$volumes_container" sh -c \
+    'test -s wp-content/database/.ht.sqlite && wp core is-installed' >/dev/null 2>&1; then
+    th_pass "WordPress installs with SQLite on a new database volume"
+else
+    th_fail "WordPress installs with SQLite on a new database volume" \
+        "$(docker logs --tail 5 "$volumes_container" 2>&1)"
+fi
+docker rm -f -v "$volumes_container" >/dev/null 2>&1
 
 th_group "PHP-FPM"
 
