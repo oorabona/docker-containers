@@ -20,6 +20,11 @@ source "$HELPERS_DIR/gha.sh"
 # shellcheck source=helpers/validate-extensions-schema.sh
 source "$HELPERS_DIR/validate-extensions-schema.sh"
 
+if ! declare -F unavailable_variant_reason &>/dev/null; then
+    # shellcheck source=variant-utils.sh
+    source "$HELPERS_DIR/variant-utils.sh"
+fi
+
 # Source generic template utilities (provides expand_template, has_template_markers)
 if ! declare -F expand_template &>/dev/null; then
     source "$HELPERS_DIR/template-utils.sh"
@@ -1310,16 +1315,6 @@ _emit_collector_stage() {
     printf '%s\n' "---ECS-COPIES---"
     printf 'COPY --from=%s / /tmp/ext/%s/\n' "${_ecs_stage_name}" "${_ecs_ext}"
     return 0
-}
-
-# Reason why a major does not have a flavor, from the `unavailable` list of
-# variants.yaml. Empty output: the flavor is not declared as missing.
-# Usage: unavailable_variant_reason <container_dir> <flavor> <major>
-unavailable_variant_reason() {
-    [[ -f "$1/variants.yaml" ]] || return 0
-    variant="$2" version="$3" yq -r '
-        .versions[] | select(.tag == strenv(version)) | (.unavailable // [])[]
-        | select(.variants[] == strenv(variant)) | .reason' "$1/variants.yaml"
 }
 
 # Generate a Dockerfile from a template by injecting extension FROM/COPY blocks

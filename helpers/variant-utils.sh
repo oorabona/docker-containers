@@ -74,6 +74,16 @@ version_has_variant() {
     tail -n +2 <<< "$names" | grep -Fx -- "$3" >/dev/null
 }
 
+# Reason why a major does not have a flavor, from the `unavailable` list of
+# variants.yaml. Empty output: the flavor is not declared as missing.
+# Usage: unavailable_variant_reason <container_dir> <flavor> <major>
+unavailable_variant_reason() {
+    [[ -f "$1/variants.yaml" ]] || return 0
+    variant="$2" version="$3" yq -r '
+        .versions[] | select(.tag == strenv(version)) | (.unavailable // [])[]
+        | select(.variants[] == strenv(variant)) | .reason' "$1/variants.yaml"
+}
+
 # Get version count
 version_count() {
     local container_dir="$1"
