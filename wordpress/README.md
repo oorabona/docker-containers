@@ -111,7 +111,7 @@ The process is **idempotent** — restarting the container skips installation if
 
 ### Database
 
-A site needs either `WORDPRESS_DB_HOST` or `WP_DB_TYPE=sqlite`.
+The entrypoint generates `wp-config.php` when there is none, and needs either `WORDPRESS_DB_HOST` or `WP_DB_TYPE=sqlite` for it.
 
 | Variable | Description | Default |
 |----------|-------------|---------|
@@ -135,7 +135,7 @@ A site needs either `WORDPRESS_DB_HOST` or `WP_DB_TYPE=sqlite`.
 | `WP_TIMEZONE` | Timezone (e.g. `Europe/Paris`) | — |
 | `WP_PLUGINS` | Comma-separated plugin slugs | — |
 
-All variables support the `_FILE` suffix for Docker secrets (e.g. `WP_ADMIN_PASSWORD_FILE`).
+`WORDPRESS_DB_NAME`, `WORDPRESS_DB_USER`, `WORDPRESS_DB_PASSWORD`, `WP_SITE_URL`, `WP_SITE_TITLE` and the `WP_ADMIN_*` variables support the `_FILE` suffix for Docker secrets (e.g. `WP_ADMIN_PASSWORD_FILE`).
 
 ### Build Arguments
 
