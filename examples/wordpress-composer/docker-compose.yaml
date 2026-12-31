@@ -27,6 +27,7 @@ services:
       - "8080:8080"
     volumes:
       - ./nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - wp_uploads:/var/www/public/wp-content/uploads:ro
     environment:
       WP_ADMIN_PATH: ${WP_ADMIN_PATH:-}
     depends_on:
@@ -38,6 +39,7 @@ services:
   wordpress:
     build: .
     volumes:
+      - ./static.php:/usr/local/share/static.php:ro
       - wp_uploads:/var/www/public/wp-content/uploads
     environment:
       WORDPRESS_DB_HOST: mariadb

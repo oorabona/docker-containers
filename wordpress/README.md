@@ -18,6 +18,8 @@ Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, 
 
 ## Quick Start
 
+Put `nginx.conf` and `static.php` from [`examples/wordpress-stack`](https://github.com/oorabona/docker-containers/tree/master/examples/wordpress-stack) beside this file. `static.php` sends the stylesheets, scripts and images that only the WordPress container holds.
+
 ```yaml
 services:
   openresty:
@@ -26,6 +28,7 @@ services:
       - "8080:8080"
     volumes:
       - ./nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - wp_uploads:/var/www/html/wp-content/uploads:ro
     depends_on:
       wordpress:
         condition: service_healthy
@@ -33,6 +36,7 @@ services:
   wordpress:
     image: ghcr.io/oorabona/wordpress:latest
     volumes:
+      - ./static.php:/usr/local/share/static.php:ro
       - wp_uploads:/var/www/html/wp-content/uploads
     environment:
       WORDPRESS_DB_HOST: mariadb

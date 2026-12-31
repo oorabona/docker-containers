@@ -31,6 +31,7 @@ services:
       - "8080:8080"
     volumes:
       - ./nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - wp_uploads:/var/www/html/wp-content/uploads:ro
     environment:
       WP_ADMIN_PATH: ${WP_ADMIN_PATH:-}
     depends_on:
@@ -41,26 +42,10 @@ services:
     networks:
       - frontend
 
-  # Docker creates these volumes owned by root when the image does not hold their
-  # directory. Give them to the user that runs WordPress.
-  volume-owner:
-    image: ghcr.io/oorabona/wordpress:latest
-    user: root
-    entrypoint: ["chown", "wordpress:wordpress"]
-    command: ["/var/www/html/wp-content/uploads"]
-    volumes:
-      - wp_uploads:/var/www/html/wp-content/uploads
-    network_mode: none
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-    security_opt:
-      - no-new-privileges:true
-
   wordpress:
     image: ghcr.io/oorabona/wordpress:latest
     volumes:
+      - ./static.php:/usr/local/share/static.php:ro
       - wp_uploads:/var/www/html/wp-content/uploads
     environment:
       # Database
@@ -83,8 +68,6 @@ services:
       WP_AUTO_UPDATE_CORE: ${WP_AUTO_UPDATE_CORE:-false}
       AUTOMATIC_UPDATER_DISABLED: ${AUTOMATIC_UPDATER_DISABLED:-true}
     depends_on:
-      volume-owner:
-        condition: service_completed_successfully
       mariadb:
         condition: service_healthy
     healthcheck:

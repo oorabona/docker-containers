@@ -8,6 +8,8 @@ set -euo pipefail
 COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
 # Not the default project: the cleanup must not delete the volumes of a stack in use
 export COMPOSE_PROJECT_NAME="wordpress-composer-test"
+# The login is visible at first, whatever the environment or .env says
+export WP_ADMIN_PATH=
 TIMEOUT=120
 
 # wp-cli runs from /var/www where wp-cli.yml points to public/wp
@@ -15,8 +17,10 @@ wp_exec() {
     docker compose -f "$COMPOSE_FILE" exec -T wordpress wp "$@" 2>/dev/null
 }
 
+work_dir=$(mktemp -d)
 cleanup() {
     local rc=$?
+    rm -rf "$work_dir"
     if [ "$rc" -ne 0 ]; then
         docker compose -f "$COMPOSE_FILE" logs --tail 50 || true
     fi
@@ -153,5 +157,99 @@ else
     echo "  FAIL: OpenResty did not return 2xx/3xx on the published port (got: ${status:-no response})"
     exit 1
 fi
+
+# Requests a path and compares the answer with the file in the WordPress container.
+check_static_file() {
+    local label=$1 path=$2 want_type=$3 got
+    got=$(curl -sS --max-time 20 -o "$work_dir/got" -w '%{http_code} %{content_type}' "http://${host_addr}/$path") || got="a transfer error"
+    docker compose -f "$COMPOSE_FILE" exec -T wordpress cat "/var/www/public/${path%%\?*}" > "$work_dir/want"
+    # PHP adds a charset to text types
+    if [ "${got%%;*}" = "200 $want_type" ] && [ -s "$work_dir/want" ] && cmp -s "$work_dir/got" "$work_dir/want"; then
+        echo "  OK $label served with its content"
+    else
+        echo "  FAIL: $label: /$path answered '$got' (expected 200 $want_type with the content of the file)"
+        exit 1
+    fi
+}
+
+# Requests a path that must answer with the given status. Further arguments go to curl.
+check_status() {
+    local want=$1 path=$2 got
+    shift 2
+    got=$(curl -sS --max-time 20 --path-as-is -o "$work_dir/got" -w '%{http_code}' "$@" "http://${host_addr}/$path") || got="a transfer error"
+    if [ "$got" != "$want" ]; then
+        echo "  FAIL: /$path answered '$got' (expected $want)"
+        exit 1
+    fi
+}
+
+# Test: OpenResty serves the files that only the WordPress container holds
+echo "  Checking static files..."
+check_static_file "WordPress stylesheet" "wp/wp-includes/css/dashicons.min.css?ver=1" text/css
+check_status 200 wp/wp-includes/css/dashicons.min.css -D "$work_dir/headers"
+grep -qiE '^Cache-Control: max-age=2592000\s*$' "$work_dir/headers" || { echo "  FAIL: browsers do not keep the stylesheet for 30 days"; exit 1; }
+check_status 404 wp/wp-includes/css/missing.css -D "$work_dir/headers"
+if grep -qi 'max-age=2592000' "$work_dir/headers"; then echo "  FAIL: browsers keep a missing file for 30 days"; exit 1; fi
+
+# WordPress stores the image itself, so this also checks that it can write to the volume
+# shellcheck disable=SC2016  # PHP variables, not shell ones
+upload=$(wp_exec eval '$f = wp_upload_bits("probe.png", null, file_get_contents(ABSPATH . "wp-admin/images/w-logo-blue.png")); echo "\n", wp_parse_url($f["url"], PHP_URL_PATH);' | tail -n 1 || true)
+check_static_file "uploaded image" "${upload#/}" image/png
+
+# Files added to the running container, as WP_PLUGINS and WP-CLI do, in each type served
+for type in css:text/css js:application/javascript png:image/png jpg:image/jpeg jpeg:image/jpeg \
+    gif:image/gif ico:image/x-icon svg:image/svg+xml webp:image/webp avif:image/avif \
+    woff:font/woff woff2:font/woff2 ttf:font/ttf eot:application/vnd.ms-fontobject; do
+    file=wp-content/plugins/probe/probe.${type%%:*}
+    docker compose -f "$COMPOSE_FILE" exec -T wordpress sh -c \
+        'mkdir -p "${1%/*}" && echo "content of $1" > "$1"' sh "/var/www/public/$file"
+    check_static_file "plugin file .${type%%:*}" "$file" "${type#*:}"
+done
+
+# Test: a .php file in the uploads directory is refused, not executed and not shown
+echo "  Checking that .php files in uploads are refused..."
+docker compose -f "$COMPOSE_FILE" exec -T wordpress sh -c \
+    'echo "<?php echo 6 * 7;" | tee /var/www/public/wp-content/uploads/probe.php > /var/www/public/wp-content/uploads/probe.PHP'
+check_status 403 wp-content/uploads/probe.php
+check_status 403 wp-content/uploads/probe.PHP
+check_status 404 wp-content/uploads/probe.php/x.css
+echo "  OK .php files in uploads are refused"
+
+# Test: private files are refused even with the extension of a public one
+echo "  Checking that private files are refused..."
+for file in wp-content/plugins/probe/.env.css wp-content/uploads/.env.css \
+    wp-content/uploads/woocommerce_uploads/probe.png; do
+    docker compose -f "$COMPOSE_FILE" exec -T wordpress sh -c \
+        'mkdir -p "${1%/*}" && echo private > "$1"' sh "/var/www/public/$file"
+    check_status 403 "$file"
+done
+echo "  OK private files are refused"
+
+# Test: WP_ADMIN_PATH hides the login and the admin files, and its URL opens them.
+# Its value ends like a static file, which must not change anything.
+echo "  Checking the hidden login..."
+admin_css=wp/wp-admin/css/login.min.css
+check_status 200 "$admin_css"
+check_status 200 wp/wp-login.php
+WP_ADMIN_PATH=entry.webp docker compose -f "$COMPOSE_FILE" up -d --no-deps openresty
+elapsed=0
+until curl -sf --max-time 5 -o /dev/null "http://${host_addr}/" || [ $elapsed -ge $TIMEOUT ]; do
+    sleep 1
+    elapsed=$((elapsed + 1))
+done
+for path in wp/wp-login.php wp/wp-admin/ wp/wp-admin/index.php "$admin_css"; do
+    check_status 404 "$path"
+    check_status 404 "$path" -b _wpa=wrong
+done
+check_status 302 entry.webp -c "$work_dir/cookies" -D "$work_dir/headers"
+if ! tr -d '\r' < "$work_dir/headers" | grep -qixF "Location: /wp/wp-login.php" ||
+    ! tr -d '\r' < "$work_dir/headers" | grep -qix 'Cache-Control: no-store'; then
+    echo "  FAIL: the secret URL must lead to the login form and must not be cached"
+    cat "$work_dir/headers"
+    exit 1
+fi
+check_status 200 wp/wp-login.php -b "$work_dir/cookies"
+check_status 200 "$admin_css" -b "$work_dir/cookies"
+echo "  OK hidden login"
 
 echo "  All WordPress Composer Stack tests passed"

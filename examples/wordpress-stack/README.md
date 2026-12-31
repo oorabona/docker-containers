@@ -28,10 +28,17 @@ Full-featured WordPress deployment with MariaDB database, auto-install via WP-CL
 ## Quick start
 
 ```bash
+docker compose pull
 docker compose up -d
 # Site is auto-installed and ready at http://localhost:8080
 # Admin: admin / change_me_now
 ```
+
+## Static files
+
+The files of WordPress core, themes and plugins exist only in the WordPress container, so OpenResty asks PHP-FPM for them: `static.php` sends `.css`, `.js`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.ico`, `.svg`, `.webp`, `.avif`, `.woff`, `.woff2`, `.ttf` and `.eot` files. To serve another type, add it to `static.php` and to its location in `nginx.conf`. Plugins added with `WP_PLUGINS` or WP-CLI work the same way. Browsers keep these files for 30 days, so a file you change needs a new URL, for example another `?ver=` value.
+
+OpenResty reads uploads itself, from the `wp_uploads` volume mounted read-only, and everything there is public except `.php` files, `woocommerce_uploads/` and names that start with `.ht`, `.git` or `.env`. If another plugin stores private files under `uploads/`, deny its directory in `nginx.conf`.
 
 ## Admin access
 
