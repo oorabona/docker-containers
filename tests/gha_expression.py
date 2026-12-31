@@ -52,6 +52,25 @@ def equal(left, right):
     return number(left) == number(right)
 
 
+def true(value):
+    """An empty object or array is true for GitHub, not for Python."""
+    return isinstance(value, (dict, list)) or bool(value)
+
+
+def either(left, right):
+    def value():
+        first = left()
+        return first if true(first) else right()
+    return value
+
+
+def both(left, right):
+    def value():
+        first = left()
+        return right() if true(first) else first
+    return value
+
+
 class Expression:
     """Each parsing method returns a function that gives the value, so that the
     right side of && and || is evaluated only when GitHub would evaluate it."""
@@ -74,13 +93,13 @@ class Expression:
     def any(self):
         value = self.all()
         while self.take("||"):
-            value = (lambda left, right: lambda: left() or right())(value, self.all())
+            value = either(value, self.all())
         return value
 
     def all(self):
         value = self.comparison()
         while self.take("&&"):
-            value = (lambda left, right: lambda: left() and right())(value, self.comparison())
+            value = both(value, self.comparison())
         return value
 
     def comparison(self):
@@ -96,7 +115,7 @@ class Expression:
     def unary(self):
         if self.take("!"):
             value = self.unary()
-            return lambda: not value()
+            return lambda: not true(value())
         if self.take("("):
             value = self.any()
             if not self.take(")"):
@@ -138,7 +157,7 @@ def condition(text, context):
     text = re.sub(r"^\s*\$\{\{(.*)\}\}\s*$", r"\1", text, flags=re.S) or "success()"
     if not re.search(r"\b(%s)\s*\(" % "|".join(STATUS), text):
         text = f"success() && ({text})"
-    return bool(Expression(text, context).result())
+    return true(Expression(text, context).result())
 
 
 def shown(value):

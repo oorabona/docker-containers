@@ -15,7 +15,8 @@ teardown() {
     teardown_temp_dir
 }
 
-# runs <job> <jq change to the context of a normal push>: prints true or false
+# runs <job> <jq change to the context of a normal push>: prints true or false.
+# As on GitHub, a job sees only the results of its own `needs`.
 runs() {
     local context condition
     context=$(jq -cn '{status: "success", github: {event_name: "push", repository: "me/repo"}, inputs: {},
@@ -23,6 +24,8 @@ runs() {
             "build-extensions": {result: "skipped"}, "merge-extension-manifests": {result: "skipped"}, "sync-base-images": {result: "success"},
             "bake-build-amd64": {result: "success"}, "bake-build-arm64": {result: "success"},
             "test-images-amd64": {result: "success"}, "test-images-arm64": {result: "success"}}}' | jq -c "$2")
+    context=$(jq -c --argjson needs "$(jq -c --arg job "$1" '.jobs[$job].needs' <<< "$WORKFLOW")" \
+        '.needs |= with_entries(select(.key as $key | $needs | index($key)))' <<< "$context") || return 1
     condition=$(jq -er --arg job "$1" '.jobs[$job].if' <<< "$WORKFLOW") || return 1
     python3 tests/gha_expression.py if "$condition" <<< "$context"
 }
@@ -59,7 +62,7 @@ runs() {
 }
 
 @test "the merge waits for both image test jobs and reads the list of each" {
-    [ "$(jq -c '.jobs."bake-merge".needs | map(select(startswith("test-images")))' <<< "$WORKFLOW")" = '["test-images-amd64","test-images-arm64"]' ]
+    [ "$(jq -c '.jobs."bake-merge".needs | map(select(startswith("test-images"))) | sort' <<< "$WORKFLOW")" = '["test-images-amd64","test-images-arm64"]' ]
     local arch machine step cells
     while read -r arch machine; do
         jq -e --arg job "test-images-$arch" --arg machine "$machine" --arg arch "$arch" '.jobs[$job]
@@ -108,15 +111,18 @@ gate() {
 }
 
 @test "build-gate fails when an image test failed or was stopped, even with a green or skipped merge" {
-    local arch result merge
+    local arch result merge matrix
     gate '{}'
     [ "$status" -eq 0 ]
     for arch in amd64 arm64; do
         for result in failure cancelled; do
             for merge in success skipped; do
-                gate "{\"test-images-$arch\":\"$result\",\"bake-merge\":\"$merge\"}"
-                [ "$status" -eq 1 ]
-                [[ "$output" == *"build-gate FAIL"* ]]
+                # A run that builds images on the bake path only skips the other one.
+                for matrix in success skipped; do
+                    gate "{\"test-images-$arch\":\"$result\",\"bake-merge\":\"$merge\",\"build-and-push\":\"$matrix\"}"
+                    [ "$status" -eq 1 ]
+                    [[ "$output" == *"build-gate FAIL"* ]]
+                done
             done
         done
     done

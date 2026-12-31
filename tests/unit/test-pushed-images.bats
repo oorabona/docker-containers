@@ -60,6 +60,7 @@ STUB
     cat > "$REPO/openvpn/tests/restart-lifecycle.sh" <<'STUB'
 #!/bin/bash
 echo "restart $1" >> "$CALLS"
+[[ ! -s "$JOB_OUTPUT" ]] || echo "list given before the end" >> "$CALLS"
 [[ "${RESTART_FAILS:-}" != "yes" ]]
 STUB
     printf '%s\n' '#!/bin/sh' 'exit 0' > "$TEST_TEMP_DIR/bin/sleep"
@@ -74,7 +75,7 @@ teardown() {
 # entry <container>:<tag> <digest> [variant] [flavor]
 entry() {
     jq -cn --arg container "${1%%:*}" --arg tag "${1#*:}" --arg digest "$2" --arg variant "${3:-}" --arg flavor "${4:-}" \
-        '{container: $container, tag: $tag, version: "v\($tag)", variant: $variant, flavor: $flavor, digest: $digest}'
+        '{container: $container, tag: $tag, version: "1.\($tag | length)", variant: $variant, flavor: $flavor, digest: $digest}'
 }
 
 list() {
@@ -104,10 +105,10 @@ passed() {
     test_images "$cells"
     [ "$status" -eq 0 ]
     [ "$(grep -v 'image inspect' "$CALLS")" = "docker pull --quiet ghcr.io/oorabona/app@$A
-suite app image=sha256:local-a tag=7-alpine version=v7-alpine variant=[] flavor=[]
+suite app image=sha256:local-a tag=7-alpine version=1.8 variant=[] flavor=[]
 docker image rm ghcr.io/oorabona/app@$A
 docker pull --quiet ghcr.io/oorabona/db@$B
-suite db image=sha256:local-b tag=7-full version=v7-full variant=[full-variant] flavor=[full]
+suite db image=sha256:local-b tag=7-full version=1.6 variant=[full-variant] flavor=[full]
 docker image rm ghcr.io/oorabona/db@$B" ]
     # What the merge reads is what the build gave. The suites do not receive the
     # path of the file.
@@ -133,7 +134,7 @@ docker image rm ghcr.io/oorabona/db@$B" ]
     cell=$(entry openvpn:2 "$A")
     test_images "[$cell]"
     [ "$status" -eq 0 ]
-    [ "$(grep -o '^suite openvpn image=[^ ]*\|^restart.*' "$CALLS")" = "suite openvpn image=sha256:local-a
+    [ "$(grep -o '^suite openvpn image=[^ ]*\|^restart.*\|^list.*' "$CALLS")" = "suite openvpn image=sha256:local-a
 restart sha256:local-a" ]
     [ "$(passed)" = "[$cell]" ]
 

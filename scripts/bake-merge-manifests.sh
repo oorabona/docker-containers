@@ -182,12 +182,12 @@ _require_current_ref() {
     local ref="${GITHUB_REF:-}" commit
     if [[ -z "$ref" ]] || ! commit=$(retry_with_backoff 3 5 _read_ref_commit \
             "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}" "$ref"); then
-        printf '::error::Nothing published: could not read the commit of %s, which this re-run needs. Start a new run.\n' \
+        printf '::error::Nothing more is published: could not read the commit of %s, which this re-run needs. Start a new run.\n' \
             "${ref:-GITHUB_REF}" >&2
         return 1
     fi
     if [[ "$commit" != "${GITHUB_SHA:-}" ]]; then
-        printf '::error::Nothing published: %s moved to %s since this run started on %s. Start a new run.\n' \
+        printf '::error::Nothing more is published: %s moved to %s since this run started on %s. Start a new run.\n' \
             "$ref" "$commit" "${GITHUB_SHA:-an unknown commit}" >&2
         return 1
     fi

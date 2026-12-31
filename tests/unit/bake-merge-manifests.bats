@@ -31,12 +31,11 @@ _setup_docker_mock() {
 if [[ "$1 $2 $3 $4 $5" == "buildx imagetools inspect --format {{json .Manifest}}" ]]; then
     file="${REGISTRY}/${6//\//_}"
     if [[ -f "$file" ]]; then
-        digest=$(cat "$file")
-        [[ -n "$digest" ]] || { echo "unauthorized" >&2; exit 1; }
+        [[ -s "$file" ]] || { echo "unauthorized" >&2; exit 1; }
+        jq -cn --rawfile digest "$file" '{digest: $digest}'
     else
-        digest="sha256:$(printf '%s' "$6" | sha256sum | cut -d' ' -f1)"
+        printf '{"digest":"sha256:%s"}\n' "$(printf '%s' "$6" | sha256sum | cut -d' ' -f1)"
     fi
-    printf '{"digest":"%s"}\n' "$digest"
     exit 0
 fi
 # The version declared by an image, by its whole reference; a moving tag has none.
@@ -274,23 +273,25 @@ EOF
 # line that lists ONLY -amd64 or ONLY -arm64 as its sole source for a
 # rolling/latest-tagged publish (the strict guard).
 # ---------------------------------------------------------------------------
-@test "no single-arch-only rolling publish line exists in dry-run output" {
+@test "every line that publishes latest has two sources" {
     _run_merge debian web-shell
     [ "$status" -eq 0 ]
 
     # A line is "single-arch rolling" if it has -t *:latest* but only one
     # source digest.
     local line
-    local bad=0
+    local bad=0 seen=0
     while IFS= read -r line; do
         [[ "$line" == *"imagetools create"* ]] || continue
         [[ "$line" == *":latest"* ]] || continue
 
+        seen=$(( seen + 1 ))
         # Both must be present for any :latest rolling publish
         [ "$(grep -oE '@sha256:[a-f0-9]{64}' <<< "$line" | sort -u | wc -l)" -eq 2 ] || bad=$(( bad + 1 ))
     done < "$DOCKER_LOG"
 
     [ "$bad" -eq 0 ]
+    [ "$seen" -gt 0 ]
 }
 
 # ---------------------------------------------------------------------------
@@ -789,12 +790,18 @@ _published() {
 }
 
 @test "the final tags are written from the two tested digests" {
-    _plan app:1
-    _tested amd64 "$(_entry app:1 "$A")"
-    _tested arm64 "$(_entry app:1 "$B")"
+    local d
+    d=$(_digest_of other)
+    _plan app:1 app:2
+    _tag_points_to app:2-amd64 "$C"
+    _tag_points_to app:2-arm64 "$d"
+    _tested amd64 "$(_entry app:1 "$A")" "$(_entry app:2 "$C")"
+    _tested arm64 "$(_entry app:1 "$B")" "$(_entry app:2 "$d")"
     _merge
     [ "$status" -eq 0 ]
-    [ "$(cat "$DOCKER_LOG")" = "buildx imagetools create -t ghcr.io/oorabona/app:1 -t ghcr.io/oorabona/app:latest ghcr.io/oorabona/app@$A ghcr.io/oorabona/app@$B" ]
+    [ "$(cat "$DOCKER_LOG")" = "\
+buildx imagetools create -t ghcr.io/oorabona/app:1 -t ghcr.io/oorabona/app:latest ghcr.io/oorabona/app@$A ghcr.io/oorabona/app@$B
+buildx imagetools create -t ghcr.io/oorabona/app:2 ghcr.io/oorabona/app@$C ghcr.io/oorabona/app@$d" ]
 }
 
 @test "the PostgreSQL version is read from the two tested digests" {
@@ -853,6 +860,8 @@ _refuses() {
     _tested amd64 "$good_a" "$(_entry other:1 "$A")"
     _refuses 'Test images (amd64)'
     _tested amd64 "$good_a" "$(_entry good:2 "$A")" "$(_entry bad:2 "$A")"
+    _refuses 'Test images (amd64)'
+    _tested amd64 "$good_a" "$(_entry other:1 "$A")" "$(_entry bad:2 "$A")"
     _refuses 'Test images (amd64)'
 
     # The entry of the right tag is read, not the first of the container.
@@ -978,7 +987,7 @@ _refs_at() {
         _merge
         [ "$status" -eq 1 ]
         [ ! -s "$DOCKER_LOG" ]
-        [[ "$output" == *"::error::Nothing published: $ref moved"*"Start a new run"* ]]
+        [[ "$output" == *"::error::Nothing more is published: $ref moved"*"Start a new run"* ]]
 
         # A later push does not concern a first attempt.
         GITHUB_RUN_ATTEMPT=1 _merge
@@ -989,6 +998,7 @@ _refs_at() {
         # without the lists, that it never has.
         BAKE_TESTED_AMD64='' BAKE_TESTED_ARM64='' DRY_RUN=true _merge
         [ "$status" -eq 0 ]
+        [ ! -s "$DOCKER_LOG" ]
         [[ "$output" == *"DRY-RUN: docker buildx imagetools create"* ]]
     done
 }
@@ -1005,7 +1015,7 @@ _refs_at() {
         _merge
         [ "$status" -eq 1 ]
         [ ! -s "$DOCKER_LOG" ]
-        [[ "$output" == *"::error::Nothing published: could not read the commit"*"Start a new run"* ]]
+        [[ "$output" == *"::error::Nothing more is published: could not read the commit"*"Start a new run"* ]]
     done
     export GITHUB_REF=refs/heads/main
     _merge

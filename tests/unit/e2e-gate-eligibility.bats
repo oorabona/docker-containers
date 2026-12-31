@@ -73,7 +73,7 @@ teardown() {
     [ "$output" -ge 2 ]
 }
 
-@test "e2e still tests the images of a pull request, and nothing of a push" {
+@test "e2e runs for a pull request of this repository that has images to test, not for a push" {
     local event
     for event in pull_request push; do
         jq -cn --arg event "$event" '{status: "success", github: {event_name: $event, repository: "me/repo",

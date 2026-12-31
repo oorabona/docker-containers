@@ -996,8 +996,11 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
         run _run_plan_step "bake-build-$arch" "Emit build-result artifacts ($arch)" \
             "$(_cells debian:trixie:true debian:bookworm:false wordpress:7.2.0-alpine:true wordpress:6.9.4-alpine:false terraform:1.17.2-alpine:false)" ''
         [ "$status" -eq 0 ]
-        [ "$(yq -r ".jobs.\"bake-build-$arch\".outputs.pushed_cells" "${PROJECT_ROOT}/.github/workflows/auto-build.yaml")" \
-            = "\${{ steps.$(_workflow_step "bake-build-$arch" "Emit build-result artifacts ($arch)" | jq -r .id).outputs.pushed_cells }}" ]
+        # The job gives what this step wrote.
+        [ "$(yq -o=json ".jobs.\"bake-build-$arch\".outputs" "${PROJECT_ROOT}/.github/workflows/auto-build.yaml" \
+            | jq -c --arg id "$(_workflow_step "bake-build-$arch" "Emit build-result artifacts ($arch)" | jq -r .id)" \
+                '{text: .pushed_cells, context: {steps: {($id): {outputs: {pushed_cells: "the list"}}}}}' \
+            | python3 "${PROJECT_ROOT}/tests/gha_expression.py" render)" = "the list" ]
         [ "$(grep '^pushed_cells=' outputs)" = "pushed_cells=[\
 {\"container\":\"debian\",\"tag\":\"new\",\"version\":\"2\",\"variant\":\"\",\"flavor\":\"\",\"digest\":\"$a\"},\
 {\"container\":\"debian\",\"tag\":\"old\",\"version\":\"1\",\"variant\":\"old-slim\",\"flavor\":\"slim\",\"digest\":\"$b\"},\
@@ -1009,16 +1012,18 @@ arm64 "$b\n"
 EOF
 }
 
-@test "the workflow publishes, copies and records the tested cells of both plans, and nothing of a refused one" {
+# The checkout, with the real merge and mirror. debian:bad is in neither list of
+# passed images, and wordpress:new did not pass on arm64.
+_real_merge_checkout() {
     local arch list='' calls="$TEST_OUT_DIR/calls"
-    declare -A digests=([amd64]="sha256:$(printf 'a%.0s' {1..64})" [arm64]="sha256:$(printf 'b%.0s' {1..64})")
+    declare -gA digests=([amd64]="sha256:$(printf 'a%.0s' {1..64})" [arm64]="sha256:$(printf 'b%.0s' {1..64})")
     _logging_checkout
     cp "$PROJECT_ROOT/scripts/bake-merge-manifests.sh" scripts/
     cp "$PROJECT_ROOT/helpers/mirror-dockerhub.sh" helpers/
-    # The latest plan has debian:new; the retained one wordpress:new and wordpress:old.
+    # The latest plan has two images of debian; the retained one two of wordpress.
     cat > scripts/generate-bake-hcl.sh <<'EOF'
 #!/bin/sh
-cells='["debian:new"]'
+cells='["debian:new","debian:bad"]'
 case "$BAKE_GENERATE_ALL_RETAINED $*" in true*|*--all-retained*) cells='["wordpress:new","wordpress:old"]' ;; esac
 jq -cn --argjson cells "$cells" '$cells | map(split(":") | {container: .[0], tag: .[1], variant: "", flavor: "",
     os: "linux", is_default: true, is_latest_version: (.[1] == "new"), matrix_version: .[1], full_version: "",
@@ -1033,7 +1038,6 @@ case "\$*" in
     *) exit 1 ;;
 esac
 EOF
-    # wordpress:new did not pass on arm64.
     for arch in amd64 arm64; do
         list=$(jq -cn --arg digest "${digests[$arch]}" --arg arch "$arch" '["debian:new", "wordpress:old", "wordpress:new"]
             | map(select($arch == "amd64" or . != "wordpress:new") | split(":")
@@ -1041,11 +1045,17 @@ EOF
         export "TESTED_${arch^^}=$list"
     done
     export DOCKERHUB_USERNAME=me
-    local builds
+}
+
+@test "the workflow publishes, copies and records the tested cells of both plans, and nothing of a refused one" {
+    local builds calls="$TEST_OUT_DIR/calls"
+    _real_merge_checkout
     builds=$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)
 
     run _run_plan_step bake-merge "$MERGE_STEP" "$builds" ''
     [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::debian:bad refused"* ]]
+    [[ "$output" == *"::error::wordpress:new refused"* ]]
     STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Best-effort DockerHub mirror (bake)" "$builds" ''
     [ "$status" -eq 0 ]
     STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" "$builds" ''
@@ -1057,7 +1067,44 @@ buildx imagetools create -t ghcr.io/oorabona/wordpress:old ghcr.io/oorabona/word
     [ "$(grep -o 'docker.io/me/.*' "$calls")" = "docker.io/me/debian:new ghcr.io/oorabona/debian:new
 docker.io/me/debian:latest ghcr.io/oorabona/debian:latest
 docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
-    [ "$(_delivered_cells Emit)" = "debian_new wordpress_new:failure wordpress_old" ]
+    [ "$(_delivered_cells Emit)" = "debian_bad:failure debian_new wordpress_new:failure wordpress_old" ]
+    # These results reach the next jobs after a red merge too.
+    [ "$(_workflow_step bake-merge "Upload manifest build-result artifacts (bake)" | jq -r .if \
+        | { read -r condition; _condition "$condition" <<< '{"status":"failure"}'; })" = true ]
+
+    # Without the record of the published tags, the receipts prove nothing.
+    [ "$(cat .bake-merge-receipts/*.json | wc -l)" -eq 2 ]
+    rm .bake-merge-published-tags.jsonl
+    STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" "$builds" ''
+    [ "$status" -eq 0 ]
+    [ "$(_delivered_cells Emit)" = "debian_bad:failure debian_new:failure wordpress_new:failure wordpress_old:failure" ]
+}
+
+@test "the merge step of a re-run publishes only while its branch points to its commit" {
+    local attempt ref at dry_run expected tree other builds calls="$TEST_OUT_DIR/calls"
+    _real_merge_checkout
+    builds=$(_cells debian:trixie:true)
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test \
+        GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
+    export GITHUB_SERVER_URL="file://$TEST_OUT_DIR" GITHUB_REPOSITORY=origin.git GITHUB_SHA
+    git init -q --bare "$TEST_OUT_DIR/origin.git"
+    tree=$(git -C "$TEST_OUT_DIR/origin.git" mktree < /dev/null)
+    GITHUB_SHA=$(git -C "$TEST_OUT_DIR/origin.git" commit-tree -m one "$tree")
+    other=$(git -C "$TEST_OUT_DIR/origin.git" commit-tree -m two "$tree")
+    while read -r attempt ref at dry_run expected; do
+        : > "$calls"
+        git -C "$TEST_OUT_DIR/origin.git" update-ref refs/heads/main "${!at}"
+        GITHUB_RUN_ATTEMPT=$attempt GITHUB_REF=refs/heads/$ref STEP_DRY_RUN=$dry_run \
+            run _run_plan_step bake-merge "$MERGE_STEP" "$builds" ''
+        [ "$(grep -c 'debian:new' "$calls")" = "$expected" ]
+        [[ "$dry_run" == false || "$output" == *"DRY-RUN: docker buildx imagetools create"*debian:new* ]]
+    done <<'EOF'
+2 main GITHUB_SHA false 1
+2 main other false 0
+2 gone GITHUB_SHA false 0
+1 main other false 1
+2 main other true 0
+EOF
 }
 
 @test "a bake build that pushed nothing gives an empty list" {
