@@ -29,10 +29,10 @@ report() {
     mkdir -p bin
     cat > bin/gh <<'STUB'
 #!/bin/bash
-if [[ "$1 $2" == "issue list" ]]; then
+if [[ "$*" == "issue list --state open --label automation "* ]]; then
     printf '%s' "$OPEN_ISSUES"
 else
-    printf '%s\n' "$1 $2 $3" >> "$GH_CALLS"
+    printf '%s\n' "$*" >> "$GH_CALLS"
 fi
 STUB
     chmod +x bin/gh
@@ -44,13 +44,14 @@ STUB
 OURS='[{"number":7,"title":"Another automated issue"},{"number":42,"title":"Examples failed with the published images"}]'
 OTHER='[{"number":7,"title":"Another automated issue"}]'
 
-@test "every directory under examples/ becomes a job" {
+@test "every directory under examples/ is listed" {
     add_example alpha
     add_example "beta stack"
+    add_example --demo
     : > examples/README.md
     list_examples
     [ "$status" -eq 0 ]
-    [ "$(cat "$GITHUB_OUTPUT")" = 'examples=["alpha","beta stack"]' ]
+    [ "$(cat "$GITHUB_OUTPUT")" = 'examples=["--demo","alpha","beta stack"]' ]
 }
 
 @test "an example without a test fails the run instead of being left out" {
@@ -71,25 +72,25 @@ OTHER='[{"number":7,"title":"Another automated issue"}]'
 @test "the first failure opens an issue" {
     report failure "$OTHER"
     [ "$status" -eq 0 ]
-    [ "$(cat calls)" = "issue create --title" ]
+    [[ "$(cat calls)" == "issue create --title Examples failed with the published images --label automation --body "*"https://example.test/run"* ]]
 }
 
 @test "examples that could not run count as a failure" {
     report skipped '[]'
     [ "$status" -eq 0 ]
-    [ "$(cat calls)" = "issue create --title" ]
+    [[ "$(cat calls)" == "issue create --title "* ]]
 }
 
 @test "a repeated failure comments on the open issue" {
     report failure "$OURS"
     [ "$status" -eq 0 ]
-    [ "$(cat calls)" = "issue comment 42" ]
+    [ "$(cat calls)" = "issue comment 42 --body Still failing: https://example.test/run" ]
 }
 
 @test "a run that passes closes the open issue" {
     report success "$OURS"
     [ "$status" -eq 0 ]
-    [ "$(cat calls)" = "issue close 42" ]
+    [ "$(cat calls)" = "issue close 42 --comment Every example passes again: https://example.test/run" ]
 }
 
 @test "a run that passes writes nothing when no issue is open" {

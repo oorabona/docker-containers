@@ -3,7 +3,7 @@ name: Examples
 # Runs the test of every stack under examples/ with the published images, on real Docker.
 on:
   schedule:
-    - cron: '43 1 * * 1'  # Monday 01:43 UTC, after the weekly rebuild of Sunday 22:17 UTC
+    - cron: '43 1 * * 1'  # Monday 01:43 UTC, over 3 hours after the start of the weekly rebuild
   pull_request:
     paths:
       - 'examples/**'
@@ -49,7 +49,8 @@ jobs:
             echo "::error::no example found under examples/"
             exit 1
           fi
-          echo "examples=$(jq -cn '$ARGS.positional' --args "${names[@]}")" >> "$GITHUB_OUTPUT"
+          json=$(printf '%s\n' "${names[@]}" | jq -Rnc '[inputs]')
+          echo "examples=$json" >> "$GITHUB_OUTPUT"
 
   test:
     needs: discover
@@ -104,7 +105,7 @@ jobs:
             gh issue comment "$number" --body "Still failing: $RUN_URL"
           else
             gh issue create --title "$title" --label automation --body \
-              "At least one example under \`examples/\` failed its test with the published images: $RUN_URL
+              "The tests of the stacks under \`examples/\` failed or could not all run with the published images: $RUN_URL
 
-          Run it locally with \`bash examples/<name>/test.sh\`. The next run that passes closes this issue."
+          Run it locally with \`bash examples/<name>/test.sh\`. The next run on master that passes closes this issue."
           fi

@@ -6,6 +6,8 @@ set -euo pipefail
 # first match, and pipefail would report the interrupted writer as a failed check.
 
 COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
+# Not the default project: the cleanup must not delete the volumes of a stack in use
+export COMPOSE_PROJECT_NAME="observability-stack-test"
 TIMEOUT=60
 
 if ! command -v jq >/dev/null 2>&1; then
@@ -14,6 +16,10 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 cleanup() {
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        docker compose -f "$COMPOSE_FILE" logs --tail 50 || true
+    fi
     echo "  Cleaning up..."
     docker compose -f "$COMPOSE_FILE" down -v --remove-orphans 2>/dev/null || true
 }
@@ -46,7 +52,7 @@ echo "  OK PostgreSQL ready"
 echo "  Waiting for Vector API..."
 elapsed=0
 while [ $elapsed -lt $TIMEOUT ]; do
-    if grep -q "ok" <<< "$(docker compose -f "$COMPOSE_FILE" exec -T vector wget -qO- http://127.0.0.1:8686/health 2>/dev/null)"; then
+    if out=$(docker compose -f "$COMPOSE_FILE" exec -T vector wget -qO- http://127.0.0.1:8686/health 2>/dev/null) && grep -q "ok" <<< "$out"; then
         break
     fi
     sleep 5
@@ -79,6 +85,27 @@ else
     exit 1
 fi
 
+# Test: both kinds of metrics have a value
+echo "  Checking counters and gauges..."
+both=""
+elapsed=0
+while [ $elapsed -lt $TIMEOUT ]; do
+    both=$(docker compose -f "$COMPOSE_FILE" exec -T postgres psql -U vector -d observability -tAc \
+        "SELECT count(counter->>'value') > 0 AND count(gauge->>'value') > 0 FROM metrics" || true)
+    if [ "$both" = "t" ]; then
+        break
+    fi
+    sleep 5
+    elapsed=$((elapsed + 5))
+done
+
+if [ "$both" = "t" ]; then
+    echo "  OK Counters and gauges have a value"
+else
+    echo "  FAIL: counters or gauges have no value in PostgreSQL"
+    exit 1
+fi
+
 # Test: Grafana is accessible
 echo "  Checking Grafana..."
 elapsed=0
@@ -99,33 +126,38 @@ else
 fi
 
 grafana_api() {
-    docker compose -f "$COMPOSE_FILE" exec -T grafana curl -fsS -u admin:admin "$@" 2>/dev/null
+    docker compose -f "$COMPOSE_FILE" exec -T grafana curl -sS --fail-with-body -u admin:admin "$@"
 }
 
-# Test: Grafana datasource provisioned
+# Test: Grafana datasource provisioned, as the default one: the panels name none
 echo "  Checking Grafana datasource..."
-datasource=$(grafana_api http://127.0.0.1:3000/api/datasources | jq -c '.[] | select(.name == "PostgreSQL") | {type, uid}' || true)
+datasource=$(grafana_api http://127.0.0.1:3000/api/datasources | jq -c '.[] | select(.name == "PostgreSQL" and .isDefault) | {type, uid}' || true)
 if [ -n "$datasource" ]; then
     echo "  OK PostgreSQL datasource provisioned"
 else
-    echo "  FAIL: PostgreSQL datasource not provisioned"
+    echo "  FAIL: PostgreSQL is not the default datasource"
     exit 1
 fi
 
 # Test: the metrics table of the dashboard shows values. Runs the panel's own
 # query through Grafana, so it covers the Vector sink, the schema and the panel.
 echo "  Checking metric values in the Grafana table..."
-query=$(grafana_api http://127.0.0.1:3000/api/dashboards/uid/observability-stack \
-    | jq -c --argjson ds "$datasource" '{from: "now-1h", to: "now", queries: [
-        .dashboard.panels[] | select(.title == "Vector Internal Metrics")
-        | .targets[0] + {datasource: $ds}]}' || true)
+answer=""
 rows=0
 with_value=0
 elapsed=0
 while [ $elapsed -lt $TIMEOUT ]; do
+    # Read again on each try: Grafana answers before it has loaded its dashboards
+    answer=$(grafana_api http://127.0.0.1:3000/api/dashboards/uid/observability-stack || true)
+    query=$(jq -c --argjson ds "$datasource" '{from: "now-1h", to: "now", queries: [
+        .dashboard.panels[] | select(.title == "Vector Internal Metrics")
+        | (if (.datasource.uid // "") == "" then $ds else .datasource end) as $source
+        | .targets[] | select(.hide | not) | . + {datasource: $source}]}' <<< "$answer" || true)
+    if [ -n "$query" ]; then
+        answer=$(grafana_api -H 'Content-Type: application/json' -d "$query" http://127.0.0.1:3000/api/ds/query || true)
+    fi
     # One line per row of the table: its value, or "null"
-    values=$(grafana_api -H 'Content-Type: application/json' -d "$query" http://127.0.0.1:3000/api/ds/query \
-        | jq -r '.results.A.frames[0] | (.schema.fields | map(.name) | index("value")) as $i | .data.values[$i][]' || true)
+    values=$(jq -r '.results.A.frames[0] | (.schema.fields | map(.name) | index("value")) as $i | .data.values[$i][]' <<< "$answer" || true)
     rows=$(grep -c . <<< "$values" || true)
     with_value=$(grep -cE '^-?[0-9]' <<< "$values" || true)
     if [ "$rows" -gt 0 ]; then
@@ -138,7 +170,8 @@ done
 if [ "$rows" -gt 0 ] && [ "$with_value" -eq "$rows" ]; then
     echo "  OK Metrics have a value ($with_value of $rows rows)"
 else
-    echo "  FAIL: $with_value of $rows metrics have a value"
+    echo "  FAIL: $with_value of $rows metrics have a value; last answer of Grafana:"
+    echo "  ${answer:0:500}"
     exit 1
 fi
 

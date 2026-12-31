@@ -6,9 +6,15 @@ set -euo pipefail
 # first match, and pipefail would report the interrupted writer as a failed check.
 
 COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
+# Not the default project: the cleanup must not delete the volumes of a stack in use
+export COMPOSE_PROJECT_NAME="php-app-stack-test"
 TIMEOUT=60
 
 cleanup() {
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        docker compose -f "$COMPOSE_FILE" logs --tail 50 || true
+    fi
     echo "  Cleaning up..."
     docker compose -f "$COMPOSE_FILE" down -v --remove-orphans 2>/dev/null || true
 }
@@ -20,11 +26,11 @@ echo "  Testing PHP App Stack..."
 echo "  Starting services..."
 docker compose -f "$COMPOSE_FILE" up -d --build
 
-# Wait for PHP-FPM to be healthy
-echo "  Waiting for PHP-FPM to be ready..."
+# Wait for the PHP container
+echo "  Waiting for the PHP container..."
 elapsed=0
 while [ $elapsed -lt $TIMEOUT ]; do
-    if grep -q "ok" <<< "$(docker compose -f "$COMPOSE_FILE" exec -T php php -r 'echo "ok";' 2>/dev/null)"; then
+    if out=$(docker compose -f "$COMPOSE_FILE" exec -T php php -r 'echo "ok";' 2>/dev/null) && grep -q "ok" <<< "$out"; then
         break
     fi
     sleep 5
@@ -32,7 +38,7 @@ while [ $elapsed -lt $TIMEOUT ]; do
 done
 
 if [ $elapsed -ge $TIMEOUT ]; then
-    echo "  FAIL: PHP-FPM did not become ready in ${TIMEOUT}s"
+    echo "  FAIL: the PHP container did not become ready in ${TIMEOUT}s"
     exit 1
 fi
 

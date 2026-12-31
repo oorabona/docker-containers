@@ -66,6 +66,10 @@ compose() {
 }
 
 cleanup() {
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        compose logs --tail 50 || true
+    fi
     echo "  Cleaning up..."
     compose down -v --remove-orphans 2>/dev/null || true
 }

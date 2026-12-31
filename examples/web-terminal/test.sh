@@ -6,9 +6,15 @@ set -euo pipefail
 # first match, and pipefail would report the interrupted writer as a failed check.
 
 COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
+# Not the default project: the cleanup must not delete the volumes of a stack in use
+export COMPOSE_PROJECT_NAME="web-terminal-test"
 TIMEOUT=30
 
 cleanup() {
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        docker compose -f "$COMPOSE_FILE" logs --tail 50 || true
+    fi
     echo "  Cleaning up..."
     docker compose -f "$COMPOSE_FILE" down -v --remove-orphans 2>/dev/null || true
 }
@@ -24,7 +30,7 @@ docker compose -f "$COMPOSE_FILE" up -d
 echo "  Waiting for web-shell to be ready..."
 elapsed=0
 while [ $elapsed -lt $TIMEOUT ]; do
-    if grep -q "token" <<< "$(docker compose -f "$COMPOSE_FILE" exec -T web-shell curl -fsS http://localhost:7681/token 2>/dev/null)"; then
+    if out=$(docker compose -f "$COMPOSE_FILE" exec -T web-shell curl -fsS http://localhost:7681/token 2>/dev/null) && grep -q "token" <<< "$out"; then
         break
     fi
     sleep 3

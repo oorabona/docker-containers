@@ -6,6 +6,8 @@ set -euo pipefail
 # first match, and pipefail would report the interrupted writer as a failed check.
 
 COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
+# Not the default project: the cleanup must not delete the volumes of a stack in use
+export COMPOSE_PROJECT_NAME="wordpress-composer-test"
 TIMEOUT=120
 
 # wp-cli runs from /var/www where wp-cli.yml points to public/wp
@@ -14,6 +16,10 @@ wp_exec() {
 }
 
 cleanup() {
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        docker compose -f "$COMPOSE_FILE" logs --tail 50 || true
+    fi
     echo "  Cleaning up..."
     docker compose -f "$COMPOSE_FILE" down -v --remove-orphans 2>/dev/null || true
 }
@@ -29,7 +35,7 @@ docker compose -f "$COMPOSE_FILE" up -d --build
 echo "  Waiting for WordPress to be ready..."
 elapsed=0
 while [ $elapsed -lt $TIMEOUT ]; do
-    if grep -qE '^[0-9]' <<< "$(wp_exec core version)"; then
+    if out=$(wp_exec core version) && grep -qE '^[0-9]' <<< "$out"; then
         break
     fi
     sleep 5
@@ -38,7 +44,6 @@ done
 
 if [ $elapsed -ge $TIMEOUT ]; then
     echo "  FAIL: WordPress did not become ready in ${TIMEOUT}s"
-    docker compose -f "$COMPOSE_FILE" logs 2>/dev/null || true
     exit 1
 fi
 
@@ -74,7 +79,7 @@ fi
 
 # Test: Security hardening
 echo "  Checking security hardening..."
-if grep -qx "true" <<< "$(wp_exec config get DISALLOW_FILE_MODS --format=json)"; then
+if out=$(wp_exec config get DISALLOW_FILE_MODS --format=json) && grep -qx "true" <<< "$out"; then
     echo "  OK DISALLOW_FILE_MODS is active"
 else
     echo "  FAIL: DISALLOW_FILE_MODS not set"
@@ -111,7 +116,7 @@ fi
 
 # Test: Site title
 echo "  Checking site configuration..."
-if grep -q "Composer WordPress" <<< "$(wp_exec option get blogname)"; then
+if out=$(wp_exec option get blogname) && grep -q "Composer WordPress" <<< "$out"; then
     echo "  OK Site title configured correctly"
 else
     echo "  FAIL: Site title does not match"

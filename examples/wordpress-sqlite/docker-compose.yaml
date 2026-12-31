@@ -35,6 +35,24 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Docker creates these volumes owned by root when the image does not hold their
+  # directory. Give them to the user that runs WordPress.
+  volume-owner:
+    image: ghcr.io/oorabona/wordpress:latest
+    user: root
+    entrypoint: ["chown", "wordpress:wordpress"]
+    command: ["/var/www/html/wp-content/database", "/var/www/html/wp-content/uploads"]
+    volumes:
+      - wp_data:/var/www/html/wp-content/database
+      - wp_uploads:/var/www/html/wp-content/uploads
+    network_mode: none
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+
   wordpress:
     image: ghcr.io/oorabona/wordpress:latest
     volumes:
@@ -53,6 +71,9 @@ services:
       DISALLOW_FILE_EDIT: ${DISALLOW_FILE_EDIT:-true}
       WP_AUTO_UPDATE_CORE: ${WP_AUTO_UPDATE_CORE:-false}
       AUTOMATIC_UPDATER_DISABLED: ${AUTOMATIC_UPDATER_DISABLED:-true}
+    depends_on:
+      volume-owner:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD-SHELL", "php-fpm -t"]
       interval: 10s
