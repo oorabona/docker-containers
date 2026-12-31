@@ -28,6 +28,10 @@ bash examples/<stack-name>/test.sh
 docker compose down -v
 ```
 
+## Tests in CI
+
+The `examples.yaml` workflow runs every `examples/<stack-name>/test.sh` with the published images: every Monday after the weekly rebuild, on each pull request that changes an example, and by hand. It lists the directories itself and refuses one without a `test.sh`. When a weekly run fails, it opens an issue, which the next run that passes closes.
+
 ## Architecture
 
 Each stack is designed as an independent unit that maps to a Kubernetes pod:

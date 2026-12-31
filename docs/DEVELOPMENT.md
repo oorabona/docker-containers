@@ -332,6 +332,7 @@ yq '.extensions.<name>.version' postgres/extensions/config.yaml
 | `update-dashboard.yaml` | Schedule, manual | Regenerate status dashboard |
 | `cleanup-registry.yaml` | Daily schedule, manual | Clean old images |
 | `weekly-os-updates.yaml` | Weekly schedule, manual | Rebuild the Linux images with current package updates |
+| `examples.yaml` | Weekly schedule, PR that changes `examples/`, manual | Run the test of every stack under `examples/` with the published images |
 | `delete-dockerhub-tags.yaml` | Manual | Delete named Docker Hub tags whose digest GHCR no longer serves |
 
 ### Manual Workflow Trigger

@@ -2,6 +2,9 @@
 # Integration test for the Tor Playground stack
 set -euo pipefail
 
+# In the checks below, grep -q reads a here-string rather than a pipe: it stops at the
+# first match, and pipefail would report the interrupted writer as a failed check.
+
 COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
 TEST_OVERRIDE="$(dirname "$0")/docker-compose.test.yaml"
 TIMEOUT=120
@@ -88,11 +91,11 @@ response=""
 while (( SECONDS - start < TIMEOUT )); do
     response=$(compose exec -T tor curl -fsS --connect-timeout 10 --max-time 20 \
         --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip 2>/dev/null || echo "")
-    echo "$response" | grep -q '"IsTor":true' && break
+    grep -q '"IsTor":true' <<< "$response" && break
     sleep 3
 done
 
-if ! echo "$response" | grep -q '"IsTor":true'; then
+if ! grep -q '"IsTor":true' <<< "$response"; then
     echo "  FAIL: check.torproject.org did not confirm a Tor circuit within ${TIMEOUT}s (got: $response)"
     exit 1
 fi

@@ -12,8 +12,13 @@ CREATE TABLE IF NOT EXISTS logs (
 CREATE TABLE IF NOT EXISTS metrics (
     timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     name VARCHAR(255) NOT NULL,
-    value DOUBLE PRECISION,
-    tags JSONB DEFAULT '{}'::jsonb
+    kind VARCHAR(20),
+    tags JSONB DEFAULT '{}'::jsonb,
+    -- Vector fills the column named after the type of the metric, for example
+    -- counter = {"value": 42}. A type without a column here loses its value.
+    counter JSONB,
+    gauge JSONB,
+    aggregated_histogram JSONB
 );
 
 -- Convert to hypertables if TimescaleDB is available

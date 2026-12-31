@@ -1,0 +1,110 @@
+name: Examples
+
+# Runs the test of every stack under examples/ with the published images, on real Docker.
+on:
+  schedule:
+    - cron: '43 1 * * 1'  # Monday 01:43 UTC, after the weekly rebuild of Sunday 22:17 UTC
+  pull_request:
+    paths:
+      - 'examples/**'
+      - '.github/workflows/examples.yaml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: examples-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      examples: ${{ steps.list.outputs.examples }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List the examples
+        id: list
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          names=()
+          for dir in examples/*/; do
+            name=$(basename "$dir")
+            if [[ ! -f "$dir/test.sh" ]]; then
+              echo "::error::an example has no test.sh"
+              printf 'missing: %q\n' "${dir}test.sh"
+              exit 1
+            fi
+            names+=("$name")
+          done
+          if [[ ${#names[@]} -eq 0 ]]; then
+            echo "::error::no example found under examples/"
+            exit 1
+          fi
+          echo "examples=$(jq -cn '$ARGS.positional' --args "${names[@]}")" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: discover
+    name: ${{ matrix.example }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        example: ${{ fromJSON(needs.discover.outputs.examples) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the test of the example
+        env:
+          EXAMPLE: ${{ matrix.example }}
+        run: bash "examples/$EXAMPLE/test.sh"
+
+  # One open issue at a time: created by the first failure, commented by the next ones,
+  # closed by the first run that passes.
+  report:
+    needs: [discover, test]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # Not "success" also when the examples could not be listed or a job timed out
+          RESULT: ${{ needs.test.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Examples failed with the published images"
+          open=$(gh issue list --state open --label automation --limit 200 --json number,title)
+          number=$(jq -r --arg title "$title" '[.[] | select(.title == $title) | .number][0] // empty' <<< "$open")
+
+          if [[ "$RESULT" == "success" ]]; then
+            if [[ -n "$number" ]]; then
+              gh issue close "$number" --comment "Every example passes again: $RUN_URL"
+            fi
+          elif [[ -n "$number" ]]; then
+            gh issue comment "$number" --body "Still failing: $RUN_URL"
+          else
+            gh issue create --title "$title" --label automation --body \
+              "At least one example under \`examples/\` failed its test with the published images: $RUN_URL
+
+          Run it locally with \`bash examples/<name>/test.sh\`. The next run that passes closes this issue."
+          fi

@@ -14,11 +14,13 @@
 #
 # Query examples (via Grafana or psql):
 #   SELECT * FROM logs ORDER BY timestamp DESC LIMIT 20;
-#   SELECT * FROM metrics ORDER BY timestamp DESC LIMIT 20;
+#   SELECT timestamp, name, (COALESCE(counter, gauge)->>'value')::float AS value
+#     FROM metrics WHERE counter IS NOT NULL OR gauge IS NOT NULL
+#     ORDER BY timestamp DESC LIMIT 20;
 
 services:
   postgres:
-    image: ghcr.io/oorabona/postgres:17-full-alpine
+    image: ghcr.io/oorabona/postgres:17-alpine-full
     environment:
       POSTGRES_USER: vector
       POSTGRES_PASSWORD: vector

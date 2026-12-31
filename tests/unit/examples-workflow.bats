@@ -1,0 +1,99 @@
+#!/usr/bin/env bats
+
+# Runs the shell steps of .github/workflows/examples.yaml as the workflow defines them.
+
+load "../test_helper"
+
+setup() {
+    cd "$BATS_TEST_TMPDIR" || return 1
+    export GITHUB_OUTPUT="$BATS_TEST_TMPDIR/output"
+    : > "$GITHUB_OUTPUT"
+}
+
+step() {
+    JOB="$1" STEP="$2" yq -r '.jobs[strenv(JOB)].steps[] | select(.name == strenv(STEP)) | .run' \
+        "$PROJECT_ROOT/.github/workflows/examples.yaml"
+}
+
+add_example() {
+    mkdir -p "examples/$1"
+    : > "examples/$1/test.sh"
+}
+
+list_examples() {
+    run bash -c "$(step discover 'List the examples')"
+}
+
+# report RESULT OPEN_ISSUES_JSON: runs the report step, records the gh calls that write
+report() {
+    mkdir -p bin
+    cat > bin/gh <<'STUB'
+#!/bin/bash
+if [[ "$1 $2" == "issue list" ]]; then
+    printf '%s' "$OPEN_ISSUES"
+else
+    printf '%s\n' "$1 $2 $3" >> "$GH_CALLS"
+fi
+STUB
+    chmod +x bin/gh
+    : > calls
+    run env PATH="$PWD/bin:$PATH" GH_CALLS="$PWD/calls" OPEN_ISSUES="$2" RESULT="$1" \
+        RUN_URL=https://example.test/run bash -c "$(step report 'Open, update or close the issue')"
+}
+
+OURS='[{"number":7,"title":"Another automated issue"},{"number":42,"title":"Examples failed with the published images"}]'
+OTHER='[{"number":7,"title":"Another automated issue"}]'
+
+@test "every directory under examples/ becomes a job" {
+    add_example alpha
+    add_example "beta stack"
+    : > examples/README.md
+    list_examples
+    [ "$status" -eq 0 ]
+    [ "$(cat "$GITHUB_OUTPUT")" = 'examples=["alpha","beta stack"]' ]
+}
+
+@test "an example without a test fails the run instead of being left out" {
+    add_example alpha
+    mkdir -p examples/untested
+    list_examples
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"examples/untested/test.sh"* ]]
+    [ ! -s "$GITHUB_OUTPUT" ]
+}
+
+@test "no example at all fails the run" {
+    mkdir examples
+    list_examples
+    [ "$status" -eq 1 ]
+}
+
+@test "the first failure opens an issue" {
+    report failure "$OTHER"
+    [ "$status" -eq 0 ]
+    [ "$(cat calls)" = "issue create --title" ]
+}
+
+@test "examples that could not run count as a failure" {
+    report skipped '[]'
+    [ "$status" -eq 0 ]
+    [ "$(cat calls)" = "issue create --title" ]
+}
+
+@test "a repeated failure comments on the open issue" {
+    report failure "$OURS"
+    [ "$status" -eq 0 ]
+    [ "$(cat calls)" = "issue comment 42" ]
+}
+
+@test "a run that passes closes the open issue" {
+    report success "$OURS"
+    [ "$status" -eq 0 ]
+    [ "$(cat calls)" = "issue close 42" ]
+}
+
+@test "a run that passes writes nothing when no issue is open" {
+    report success "$OTHER"
+    [ "$status" -eq 0 ]
+    [ ! -s calls ]
+}
