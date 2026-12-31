@@ -891,7 +891,7 @@ YAMLEOF
 
 @test "monitor refresh skips the PostgreSQL majors above max_pg_version" {
     local work
-    work=$(mktemp -d)
+    work="$BATS_TEST_TMPDIR/refresh"
     mkdir -p "$work/postgres/extensions" "$work/scripts/resolvers"
     printf 'versions:\n  - tag: "18"\n  - tag: "19"\n  - tag: "17"\n  - tag: "16"\n' > "$work/postgres/variants.yaml"
     printf 'extensions:\n  timescaledb:\n    version: "2.32.3"\n    max_pg_version: 17\n' \
@@ -902,10 +902,17 @@ YAMLEOF
         "$PROJECT_ROOT/.github/workflows/upstream-monitor.yaml" > "$work/step.sh"
 
     run bash -c 'cd "$1" && bash step.sh' _ "$work"
-    [ "$status" -eq 0 ] || { echo "$output" >&2; rm -rf "$work"; return 1; }
+    [ "$status" -eq 0 ] || { echo "$output" >&2; return 1; }
     run cat "$work/calls"
     [ "$output" = $'17\n16' ]
     run jq -c . "$work/postgres/extensions/timescaledb-version-set.json"
-    rm -rf "$work"
     [ "$output" = '{"timescaledb":{"pg16":["2.32.3"],"pg17":["2.32.3"]}}' ]
+
+    # Without a cap, every major is refreshed.
+    yq -i 'del(.extensions.timescaledb.max_pg_version)' "$work/postgres/extensions/config.yaml"
+    rm "$work/calls"
+    run bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 0 ]
+    run cat "$work/calls"
+    [ "$output" = $'18\n19\n17\n16' ]
 }

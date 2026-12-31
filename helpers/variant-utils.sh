@@ -63,15 +63,13 @@ list_versions() {
     yq -r '.versions[].tag' "$variants_file" 2>/dev/null || echo ""
 }
 
-# Reason why a version does not have a variant, from its `unavailable` list in
-# variants.yaml. Empty output: the variant is not declared as missing.
-unavailable_variant_reason() {
-    local variants_file="$1/variants.yaml"
-
-    [[ -f "$variants_file" ]] || return 0
-    variant="$2" version="$3" yq -r '
-        .versions[] | select(.tag == strenv(version)) | (.unavailable // [])[]
-        | select(.variants[] == strenv(variant)) | .reason' "$variants_file"
+# Whether a version declares a variant: 0 yes, 1 no, 2 variants.yaml unreadable
+# or without that version.
+version_has_variant() {
+    local names
+    names=$(version="$2" yq -er '.versions[] | select(.tag == strenv(version)) | [.variants[].name] | join(" ")' \
+        "$1/variants.yaml") || return 2
+    [[ " $names " == *" $3 "* ]]
 }
 
 # Get version count

@@ -1,7 +1,7 @@
 ---
 layout: post
 title: "PostgreSQL 19 images: four flavors out of seven"
-description: "PostgreSQL 19 is available as base, vector, analytics and spatial. Why timeseries, full and distributed have to wait, why latest stays on 18, and how to move an existing database."
+description: "PostgreSQL 19 is available as base, vector, analytics and spatial. Why timeseries, full and distributed have to wait, why latest stays on 18, and what changes for an existing database."
 date: 2027-01-02 06:00:00 +0000
 tags: [postgresql, docker, timescaledb, citus, pgvector, postgis]
 ---
@@ -51,33 +51,14 @@ For a database you intend to keep, use a tag with the major in it, such as `18-a
 
 ## Moving a database from 18 to 19
 
-If you start the 19 image on a volume created by 18, it stops with an explanation and does not touch the data. The simplest way to move is a dump and a restore into a new volume.
+If you start the 19 image on a volume created by 18, it stops with an explanation and does not touch the data.
 
-Stop the applications that write to the database first: anything written after the dump stays on 18. Then, with the old container named `pg18`:
+PostgreSQL documents [three ways to upgrade](https://www.postgresql.org/docs/19/upgrading.html): a dump and a restore, `pg_upgrade`, or replication. With our images:
 
-```bash
-(umask 077; docker exec pg18 pg_dumpall -U postgres > pg18.sql) && echo "dump complete"
-```
+- For a dump and a restore, start the 19 container on a new volume and keep the old one until you have checked the result. Use the same flavor on both sides, since the dump recreates the extensions.
+- `pg_upgrade` needs the binaries of both majors, and each image contains only one.
 
-The file contains your data and the password hashes, so only your user can read it. Go on only if the command prints `dump complete`.
-
-```bash
-docker run -d --name pg19 \
-  -e POSTGRES_PASSWORD=secret \
-  -v pgdata19:/var/lib/postgresql \
-  ghcr.io/oorabona/postgres:19-alpine
-
-until docker exec pg19 pg_isready -h 127.0.0.1; do sleep 1; done
-
-docker exec -i pg19 psql -X -U postgres < pg18.sql > restore.log 2>&1
-grep -i error restore.log
-```
-
-The last command should print one line, `role "postgres" already exists`: the new container has already created it. Any other error means the restore is incomplete. Remove `pg19` and its volume, fix the cause and start again.
-
-If you created the old database with another `POSTGRES_USER`, replace `postgres` after `-U` with that name and pass the same `POSTGRES_USER` to the new container. A second line then says that the database of that name already exists, which is expected too. Use the same flavor on both sides, since the dump recreates the extensions. Keep the old volume until you have checked the new database.
-
-`pg_upgrade` is faster on a large database, but it needs the binaries of both majors, and our images contain only one.
+We restored a small 18 database into 19 with `pg_dumpall` and found its tables and roles there.
 
 ## The volume path changed with 18
 

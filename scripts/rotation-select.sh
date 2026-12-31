@@ -128,11 +128,6 @@ main() {
     fi
 
     local postgres_dir="${POSTGRES_DIR:-${ROOT_DIR}/postgres}"
-    if [[ ! -f "${postgres_dir}/variants.yaml" ]]; then
-        log_error "Variants file not found: ${postgres_dir}/variants.yaml"
-        _write_selection false "" "" ""
-        return 1
-    fi
 
     if ! validate_extensions_schema "$ext_config"; then
         log_error "Extension config failed schema validation: ${ext_config}"
@@ -193,9 +188,16 @@ main() {
         }
         # The rotation tests a rebuilt extension in the full image, so a major
         # without that variant has nothing to test it in.
-        if ! list_variants "$postgres_dir" "$pg_major" | grep -Fx full >/dev/null; then
+        local full_rc=0
+        version_has_variant "$postgres_dir" "$pg_major" full || full_rc=$?
+        if [[ "$full_rc" -eq 1 ]]; then
             log_info "PostgreSQL ${pg_major} has no full variant; its extensions are not rotated"
             continue
+        elif [[ "$full_rc" -ne 0 ]]; then
+            rm -f "$majors_file"
+            log_error "Could not read the variants of PostgreSQL ${pg_major} in ${postgres_dir}/variants.yaml"
+            _write_selection false "" "" ""
+            return 1
         fi
         if ! collect_lines "$extensions_file" -- get_flavor_extensions "$ext_config" full "$pg_major"; then
             rm -f "$majors_file"

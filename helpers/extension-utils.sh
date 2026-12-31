@@ -1312,6 +1312,16 @@ _emit_collector_stage() {
     return 0
 }
 
+# Reason why a major does not have a flavor, from the `unavailable` list of
+# variants.yaml. Empty output: the flavor is not declared as missing.
+# Usage: unavailable_variant_reason <container_dir> <flavor> <major>
+unavailable_variant_reason() {
+    [[ -f "$1/variants.yaml" ]] || return 0
+    variant="$2" version="$3" yq -r '
+        .versions[] | select(.tag == strenv(version)) | (.unavailable // [])[]
+        | select(.variants[] == strenv(variant)) | .reason' "$1/variants.yaml"
+}
+
 # Generate a Dockerfile from a template by injecting extension FROM/COPY blocks
 # Template must contain markers:
 #   # @@EXTENSION_STAGES@@   → replaced by FROM ext-* AS ext-* lines
@@ -1333,6 +1343,14 @@ generate_dockerfile() {
 
     if ! validate_extensions_schema "$config_file"; then
         log_error "generate_dockerfile: extensions schema validation failed for ${config_file}"
+        return 1
+    fi
+
+    # Without its main extension, the image would not be the flavor asked for.
+    local missing_reason
+    missing_reason=$(unavailable_variant_reason "$(dirname "$template")" "$flavor" "$pg_major") || return 1
+    if [[ -n "$missing_reason" ]]; then
+        log_error "PostgreSQL ${pg_major} has no ${flavor} variant: ${missing_reason}"
         return 1
     fi
 

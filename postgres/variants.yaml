@@ -41,7 +41,7 @@ versions:
         suffix: "-analytics"
         flavor: analytics
         description: "PostgreSQL + pg_partman, hypopg, pg_qualstats, postgis, pg_cron, pg_ivm"
-        when_to_use: PG with paradedb, pg_ivm, pg_partman — pick for OLAP, materialized views, partitioning.
+        when_to_use: PG with pg_partman, hypopg, pg_qualstats, pg_ivm — pick for OLAP, materialized views, partitioning.
       - name: timeseries
         suffix: "-timeseries"
         flavor: timeseries
@@ -51,12 +51,12 @@ versions:
         suffix: "-spatial"
         flavor: spatial
         description: "PostgreSQL + PostGIS for geospatial workloads"
-        when_to_use: PG with postgis and pg_partman — pick for GIS, geospatial queries, partitioned spatial data.
+        when_to_use: PG with postgis — pick for GIS, geospatial queries.
       - name: distributed
         suffix: "-distributed"
         flavor: distributed
         description: "PostgreSQL + Citus, pg_cron, pg_ivm for horizontal scaling"
-        when_to_use: PG with citus and pg_partman — pick for sharding, multi-tenant, horizontal scale.
+        when_to_use: PG with citus — pick for sharding, multi-tenant, horizontal scale.
       - name: full
         suffix: "-full"
         flavor: full
@@ -87,12 +87,12 @@ versions:
         suffix: "-analytics"
         flavor: analytics
         description: "PostgreSQL + pg_partman, hypopg, pg_qualstats, postgis, pg_cron, pg_ivm"
-        when_to_use: PG with paradedb, pg_ivm, pg_partman — pick for OLAP, materialized views, partitioning.
+        when_to_use: PG with pg_partman, hypopg, pg_qualstats, pg_ivm — pick for OLAP, materialized views, partitioning.
       - name: spatial
         suffix: "-spatial"
         flavor: spatial
         description: "PostgreSQL + PostGIS for geospatial workloads"
-        when_to_use: PG with postgis and pg_partman — pick for GIS, geospatial queries, partitioned spatial data.
+        when_to_use: PG with postgis — pick for GIS, geospatial queries.
   - tag: "17"
     # PG17 - full extension support
     variants:
@@ -111,7 +111,7 @@ versions:
         suffix: "-analytics"
         flavor: analytics
         description: "PostgreSQL + pg_partman, hypopg, pg_qualstats, postgis, pg_cron, pg_ivm"
-        when_to_use: PG with paradedb, pg_ivm, pg_partman — pick for OLAP, materialized views, partitioning.
+        when_to_use: PG with pg_partman, hypopg, pg_qualstats, pg_ivm — pick for OLAP, materialized views, partitioning.
       - name: timeseries
         suffix: "-timeseries"
         flavor: timeseries
@@ -121,12 +121,12 @@ versions:
         suffix: "-spatial"
         flavor: spatial
         description: "PostgreSQL + PostGIS for geospatial workloads"
-        when_to_use: PG with postgis and pg_partman — pick for GIS, geospatial queries, partitioned spatial data.
+        when_to_use: PG with postgis — pick for GIS, geospatial queries.
       - name: distributed
         suffix: "-distributed"
         flavor: distributed
         description: "PostgreSQL + Citus, pg_cron, pg_ivm for horizontal scaling"
-        when_to_use: PG with citus and pg_partman — pick for sharding, multi-tenant, horizontal scale.
+        when_to_use: PG with citus — pick for sharding, multi-tenant, horizontal scale.
       - name: full
         suffix: "-full"
         flavor: full
@@ -150,7 +150,7 @@ versions:
         suffix: "-analytics"
         flavor: analytics
         description: "PostgreSQL + pg_partman, hypopg, pg_qualstats, postgis, pg_cron, pg_ivm"
-        when_to_use: PG with paradedb, pg_ivm, pg_partman — pick for OLAP, materialized views, partitioning.
+        when_to_use: PG with pg_partman, hypopg, pg_qualstats, pg_ivm — pick for OLAP, materialized views, partitioning.
       - name: timeseries
         suffix: "-timeseries"
         flavor: timeseries
@@ -160,12 +160,12 @@ versions:
         suffix: "-spatial"
         flavor: spatial
         description: "PostgreSQL + PostGIS for geospatial workloads"
-        when_to_use: PG with postgis and pg_partman — pick for GIS, geospatial queries, partitioned spatial data.
+        when_to_use: PG with postgis — pick for GIS, geospatial queries.
       - name: distributed
         suffix: "-distributed"
         flavor: distributed
         description: "PostgreSQL + Citus, pg_cron, pg_ivm for horizontal scaling"
-        when_to_use: PG with citus and pg_partman — pick for sharding, multi-tenant, horizontal scale.
+        when_to_use: PG with citus — pick for sharding, multi-tenant, horizontal scale.
       - name: full
         suffix: "-full"
         flavor: full

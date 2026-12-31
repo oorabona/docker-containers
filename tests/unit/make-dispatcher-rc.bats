@@ -365,15 +365,25 @@ _load_make_build_path() {
     [[ "$run_body" == *'[[ -n "$variant" ]] && make_args+=("--variant" "$variant")'* ]]
 }
 
-@test "make build refuses a flavor declared as unavailable for the major, before any build" {
+@test "make build refuses the flavors declared as unavailable for the major, before any build" {
     mkdir -p "$TEST_TEMP_DIR/bin"
     printf '#!/bin/sh\necho "$@" >> "%s/docker-calls"\nexit 1\n' "$TEST_TEMP_DIR" > "$TEST_TEMP_DIR/bin/docker"
     chmod +x "$TEST_TEMP_DIR/bin/docker"
-
+    export PATH="$TEST_TEMP_DIR/bin:$PATH"
     cd "$PROJECT_ROOT"
-    PATH="$TEST_TEMP_DIR/bin:$PATH" run ./make build postgres 19-alpine --flavor timeseries
 
-    [ "$status" -ne 0 ]
-    [[ "$output" == *"has no timeseries variant: TimescaleDB does not support PostgreSQL 19 yet."* ]]
-    ! grep -q build "$TEST_TEMP_DIR/docker-calls" 2>/dev/null
+    local flavor
+    for flavor in timeseries full distributed; do
+        : > "$TEST_TEMP_DIR/docker-calls"
+        run ./make build postgres 19-alpine --flavor "$flavor"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"PostgreSQL 19 has no $flavor variant: "* ]]
+        run grep -c 'build .*--file\|build .*-f ' "$TEST_TEMP_DIR/docker-calls"
+        [ "$output" = 0 ]
+    done
+
+    # The same call for a flavor 19 has reaches the image build.
+    run ./make build postgres 19-alpine --flavor base
+    [[ "$output" != *"has no base variant"* ]]
+    grep -q 'build .*--file\|build .*-f ' "$TEST_TEMP_DIR/docker-calls"
 }

@@ -95,7 +95,7 @@ jobs:
             fi
             source helpers/extension-utils.sh
             source helpers/variant-utils.sh
-            if ! list_variants postgres "$DISPATCH_MAJOR" | grep -Fx full >/dev/null; then
+            if ! version_has_variant postgres "$DISPATCH_MAJOR" full; then
               echo "PostgreSQL $DISPATCH_MAJOR has no full variant to test the extension in" >&2
               exit 1
             fi

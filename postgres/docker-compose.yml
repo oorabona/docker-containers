@@ -1,8 +1,7 @@
 services:
   postgres:
-    # Another flavor: FLAVOR_SUFFIX=-vector docker compose up -d
-    # Another major: change it here, and for 16 or 17 also the volume path below.
-    image: ${DOCKER_REGISTRY:-ghcr.io/oorabona/}postgres:18-alpine${FLAVOR_SUFFIX:-}
+    # Another flavor or major: TAG=17-alpine-vector docker compose up -d
+    image: ${DOCKER_REGISTRY:-ghcr.io/oorabona/}postgres:${TAG:-18-alpine}
     container_name: postgres
     # Security hardening
     read_only: true
@@ -24,8 +23,9 @@ services:
       - POSTGRES_USER
       - POSTGRES_DB
       - PGHOST=127.0.0.1
+      # The default path depends on the major; this one is in the volume for all.
+      - PGDATA=/var/lib/postgresql/pgdata
     volumes:
-      # PostgreSQL 18 and later. For 16 and 17, mount /var/lib/postgresql/data.
       - postgres_data:/var/lib/postgresql
     ports:
       - "127.0.0.1:5432:5432"

@@ -1396,9 +1396,9 @@ YAML
     [ "$flavor_count" -eq "$(_postgres_expected_flavor_count)" ]
 }
 
-# Catches: a flavor whose extension does not support 19 being published, one of
-# the four being dropped, or 19 taking the latest tags from 18.
-@test "postgres 19 is built as four flavors and does not own the latest tags" {
+# Catches, in the plan: a flavor whose extension does not support 19 being added,
+# one of the four being dropped, or 19 being marked as the latest version.
+@test "postgres 19 is planned as four flavors and is not marked as the latest version" {
     _run_generator --include-final-build --cells postgres
     [ "$status" -eq 0 ]
 
