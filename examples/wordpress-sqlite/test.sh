@@ -156,7 +156,8 @@ check_static_file() {
     local label=$1 path=$2 want_type=$3 got
     got=$(curl -sS -o "$work_dir/got" -w '%{http_code} %{content_type}' "http://${host_addr}/$path" || true)
     docker compose -f "$COMPOSE_FILE" exec -T wordpress cat "/var/www/html/$path" > "$work_dir/want"
-    if [ "$got" = "200 $want_type" ] && [ -s "$work_dir/want" ] && cmp -s "$work_dir/got" "$work_dir/want"; then
+    # PHP adds a charset to text types
+    if [ "${got%%;*}" = "200 $want_type" ] && [ -s "$work_dir/want" ] && cmp -s "$work_dir/got" "$work_dir/want"; then
         echo "  OK $label served with its content"
     else
         echo "  FAIL: $label: /$path answered '$got' (expected 200 $want_type with the content of the file)"
