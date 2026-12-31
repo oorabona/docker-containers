@@ -181,7 +181,10 @@ check_status() {
 # Test: OpenResty serves the files that only the WordPress container holds
 echo "  Checking static files..."
 check_static_file "WordPress stylesheet" "wp-includes/css/dashicons.min.css?ver=1" text/css
-check_status 404 wp-includes/css/missing.css
+check_status 200 wp-includes/css/dashicons.min.css -D "$work_dir/headers"
+grep -qiE '^Cache-Control: max-age=2592000\s*$' "$work_dir/headers" || { echo "  FAIL: browsers do not keep the stylesheet for 30 days"; exit 1; }
+check_status 404 wp-includes/css/missing.css -D "$work_dir/headers"
+if grep -qi 'max-age=2592000' "$work_dir/headers"; then echo "  FAIL: browsers keep a missing file for 30 days"; exit 1; fi
 
 # WordPress stores the image itself, so this also checks that it can write to the volume
 # shellcheck disable=SC2016  # PHP variables, not shell ones
@@ -243,8 +246,8 @@ for path in wp-login.php wp-admin/ wp-admin/index.php "$admin_css"; do
     check_status 404 "$path" -b _wpa=wrong
 done
 check_status 302 entry.webp -c "$work_dir/cookies" -D "$work_dir/headers"
-if ! grep -qiE '^Location: [^ ]*/wp-login\.php\s*$' "$work_dir/headers" ||
-    grep -qiE '^(Expires|Cache-Control):' "$work_dir/headers"; then
+if ! tr -d '\r' < "$work_dir/headers" | grep -qixF "Location: /wp-login.php" ||
+    ! tr -d '\r' < "$work_dir/headers" | grep -qix 'Cache-Control: no-store'; then
     echo "  FAIL: the secret URL must lead to the login form and must not be cached"
     cat "$work_dir/headers"
     exit 1
@@ -255,7 +258,10 @@ echo "  OK hidden login"
 
 # Test: a permalink reaches the post that WordPress creates at installation
 check_status 200 hello-world/ -H "Host: localhost:8080"
-grep -q "Hello world!" "$work_dir/got" || { echo "  FAIL: the permalink did not show the post"; exit 1; }
+if ! grep -q '<body class="[^"]*single-post' "$work_dir/got" || ! grep -q "Hello world!" "$work_dir/got"; then
+    echo "  FAIL: the permalink did not show the post"
+    exit 1
+fi
 echo "  OK permalink"
 
 echo "  All WordPress SQLite Stack tests passed"
