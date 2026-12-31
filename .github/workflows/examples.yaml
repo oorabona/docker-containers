@@ -75,14 +75,15 @@ jobs:
         run: bash "examples/$EXAMPLE/test.sh"
 
   # One open issue at a time: created by the first failure, commented by the next ones,
-  # closed by the first run that passes. Not on a re-run, which tests the commit of its
-  # first attempt: an old success would close the issue of a newer failure.
+  # closed by the first run that passes. Only the newest run writes: an old one that is
+  # re-run would otherwise close the issue of a newer failure.
   report:
     needs: [discover, test]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && github.run_attempt == 1 }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read # to find the newest run
       issues: write
     steps:
       - name: Open, update or close the issue
@@ -91,9 +92,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           # Not "success" also when the examples could not be listed or a job timed out
           RESULT: ${{ needs.test.result }}
+          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          newest=$(gh run list --workflow examples.yaml --branch master --limit 50 --json databaseId,event \
+            --jq '[.[] | select(.event != "pull_request") | .databaseId] | max')
+          if [[ "$newest" != "$RUN_ID" ]]; then
+            echo "Run $newest is newer and reports instead."
+            exit 0
+          fi
+
           title="Examples failed with the published images"
           open=$(gh issue list --state open --label automation --limit 200 --json number,title)
           number=$(jq -r --arg title "$title" '[.[] | select(.title == $title) | .number][0] // empty' <<< "$open")
@@ -108,5 +117,5 @@ jobs:
             gh issue create --title "$title" --label automation --body \
               "The tests of the stacks under \`examples/\` failed or could not all run with the published images: $RUN_URL
 
-          Run it locally with \`bash examples/<name>/test.sh\`. The next new run on master that passes closes this issue."
+          Run it locally with \`bash examples/<name>/test.sh\`. The next run on master that passes closes this issue."
           fi

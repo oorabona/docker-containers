@@ -35,8 +35,10 @@ report() {
     mkdir -p bin
     cat > bin/gh <<'STUB'
 #!/bin/bash
-if [[ "$*" == "issue list --state open --label automation "* ]]; then
+if [[ "$*" == "issue list --state open --label automation --limit 200 --json number,title" ]]; then
     printf '%s' "$OPEN_ISSUES"
+elif [[ "$*" == "run list --workflow examples.yaml --branch master --limit 50 --json databaseId,event --jq "* ]]; then
+    jq -r "${!#}" <<< "$RUNS"
 else
     { printf '[%s]' "$@"; echo; } >> "$GH_CALLS"
 fi
@@ -44,9 +46,14 @@ STUB
     chmod +x bin/gh
     : > calls
     run env PATH="$PWD/bin:$PATH" GH_CALLS="$PWD/calls" OPEN_ISSUES="$2" RESULT="$1" \
+        RUN_ID=11 RUNS="${3:-$NEWEST}" \
         RUN_URL=https://example.test/run bash -c "$script"
 }
 
+NEWEST='[{"databaseId":12,"event":"pull_request"},{"databaseId":11,"event":"schedule"},{"databaseId":10,"event":"schedule"}]'
+CREATED='[issue][create][--title][Examples failed with the published images][--label][automation][--body][The tests of the stacks under `examples/` failed or could not all run with the published images: https://example.test/run
+
+Run it locally with `bash examples/<name>/test.sh`. The next run on master that passes closes this issue.]'
 OURS='[{"number":7,"title":"Another automated issue"},{"number":42,"title":"Examples failed with the published images"}]'
 OTHER='[{"number":7,"title":"Another automated issue"}]'
 
@@ -57,6 +64,7 @@ OTHER='[{"number":7,"title":"Another automated issue"}]'
     : > examples/README.md
     list_examples
     [ "$status" -eq 0 ]
+    [[ "$(cat "$GITHUB_OUTPUT")" == examples=* ]]
     [ "$(sed 's/^examples=//' "$GITHUB_OUTPUT" | jq -c sort)" = '["--demo","alpha","beta stack"]' ]
 }
 
@@ -78,13 +86,13 @@ OTHER='[{"number":7,"title":"Another automated issue"}]'
 @test "the first failure opens an issue" {
     report failure "$OTHER"
     [ "$status" -eq 0 ]
-    [[ "$(cat calls)" == "[issue][create][--title][Examples failed with the published images][--label][automation][--body]["*"https://example.test/run"*"]" ]]
+    [ "$(cat calls)" = "$CREATED" ]
 }
 
 @test "examples that could not run count as a failure" {
     report skipped '[]'
     [ "$status" -eq 0 ]
-    [[ "$(cat calls)" == "[issue][create][--title]"* ]]
+    [ "$(cat calls)" = "$CREATED" ]
 }
 
 @test "a repeated failure comments on the open issue" {
@@ -101,6 +109,12 @@ OTHER='[{"number":7,"title":"Another automated issue"}]'
 
 @test "a run that passes writes nothing when no issue is open" {
     report success "$OTHER"
+    [ "$status" -eq 0 ]
+    [ ! -s calls ]
+}
+
+@test "a run older than the newest one leaves the issue alone" {
+    report success "$OURS" '[{"databaseId":13,"event":"workflow_dispatch"},{"databaseId":11,"event":"schedule"}]'
     [ "$status" -eq 0 ]
     [ ! -s calls ]
 }

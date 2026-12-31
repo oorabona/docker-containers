@@ -175,14 +175,14 @@ else
     exit 1
 fi
 
-# Test: the table shows what Vector stored, checked on its largest value
+# Test: the largest value of the table is one that Vector stored
 largest=$(jq -c 'max_by(.value)' <<< "$table")
 stored=$(docker compose -f "$COMPOSE_FILE" exec -T postgres psql -U vector -d observability -tAc \
     "SELECT count(*) > 0 FROM metrics, (SELECT '$largest'::jsonb AS shown) AS s
      WHERE name = shown->>'name' AND shown->>'value' <> '0'
        AND (COALESCE(counter, gauge)->>'value')::float = (shown->>'value')::float")
 if [ "$stored" = "t" ]; then
-    echo "  OK The table shows the stored values"
+    echo "  OK The largest value of the table is stored in PostgreSQL"
 else
     echo "  FAIL: PostgreSQL does not contain the value of the table: $largest"
     exit 1
