@@ -58,6 +58,20 @@ else
     th_fail "the WordPress core files are in place" "/var/www/html/wp-settings.php is absent"
 fi
 
+# Docker creates a new named volume owned by root when the image does not hold the
+# directory it covers, and WordPress then cannot write to it. No -u: the check has
+# to run as the image's own user, since root can write anywhere.
+for dir in uploads database; do
+    if docker exec "$CONTAINER_NAME" sh -c \
+        '[ "$(id -u)" != 0 ] && probe=$(mktemp "$1/.e2e.XXXXXX") && rm "$probe"' \
+        sh "/var/www/html/wp-content/$dir" >/dev/null 2>&1; then
+        th_pass "WordPress can write to wp-content/$dir"
+    else
+        th_fail "WordPress can write to wp-content/$dir" \
+            "the directory is missing or not writable by the image's user"
+    fi
+done
+
 th_group "PHP-FPM"
 
 # docker-entrypoint.sh ends with `exec "$@"`, so PID 1 is the PHP-FPM master

@@ -237,9 +237,10 @@ services:
 
 | Path | Description | Notes |
 |------|-------------|-------|
-| `/var/www/html/wp-content/uploads` | Media uploads | Only writable volume needed |
+| `/var/www/html/wp-content/uploads` | Media uploads | Always needed |
+| `/var/www/html/wp-content/database` | SQLite database file | Only with `WP_DB_TYPE=sqlite` |
 
-WordPress core, plugins, and themes are baked into the image. Only the uploads directory needs persistent storage.
+WordPress core, plugins, and themes are baked into the image. The image holds both directories, owned by the `wordpress` user (uid 1000), so a new named volume mounted there is writable. A bind mount keeps the owner it has on the host: give it to uid 1000.
 
 ## WP-CLI Usage
 
@@ -323,9 +324,9 @@ Alpine Linux
 
 ### Database Backend
 
-This image is designed for **MariaDB/MySQL**, which is WordPress's native and most battle-tested database backend.
+**MariaDB/MySQL** is the default and WordPress's native, most battle-tested database backend.
 
-WordPress 6.4+ introduced experimental SQLite support via a drop-in plugin. A future lightweight variant could leverage SQLite for single-container deployments (dev environments, static-ish sites, edge hosting), eliminating the MariaDB dependency. This is not currently implemented.
+With `WP_DB_TYPE=sqlite`, WordPress stores its data in `wp-content/database/.ht.sqlite` through the SQLite Database Integration plugin, which the image contains, and needs no database server. See [`examples/wordpress-sqlite`](../examples/wordpress-sqlite/).
 
 ## Building Locally
 
