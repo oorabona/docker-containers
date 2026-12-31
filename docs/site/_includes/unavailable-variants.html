@@ -1,0 +1,14 @@
+{%- comment -%}
+  Variants a version does not have, with the reason (`unavailable` in variants.yaml).
+  Parameters: version (one entry of `versions`).
+{%- endcomment -%}
+{%- if include.version.unavailable -%}
+<div class="variants-unavailable">
+  <p>Not available for {{ include.version.tag | escape }}:</p>
+  <ul>
+    {%- for item in include.version.unavailable %}
+    <li>{% for name in item.variants %}<code>{{ name | escape }}</code>{% unless forloop.last %}, {% endunless %}{% endfor %}: {{ item.reason | escape }}</li>
+    {%- endfor %}
+  </ul>
+</div>
+{%- endif -%}

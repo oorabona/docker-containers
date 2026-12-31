@@ -3,7 +3,7 @@
 #
 # Each version+variant produces a separate image tag:
 #   ghcr.io/oorabona/postgres:18-alpine         (v18 base)
-#   ghcr.io/oorabona/postgres:17-vector-alpine  (v17 vector)
+#   ghcr.io/oorabona/postgres:17-alpine-vector  (v17 vector)
 #   etc.
 
 # Build configuration
@@ -62,6 +62,37 @@ versions:
         flavor: full
         description: "PostgreSQL with all compiled extensions"
         when_to_use: All extensions enabled — pick when prototyping or when scope is not yet defined.
+  # The first entry owns the latest* tags. 19 comes after 18 because it does not
+  # have every flavor yet, and an 18 data directory needs a migration to run on 19.
+  - tag: "19"
+    # Shown on the site next to the variants of this version.
+    unavailable:
+      - variants: [timeseries, full]
+        reason: "TimescaleDB does not support PostgreSQL 19 yet."
+      - variants: [distributed]
+        reason: "Citus 14 stops at PostgreSQL 18, and Citus 15 no longer supports PostgreSQL 16, which is still published here."
+    variants:
+      - name: base
+        suffix: ""
+        flavor: base
+        description: "PostgreSQL with built-in extensions only"
+        default: true
+        when_to_use: Standard PostgreSQL with built-in extensions only — pick when you don't need vector search, analytics, or geospatial.
+      - name: vector
+        suffix: "-vector"
+        flavor: vector
+        description: "PostgreSQL + pgvector, pg_search, pg_cron, pg_ivm"
+        when_to_use: PG with pgvector and paradedb — pick for AI/ML embeddings, similarity search, or full-text search.
+      - name: analytics
+        suffix: "-analytics"
+        flavor: analytics
+        description: "PostgreSQL + pg_partman, hypopg, pg_qualstats, postgis, pg_cron, pg_ivm"
+        when_to_use: PG with paradedb, pg_ivm, pg_partman — pick for OLAP, materialized views, partitioning.
+      - name: spatial
+        suffix: "-spatial"
+        flavor: spatial
+        description: "PostgreSQL + PostGIS for geospatial workloads"
+        when_to_use: PG with postgis and pg_partman — pick for GIS, geospatial queries, partitioned spatial data.
   - tag: "17"
     # PG17 - full extension support
     variants:

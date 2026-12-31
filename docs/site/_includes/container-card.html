@@ -186,7 +186,7 @@
           <!-- Multi-version structure: group by version -->
           {% for version in include.versions %}
           <div class="version-group">
-            <div class="version-label">{{ version.base_tag | default: version.tag }}</div>
+            <div class="version-label">{{ version.base_tag | default: version.tag }}{% if forloop.first and include.versions.size > 1 %} <span class="version-latest">latest</span>{% endif %}</div>
             <div class="variant-tags">
               {% for variant in version.variants %}
                 {%- comment -%}
@@ -224,6 +224,7 @@
                 </span>
               {% endfor %}
             </div>
+            {% include unavailable-variants.html version=version %}
           </div>
           {% endfor %}
         {% else %}

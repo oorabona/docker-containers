@@ -26,16 +26,16 @@ docker pull ghcr.io/oorabona/postgres:17-alpine
 docker pull ghcr.io/oorabona/postgres:17-alpine-vector
 
 # With analytics extensions
-docker pull ghcr.io/oorabona/postgres:17-analytics-alpine
+docker pull ghcr.io/oorabona/postgres:17-alpine-analytics
 
 # With TimescaleDB for time-series data
-docker pull ghcr.io/oorabona/postgres:17-timeseries-alpine
+docker pull ghcr.io/oorabona/postgres:17-alpine-timeseries
 
 # With PostGIS for geospatial data
-docker pull ghcr.io/oorabona/postgres:17-spatial-alpine
+docker pull ghcr.io/oorabona/postgres:17-alpine-spatial
 
 # With Citus for distributed PostgreSQL
-docker pull ghcr.io/oorabona/postgres:17-distributed-alpine
+docker pull ghcr.io/oorabona/postgres:17-alpine-distributed
 
 # All extensions included
 docker pull ghcr.io/oorabona/postgres:17-alpine-full
@@ -175,23 +175,32 @@ All extensions for development and testing. Includes everything from all other f
 
 | Version | Flavors | Status |
 |---------|---------|--------|
-| PostgreSQL 18 | base, vector, analytics, timeseries, spatial, distributed, full | **Latest** |
+| PostgreSQL 19 | base, vector, analytics, spatial | Partial: no timeseries, distributed or full flavor yet |
+| PostgreSQL 18 | base, vector, analytics, timeseries, spatial, distributed, full | **Latest** (`latest`, `latest-<flavor>`) |
 | PostgreSQL 17 | base, vector, analytics, timeseries, spatial, distributed, full | **Recommended** |
 | PostgreSQL 16 | base, vector, analytics, timeseries, spatial, distributed, full | LTS |
+
+PostgreSQL 19 has no `timeseries` or `full` flavor because the pinned TimescaleDB does not support it, and no `distributed` flavor because the pinned Citus stops at PostgreSQL 18. The `latest` tags stay on PostgreSQL 18, which has every flavor.
+
+### Upgrading to a New Major
+
+A data directory created by one PostgreSQL major does not start on another. On a volume created by PostgreSQL 18, the PostgreSQL 19 image stops with an explanation and leaves the data as it is. Move the data with `pg_upgrade` or with `pg_dumpall` and a restore into a new volume.
 
 ### Image Tags
 
 ```
-ghcr.io/oorabona/postgres:{version}-{flavor}-alpine
+ghcr.io/oorabona/postgres:{version}-alpine[-{flavor}]
 ```
 
 Examples:
-- `17-alpine` or `17-base-alpine` - PG17 base
+- `17-alpine` - PG17 base
 - `17-alpine-vector` - PG17 with pgvector
-- `16-analytics-alpine` - PG16 with analytics extensions
+- `16-alpine-analytics` - PG16 with analytics extensions
 - `17-alpine-full` - PG17 with all extensions
 
 ## Usage
+
+The examples below use PostgreSQL 17. **From PostgreSQL 18 on, mount the volume at `/var/lib/postgresql`** instead of `/var/lib/postgresql/data`: the image refuses to start with a volume at the old path.
 
 ### Docker Compose
 
@@ -260,7 +269,7 @@ docker build -f /path/to/generated.Dockerfile postgres/
 | `POSTGRES_USER` | Database user | postgres |
 | `POSTGRES_PASSWORD` | User password | (required) |
 | `POSTGRES_INITDB_ARGS` | Additional initdb arguments | |
-| `PGDATA` | Data directory | /var/lib/postgresql/data |
+| `PGDATA` | Data directory | `/var/lib/postgresql/<major>/docker` from PostgreSQL 18 on, `/var/lib/postgresql/data` before |
 
 ### Initialization Scripts
 
@@ -338,15 +347,15 @@ Analytics and full flavors also include:
 
 **What is retained.** The image ships up to `version_set.retain_count` (default **12**) of the most-recent TimescaleDB versions per PostgreSQL major that successfully build for the Alpine/musl platform. A persisted database on any version within that window **starts without any migration** — PostgreSQL loads the `.so` matching the catalog version. Versions that fail to compile under musl are tolerated and excluded; they are recorded in the versionset artifact (`.build-lineage/ext-timescaledb-pg<major>-versionset.json`, `excluded[]`) and not shipped. The retain count is configurable via `version_set.retain_count` in `postgres/extensions/config.yaml`. The retained window is derived from the upstream `timescale/timescaledb-ha` support matrix, so it differs per PostgreSQL major (a TimescaleDB version that never supported a given PostgreSQL major is not retained for it):
 
-| PostgreSQL major | Upstream support window (floor → ceiling) | Default image retains |
-|------------------|-------------------------------------------|-----------------------|
-| 18               | 2.23.0 → 2.27.1                           | up to 12 most-recent  |
-| 17               | 2.17.2 → 2.27.1                           | up to 12 most-recent  |
-| 16               | 2.13.0 → 2.27.1                           | up to 12 most-recent  |
+| PostgreSQL major | Oldest TimescaleDB supported upstream | Default image retains |
+|------------------|--------------------------------------|-----------------------|
+| 18               | 2.23.0                               | up to 12 most-recent  |
+| 17               | 2.17.2                               | up to 12 most-recent  |
+| 16               | 2.13.0                               | up to 12 most-recent  |
 
-The table shows the upstream support window per PostgreSQL major. The shipped image retains the **12 most-recent** versions from that window (configurable via `version_set.retain_count` in `postgres/extensions/config.yaml`). Databases on versions older than the retained window use `ALTER EXTENSION timescaledb UPDATE` to migrate to the ceiling.
+The upstream support window of each PostgreSQL major runs from the version in the table to the ceiling. The shipped image retains the **12 most-recent** versions from that window (configurable via `version_set.retain_count` in `postgres/extensions/config.yaml`). Databases on versions older than the retained window use `ALTER EXTENSION timescaledb UPDATE` to migrate to the ceiling.
 
-The ceiling — currently **2.27.1** — is the pinned version in `postgres/extensions/config.yaml`; the floor and retained count track upstream and refresh automatically as new TimescaleDB versions are released and the pin is bumped.
+The ceiling is the pinned version in `postgres/extensions/config.yaml`; the floor and retained count track upstream and refresh automatically as new TimescaleDB versions are released and the pin is bumped.
 
 The `timescaledb.control` file sets `default_version` to the pinned ceiling, so a fresh `CREATE EXTENSION timescaledb` installs the latest version.
 
@@ -649,6 +658,5 @@ To add an extension not yet supported:
 
 ### Future Improvements
 
-- PostgreSQL 18 extension support (once extensions are updated)
-- ARM64 optimized builds (native CI runners)
+- PostgreSQL 19 `timeseries`, `distributed` and `full` flavors (once TimescaleDB and Citus allow it)
 - pg_stat_monitor integration

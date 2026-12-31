@@ -887,7 +887,7 @@
                         <span class="avt-status avt-status--pending">PENDING</span>
                       {%- endif -%}
                     </td>
-                    {%- if page.versions.size > 1 -%}<td>{{ _avt_ver.base_tag | default: _avt_ver.tag | escape }}</td>{%- endif -%}
+                    {%- if page.versions.size > 1 -%}<td>{{ _avt_ver.base_tag | default: _avt_ver.tag | escape }}{% if _avt_ver.tag == page.versions[0].tag %} <span class="version-latest">latest</span>{% endif %}</td>{%- endif -%}
                   </tr>
                       {%- endfor -%}
                     {%- endfor -%}
@@ -909,6 +909,9 @@
                 </tbody>
               </table>
             </div>
+            {%- for _avt_ver in page.versions -%}
+              {% include unavailable-variants.html version=_avt_ver %}
+            {%- endfor -%}
           </section>
           {%- endif -%}
 
@@ -1093,6 +1096,14 @@
                           <td>{{ var.size_amd64 | escape }}</td>
                           <td>{{ var.when_to_use | strip_newlines | escape }}</td>
                         </tr>
+                      {%- endfor -%}
+                      {%- for item in ver.unavailable -%}
+                        {%- for name in item.variants -%}
+                        <tr>
+                          <td><code>{{ name | escape }}</code></td>
+                          <td colspan="3">Not available. {{ item.reason | escape }}</td>
+                        </tr>
+                        {%- endfor -%}
                       {%- endfor -%}
                     </tbody>
                   </table>

@@ -692,7 +692,7 @@ build_container() {
 # Flow:
 #   1. major_version = "17" (passed directly, no extraction needed)
 #   2. base_image = "<container>:17-alpine" (major_version + base_suffix)
-#   3. output_tag = "17-full-alpine" (major_version + variant_suffix + base_suffix)
+#   3. output_tag = "17-alpine-full" (major_version + base_suffix + variant_suffix)
 build_container_variants() {
     local container="$1"
     local major_version="$2"

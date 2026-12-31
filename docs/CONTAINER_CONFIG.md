@@ -241,7 +241,7 @@ Default: 5432 (standard PostgreSQL)
 docker run -d \
   -v pgdata:/var/lib/postgresql/data \
   -e POSTGRES_PASSWORD=secret \
-  ghcr.io/oorabona/postgres:16
+  ghcr.io/oorabona/postgres:16-alpine
 ```
 
 ---

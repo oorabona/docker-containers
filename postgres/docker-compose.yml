@@ -1,12 +1,7 @@
 services:
   postgres:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        VERSION: ${VERSION:-14}
-        LOCALES: ${LOCALES:-"fr_FR en_US"}
-    image: ${DOCKER_REGISTRY:-}postgres:${TAG:-14}
+    # Another flavor or major: TAG=18-alpine-vector docker compose up -d
+    image: ghcr.io/oorabona/postgres:${TAG:-18-alpine}
     container_name: postgres
     # Security hardening
     read_only: true
@@ -29,7 +24,8 @@ services:
       - POSTGRES_DB
       - PGHOST=127.0.0.1
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # PostgreSQL 18 and later. For 16 and 17, mount /var/lib/postgresql/data.
+      - postgres_data:/var/lib/postgresql
     ports:
       - "127.0.0.1:5432:5432"
     restart: unless-stopped

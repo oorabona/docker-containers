@@ -888,3 +888,23 @@ YAMLEOF
     count=$(echo "$output" | jq 'length')
     [[ "$count" -eq 12 ]]
 }
+
+@test "monitor refresh skips the PostgreSQL majors above max_pg_version" {
+    local work
+    work=$(mktemp -d)
+    mkdir -p "$work/postgres/extensions" "$work/scripts/resolvers"
+    printf 'versions:\n  - tag: "18"\n  - tag: "19"\n  - tag: "17"\n' > "$work/postgres/variants.yaml"
+    printf 'extensions:\n  timescaledb:\n    version: "2.32.3"\n    max_pg_version: 18\n' \
+        > "$work/postgres/extensions/config.yaml"
+    # Like the real resolver, fail on a major without any supported release.
+    printf '[[ "$PG_MAJOR" -le 18 ]] || exit 1\necho "[\\"$CEILING_VERSION\\"]"\n' \
+        > "$work/scripts/resolvers/timescaledb-ha.sh"
+    yq -r '.jobs[].steps[] | select(.name == "Refresh timescaledb committed version-set") | .run' \
+        "$PROJECT_ROOT/.github/workflows/upstream-monitor.yaml" > "$work/step.sh"
+
+    run bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 0 ] || { echo "$output" >&2; rm -rf "$work"; return 1; }
+    run jq -c . "$work/postgres/extensions/timescaledb-version-set.json"
+    rm -rf "$work"
+    [ "$output" = '{"timescaledb":{"pg17":["2.32.3"],"pg18":["2.32.3"]}}' ]
+}

@@ -1005,10 +1005,18 @@ collect_variants_json() {
                 variants_arr=$(printf '%s\n%s' "[]" "$var_json" | jq -s '.[0] + [.[1]]')
             fi
 
+            # Variants other versions have and this one lacks, with the reason.
+            local unavailable
+            unavailable=$(ver_tag="$ver_tag" yq -o=json -I=0 \
+                '[.versions[] | select(.tag == strenv(ver_tag)) | .unavailable // [] | .[]]' \
+                "$container_dir/variants.yaml") || return 1
+
             local ver_json
             ver_json=$(printf '%s' "$variants_arr" | jq \
                 --arg tag "$ver_tag" --arg base_tag "$base_tag" \
-                '{tag: $tag, base_tag: $base_tag, variants: .}')
+                --argjson unavailable "$unavailable" \
+                '{tag: $tag, base_tag: $base_tag, variants: .}
+                 + (if ($unavailable | length) > 0 then {unavailable: $unavailable} else {} end)')
             versions_json=$(printf '%s\n%s' "$versions_json" "$ver_json" | jq -s '.[0] + [.[1]]')
         done < <(list_versions "$container_dir")
 

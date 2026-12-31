@@ -18,7 +18,7 @@
 
 services:
   postgres:
-    image: ghcr.io/oorabona/postgres:17-full-alpine
+    image: ghcr.io/oorabona/postgres:17-alpine-full
     environment:
       POSTGRES_USER: vector
       POSTGRES_PASSWORD: vector
