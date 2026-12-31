@@ -15,8 +15,10 @@ wp_exec() {
     docker compose -f "$COMPOSE_FILE" exec -T wordpress wp "$@" 2>/dev/null
 }
 
+work_dir=$(mktemp -d)
 cleanup() {
     local rc=$?
+    rm -rf "$work_dir"
     if [ "$rc" -ne 0 ]; then
         docker compose -f "$COMPOSE_FILE" logs --tail 50 || true
     fi
@@ -147,5 +149,45 @@ else
     echo "  FAIL: OpenResty did not return 2xx/3xx on the published port (got: ${status:-no response})"
     exit 1
 fi
+
+# Requests a path and compares the answer with the file in the WordPress container.
+check_static_file() {
+    local label=$1 path=$2 want_type=$3 got
+    got=$(curl -sS -o "$work_dir/got" -w '%{http_code} %{content_type}' "http://${host_addr}/$path" || true)
+    docker compose -f "$COMPOSE_FILE" exec -T wordpress cat "/var/www/html/$path" > "$work_dir/want"
+    if [ "$got" = "200 $want_type" ] && [ -s "$work_dir/want" ] && cmp -s "$work_dir/got" "$work_dir/want"; then
+        echo "  OK $label served with its content"
+    else
+        echo "  FAIL: $label: /$path answered '$got' (expected 200 $want_type with the content of the file)"
+        exit 1
+    fi
+}
+
+# Test: OpenResty serves the files that only the WordPress container holds
+echo "  Checking static files..."
+check_static_file "WordPress stylesheet" wp-includes/css/dashicons.min.css text/css
+
+# WordPress stores the image itself, so this also checks the owner of the uploads volume
+# shellcheck disable=SC2016  # PHP variables, not shell ones
+upload=$(wp_exec eval '$f = wp_upload_bits("probe.png", null, file_get_contents(ABSPATH . "wp-admin/images/w-logo-blue.png")); echo "\n", wp_parse_url($f["url"], PHP_URL_PATH);' | tail -n 1 || true)
+check_static_file "uploaded image" "${upload#/}" image/png
+
+# Plugins of WP_PLUGINS and of WP-CLI exist in the running container, not in the image
+docker compose -f "$COMPOSE_FILE" exec -T wordpress sh -c \
+    'mkdir wp-content/plugins/probe && echo "body { color: red }" > wp-content/plugins/probe/probe.css'
+check_static_file "stylesheet of a plugin added at runtime" wp-content/plugins/probe/probe.css text/css
+
+# Test: PHP in the uploads directory is refused, not executed and not shown
+echo "  Checking that PHP in uploads is not executed..."
+docker compose -f "$COMPOSE_FILE" exec -T wordpress sh -c \
+    'echo "<?php echo 6 * 7, \"-executed\";" > /var/www/html/wp-content/uploads/probe.php'
+for path in probe.php probe.php/x.css; do
+    status=$(curl -sS -o "$work_dir/got" -w '%{http_code}' "http://${host_addr}/wp-content/uploads/$path" || true)
+    if ! grep -qE '^40[34]$' <<< "$status" || grep -qE 'executed' "$work_dir/got"; then
+        echo "  FAIL: /wp-content/uploads/$path answered HTTP $status (expected 403 or 404)"
+        exit 1
+    fi
+done
+echo "  OK PHP in uploads is refused"
 
 echo "  All WordPress Stack tests passed"
