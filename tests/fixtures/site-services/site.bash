@@ -100,12 +100,16 @@ serve() {
     printf '%s\n' "$@" > "$SERVICES/tags/$container/$tag"
 }
 
-# list_document <image> <attestation number>: GitHub lists it, newest first.
+# list_document <image> <attestation number>: GitHub lists it, newest first, with
+# a document that describes the image, whatever the command thinks of it.
 list_document() {
     local listed='[]'
     [[ ! -f "$SERVICES/listed/$1" ]] || listed=$(< "$SERVICES/listed/$1")
-    jq -c --arg id "$2" '[{bundle_url: "https://storage.example/attestations/1/\($id).json.sn?sig=SECRET",
-        bundle: {verificationMaterial: {tlogEntries: [{logIndex: "7000\($id)"}]}}}] + .' \
+    jq -c --arg id "$2" --arg image "$1" '[{bundle_url: "https://storage.example/attestations/1/\($id).json.sn?sig=SECRET",
+        bundle: {verificationMaterial: {tlogEntries: [{logIndex: "7000\($id)"}]},
+            dsseEnvelope: {payload: ({predicate: {SPDXID: "SPDXRef-DOCUMENT", documentDescribes: ["SPDXRef-image"],
+                packages: [{SPDXID: "SPDXRef-image", checksums: [{algorithm: "SHA256", checksumValue: $image}]},
+                           {SPDXID: "SPDXRef-0", name: "listed-only"}]}} | tojson | @base64)}}}] + .' \
         <<< "$listed" > "$SERVICES/listed/$1"
 }
 

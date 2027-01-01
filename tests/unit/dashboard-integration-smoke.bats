@@ -879,6 +879,21 @@ changes_of() { # <row>
     [ "$(changes_of 0)" = "+0 -0 ~1" ]
 }
 
+@test "history: an image seen only by a generation that another replaced is missing, and nothing else changes" {
+    site_alpha
+    local first third
+    first=$(next_image 1 musl@1.0@apk)
+    generate_and_deploy
+    # This one sees the second image, and is replaced before it is deployed.
+    next_image 2 musl@1.1@apk zlib@1@apk
+    site_generate > "$TEST_TEMP_DIR/log" 2>&1
+    third=$(next_image 3 musl@1.2@apk)
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 'map(.digest) | tojson')" = "[\"$third\",\"$first\"]" ]
+    [ "$(changes_of 0)" = "+0 -0 ~1" ]
+    [ "$(site_history alpha:1.0 '.[0].changes.changes[0] | [.from, .to] | tojson')" = '["1.0","1.2"]' ]
+}
+
 @test "history: an online answer that is not the history is red" {
     site_alpha
     serve alpha 1.0 "$(put_index "linux/amd64=$(put_image 2026-12-01T10:00:00Z)")"
