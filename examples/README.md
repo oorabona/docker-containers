@@ -21,12 +21,20 @@ Ready-to-run Docker Compose stacks built from containers in this project. Most c
 cd examples/<stack-name>
 docker compose up -d
 
-# Run integration tests
-bash examples/<stack-name>/test.sh
-
-# Stop and clean up
+# Stop it and delete its data
 docker compose down -v
+
+# Run its integration test, with the stack stopped
+bash test.sh
 ```
+
+The stacks with OpenResty need Docker Compose 2.17.0 or later. Their tests need 2.35.0 or later, the first version where `up` restarts a dependent service only when the stack asks for it.
+
+## Updating a container behind OpenResty
+
+OpenResty looks up the address of the service behind it only when it starts. When `docker compose up -d` recreates that service, for example after `docker compose pull`, it also restarts OpenResty.
+
+It does not when the command names only that service, as `docker compose up -d wordpress` does. The site may then answer 502 or time out until you run `docker compose restart openresty`.
 
 ## Tests in CI
 

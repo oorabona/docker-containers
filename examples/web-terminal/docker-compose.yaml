@@ -27,6 +27,8 @@ services:
     depends_on:
       web-shell:
         condition: service_healthy
+        # OpenResty looks up the address of web-shell only when it starts
+        restart: true
     # Non-root image + unprivileged port means it needs no capabilities at all.
     cap_drop:
       - ALL

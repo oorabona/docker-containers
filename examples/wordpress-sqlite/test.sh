@@ -12,6 +12,9 @@ export COMPOSE_PROJECT_NAME="wordpress-sqlite-test"
 export WP_ADMIN_PATH=
 TIMEOUT=90
 
+# shellcheck source=../check-recreated-service.sh
+source "$(dirname "$0")/../check-recreated-service.sh"
+
 # Helper: run wp-cli in the WordPress container (stderr suppressed for PHP deprecation noise)
 wp_exec() {
     docker compose -f "$COMPOSE_FILE" exec -T wordpress wp "$@" 2>/dev/null
@@ -228,6 +231,9 @@ check_status 403 wp-content/database/probe.css
 check_status 403 wp-content/uploads/../database/.ht.sqlite
 check_status 403 wp-content/uploads/%2e%2e/database/.ht.sqlite
 echo "  OK SQLite database is refused"
+
+# Test: the site answers after an update recreates the container behind OpenResty
+check_recreated_service wordpress "http://${host_addr}/wp-login.php"
 
 # Test: WP_ADMIN_PATH hides the login and the admin files, and its URL opens them.
 # Its value ends like a static file, which must not change anything.

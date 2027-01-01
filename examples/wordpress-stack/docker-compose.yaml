@@ -37,6 +37,8 @@ services:
     depends_on:
       wordpress:
         condition: service_healthy
+        # OpenResty looks up the address of wordpress only when it starts
+        restart: true
     security_opt:
       - no-new-privileges:true
     networks:

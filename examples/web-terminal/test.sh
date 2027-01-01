@@ -10,6 +10,9 @@ COMPOSE_FILE="$(dirname "$0")/docker-compose.yaml"
 export COMPOSE_PROJECT_NAME="web-terminal-test"
 TIMEOUT=30
 
+# shellcheck source=../check-recreated-service.sh
+source "$(dirname "$0")/../check-recreated-service.sh"
+
 cleanup() {
     local rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -103,5 +106,8 @@ else
     echo "  FAIL: OpenResty did not return 2xx/3xx on the published port (got: ${status:-no response})"
     exit 1
 fi
+
+# Test: the site answers after an update recreates the container behind OpenResty
+check_recreated_service web-shell "http://${host_addr}/" -u admin:admin_change_me
 
 echo "  All Web Terminal Stack tests passed"

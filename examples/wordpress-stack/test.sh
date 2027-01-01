@@ -12,6 +12,9 @@ export COMPOSE_PROJECT_NAME="wordpress-stack-test"
 export WP_ADMIN_PATH=
 TIMEOUT=90
 
+# shellcheck source=../check-recreated-service.sh
+source "$(dirname "$0")/../check-recreated-service.sh"
+
 # Helper: run wp-cli in the WordPress container (stderr suppressed for PHP deprecation noise)
 wp_exec() {
     docker compose -f "$COMPOSE_FILE" exec -T wordpress wp "$@" 2>/dev/null
@@ -218,6 +221,9 @@ for file in wp-content/plugins/probe/.env.css wp-content/uploads/.env.css \
     check_status 403 "$file"
 done
 echo "  OK private files are refused"
+
+# Test: the site answers after an update recreates the container behind OpenResty
+check_recreated_service wordpress "http://${host_addr}/wp-login.php"
 
 # Test: WP_ADMIN_PATH hides the login and the admin files, and its URL opens them.
 # Its value ends like a static file, which must not change anything.
