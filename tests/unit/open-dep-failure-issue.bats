@@ -951,12 +951,14 @@ GENERAL='Auto Build Failed - 2026-06-01|build-failure,automation'
 
 @test "a search of the general issue that fails opens and closes nothing, and says so" {
     local failure
-    _general $'\n'"$(_container_issues 8 120)" "7|$GENERAL"
-    # No answer at all, then an answer that stops after its first page.
-    for failure in none cut; do
+    # No answer at all, then an answer that stops after its first page, without a general
+    # issue on that page or with one. An older one is on the next page.
+    for failure in none cut found; do
+        _general $'\n'"$(_container_issues 8 120)" "7|$GENERAL"
+        [[ "$failure" != found ]] || _general "121|$GENERAL" $'\n'"$(_container_issues 8 120)" "7|$GENERAL"
         : > "$GH_STORE/fails"
         echo 1 > "$GH_STORE/cut"
-        [[ "$failure" == cut ]] || echo '^api ' > "$GH_STORE/fails"
+        [[ "$failure" != none ]] || echo '^api ' > "$GH_STORE/fails"
         run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
         [ "$status" -eq 3 ]
         [[ "$output" == *"::error::The build failure has no general issue: whether one is open could not be read."* ]]

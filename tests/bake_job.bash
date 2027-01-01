@@ -18,7 +18,8 @@
 # tests read a letter for each digest that has one.
 # The bake refuses to build for another platform than the one of the job.
 # They log their calls in docker-calls, writes (each push) and syft-calls. The file
-# context has the runner archives that the last attempt found in its build context.
+# context has the runner archives that the last attempt found in its build context,
+# and the file asked the targets it was asked to build.
 
 # registry_image <letter>: puts in the registry an index that holds the linux/amd64
 # image of that letter and its build record, as a push makes it.
@@ -99,7 +100,10 @@ if [[ "$1 $2 $3" == "buildx imagetools inspect" ]]; then
     answer=$(sed -n "s|^$ref ||p" "$STAND_IN/bases")
     digest="sha256:$(printf "$(printf %02d "${ref##*:}")%.0s" {1..32})"
     case "${answer:-index}" in
-        index) echo "{\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"digest\":\"$digest\",\"size\":${#ref}}" ;;
+        index | moved)
+            [[ "$answer" != moved ]] || digest="sha256:$(printf '77%.0s' {1..32})"
+            echo "{\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"digest\":\"$digest\",\"size\":${#ref}}"
+            ;;
         no-digest) echo '{"mediaType":"application/vnd.oci.image.index.v1+json"}' ;;
         other-type) echo "{\"mediaType\":\"application/vnd.example.image.index+json\",\"digest\":\"$digest\"}" ;;
         single) echo "{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"$digest\"}" ;;
@@ -121,6 +125,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$platform" == "$JOB_PLATFORM" ]] || { echo "ERROR: the images are for '$platform', not for $JOB_PLATFORM" >&2; exit 1; }
 jq -e '.target | length > 0' "$file" > /dev/null || exit 64
+jq -r '.group.default.targets | sort | join(" ")' "$file" > "$STAND_IN/asked"
 (cd github-runner && shopt -s nullglob && for archive in runner.*; do echo "$archive: $(< "$archive")"; done) > "$STAND_IN/context"
 attempt=$(grep -c '^buildx bake' "$STAND_IN/docker-calls")
 line=$(sed -n "${attempt}p" "$STAND_IN/attempts")
@@ -187,11 +192,12 @@ EOF
 # before the list: the disk is full when the metadata of the attempt are kept.
 bake_attempts() {
     printf '%s\n' "$@" > "$STAND_IN/attempts"
-    rm -f "$STAND_IN/docker-calls" "$STAND_IN/syft-calls" "$STAND_IN/writes"
+    rm -f "$STAND_IN/docker-calls" "$STAND_IN/syft-calls" "$STAND_IN/writes" "$STAND_IN/asked"
 }
 
-# base_answers <reference> <index|no-digest|single|other-type|fails> ...: an index has
-# a digest made of the two digits of the version, 13 for debian:13 and 08 for php:8.
+# base_answers <reference> <index|moved|no-digest|single|other-type|fails> ...: an index
+# has a digest made of the two digits of the version, 13 for debian:13 and 08 for php:8.
+# A base that moved has a digest made of 7.
 base_answers() {
     printf 'docker.io/library/%s %s\n' "$@" > "$STAND_IN/bases"
 }
@@ -251,6 +257,11 @@ results() {
 sent() {
     [[ -d "$ARTIFACTS/$1" ]] || return 0
     (cd "$ARTIFACTS/$1" && printf '%s\n' *) | paste -sd' '
+}
+
+# asked: the targets that the last attempt was asked to build.
+asked() {
+    cat "$STAND_IN/asked"
 }
 
 # attempts_made: how many times the bake was started.

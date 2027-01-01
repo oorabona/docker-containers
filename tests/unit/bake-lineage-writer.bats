@@ -1182,9 +1182,10 @@ sslh-new=docker.io/library/alpine:3@$alpine" ]
         [[ "$output" == *"::warning::Bake lineage debian:new: "* ]]
     done
 
-    # The build cannot read the base that the plan could not read.
+    # The build cannot read the base that the plan could not read. It tries the image.
     _plan_then_build "${ALL/debian_new=a/debian_new=-}" "${ALL/debian_new=a/debian_new=-}" "${ALL/debian_new=a/debian_new=-}"
     [ "$(color)" = failure ]
+    [ "$(asked)" = 'debian_new debian_old php_new sslh_new wordpress_new' ]
     [ "$(pushed)" = 'debian:old=b php:new=c sslh:new=d wordpress:new=e' ]
     [ "$(results amd64)" = 'debian:new=failure debian:old=success php:new=success sslh:new=success wordpress:new=success' ]
 }
@@ -1211,6 +1212,54 @@ sslh-new=docker.io/library/alpine:3@$alpine" ]
     [ "$(pushed)" = "$ALL_PUSHED" ]
 }
 
+@test "a second attempt that makes the plan gives it to the build, whatever the first one did" {
+    local first
+    for first in 'no plan' 'another plan'; do
+        setup_bake_job
+        rm -rf "${ARTIFACTS:?}"/*
+        cp scripts/generate-bake-hcl.sh "$STAND_IN/generate"
+        cp "$STAND_IN/cells.json" "$STAND_IN/five.json"
+        if [[ "$first" == 'no plan' ]]; then
+            printf '%s\n' '#!/bin/sh' 'exit 1' > scripts/generate-bake-hcl.sh
+            run_job bake-plan
+            [ "$(color)" = failure ]
+            [ -z "$(sent bake-plan-77)" ]
+            run run_job bake-build-amd64 '.needs."bake-plan".result = "failure"'
+            [ "$output" = 'bake-build-amd64 does not start' ]
+        else
+            # It does not have sslh.
+            jq -c 'map(select(.container != "sslh"))' "$STAND_IN/five.json" > "$STAND_IN/cells.json"
+            _plan_then_build "${ALL/ sslh_new=d/}"
+            [ "$(color)" = success ]
+        fi
+
+        cp "$STAND_IN/generate" scripts/generate-bake-hcl.sh
+        cp "$STAND_IN/five.json" "$STAND_IN/cells.json"
+        base_answers debian:13 moved
+        run_job bake-plan '.github.run_attempt = "2"'
+        [ "$(color)" = success ]
+        bake_attempts "$ALL"
+        run_job bake-build-amd64 '.github.run_attempt = "2"'
+        [ "$(color)" = success ]
+        [ "$(_records)" = 'debian-new=a/a debian-old=b/b php-new=c/c sslh-new=d/d wordpress-new=e/e' ]
+        [ "$(_sboms)" = 'debian-new=a debian-old=b php-new=c sslh-new=d wordpress-new=e' ]
+        [ "$(_base_digests | head -1)" = \
+            'debian-new=docker.io/library/debian:13@sha256:7777777777777777777777777777777777777777777777777777777777777777' ]
+    done
+}
+
+@test "the amd64 build takes its images from the detection, whatever its plan has" {
+    setup_bake_job
+    run_job bake-plan
+    # The plan has sslh, and the detection of this attempt does not.
+    BAKE_BUILDS=$(jq -c 'map(select(.container != "sslh"))' <<< "$BAKE_BUILDS")
+    bake_attempts "${ALL/ sslh_new=d/}"
+    run_job bake-build-amd64 '.github.run_attempt = "2"'
+    [ "$(color)" = success ]
+    [ "$(asked)" = 'debian_new debian_old php_new wordpress_new' ]
+    [ "$(pushed)" = 'debian:new=a debian:old=b php:new=c wordpress:new=e' ]
+}
+
 @test "a re-run reads the plan it made again, and the earlier one when it made none" {
     setup_bake_job
     # The first attempt of the run does not have sslh.
@@ -1220,12 +1269,16 @@ sslh-new=docker.io/library/alpine:3@$alpine" ]
     [ "$(_records)" = 'debian-new=a/a debian-old=b/b php-new=c/c wordpress-new=e/e' ]
 
     # The condition of each job is read again in each attempt, by run_job.
-    # The second one does not make the plan again.
+    # The second one does not make the plan again. A base moved since: the records keep
+    # the one of the plan.
+    base_answers debian:13 moved
     bake_attempts 'debian_new=f debian_old=b php_new=c wordpress_new=e'
     run_job bake-build-amd64 '.github.run_attempt = "2"'
     [ "$(color)" = success ]
     [ "$(_records)" = 'debian-new=f/f debian-old=b/b php-new=c/c wordpress-new=e/e' ]
     [ "$(_sboms)" = 'debian-new=f debian-old=b php-new=c wordpress-new=e' ]
+    [ "$(_base_digests | head -1)" = \
+        'debian-new=docker.io/library/debian:13@sha256:1313131313131313131313131313131313131313131313131313131313131313' ]
 
     # The third one does, and the plan is kept for one day.
     cp "$STAND_IN/five.json" "$STAND_IN/cells.json"

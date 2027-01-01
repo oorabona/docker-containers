@@ -1291,14 +1291,14 @@ _result() {
 }
 
 # _end_of_run <containers> <results of jobs> [<bake images to build>]: the jobs not
-# named were skipped.
+# named were skipped. The run is a push, or the event named by EVENT.
 _end_of_run() {
-    local context job published='{}' result builds='[{"container":"php"}]'
+    local context job published='{}' result starts builds='[{"container":"php"}]'
     [[ $# -lt 3 ]] || builds="$3"
     jq -c --argjson results "$2" '.jobs as $jobs | $results | to_entries
         | map(select(.value != "skipped") | {name: $jobs[.key].name, conclusion: .value, databaseId: 1})' \
         "$BATS_TEST_TMPDIR/workflow.json" > "$GH_STORE/jobs.json"
-    export GITHUB_WORKSPACE="$PWD" GITHUB_RUN_ID=77 GITHUB_SERVER_URL=https://github.com GITHUB_EVENT_NAME=push \
+    export GITHUB_WORKSPACE="$PWD" GITHUB_RUN_ID=77 GITHUB_SERVER_URL=https://github.com GITHUB_EVENT_NAME="${EVENT:-push}" \
         GITHUB_REF_NAME=master GITHUB_REPOSITORY=me/repo GITHUB_SHA
     GITHUB_SHA=$(git rev-parse HEAD)
     output=
@@ -1307,13 +1307,19 @@ _end_of_run() {
         rm -rf "$BATS_TEST_TMPDIR/temp"
         mkdir "$BATS_TEST_TMPDIR/temp"
         context=$(jq -c --arg job "$job" --argjson results "$2" --arg containers "$1" --arg sha "$GITHUB_SHA" \
-            --arg builds "$builds" --argjson published "$published" '{secrets: {GITHUB_TOKEN: "token"}, inputs: {},
-            github: {event_name: "push", ref: "refs/heads/master", ref_name: "master", repository: "me/repo", sha: $sha, run_id: "77",
+            --arg builds "$builds" --argjson published "$published" --arg event "$GITHUB_EVENT_NAME" '{status: "success", secrets: {GITHUB_TOKEN: "token"}, inputs: {},
+            github: {event_name: $event, ref: "refs/heads/master", ref_name: "master", repository: "me/repo", sha: $sha, run_id: "77",
                 server_url: "https://github.com", event: {head_commit: {message: "chore: something"}}},
             needs: (.jobs[$job].needs | map({(.): {result: ($results[.] // "skipped"), outputs: {}}}) | add
                 | ."detect-containers" = {result: "success", outputs: {containers: $containers, count: "1", bake_builds: $builds}}
                 | if has("publish-coverage-checkpoint") then ."publish-coverage-checkpoint" = $published else . end)}' \
             "$BATS_TEST_TMPDIR/workflow.json")
+        starts=$(python3 "$TESTS_DIR/gha_expression.py" if \
+            "$(jq -r --arg job "$job" '.jobs[$job].if' "$BATS_TEST_TMPDIR/workflow.json")" <<< "$context") || return 1
+        if [[ "$starts" == false ]]; then
+            published='{"result":"skipped","outputs":{}}' ISSUE_MODE=''
+            continue
+        fi
         result=$(jq -cn --argjson context "$context" --arg at "$BATS_TEST_TMPDIR" \
             '{context: $context, artifacts: "\($at)/artifacts", temp: "\($at)/temp"}' \
             | python3 "$TESTS_DIR/gha_job.py" "$BATS_TEST_TMPDIR/workflow.json" "$job" 2> "$BATS_TEST_TMPDIR/log") \
@@ -1455,6 +1461,20 @@ EOF
     [ "$(_left)" = '77 vector' ]
     [ "$ISSUE_MODE" = per-container ]
     [ "$(issues 'map("\(.number) \(.state)") | join(" ")')" = '4 closed 3 closed' ]
+}
+
+@test "a green run started by hand on master writes no checkpoint and closes the general issue" {
+    local arch
+    _setup_end debian
+    _issue_of debian 4
+    _general_issue 3
+    for arch in amd64 arm64 manifest; do
+        _result debian new "$arch" success
+    done
+    EVENT=workflow_dispatch _end_of_run '["debian"]' "$GREEN"
+    [ "$(_left)" = '1 debian' ]
+    [ "$ISSUE_MODE" = '' ]
+    [ "$(issues 'map("\(.number) \(.state)") | join(" ")')" = '4 open 3 closed' ]
 }
 
 @test "a run without a bake image keeps only the containers that failed" {

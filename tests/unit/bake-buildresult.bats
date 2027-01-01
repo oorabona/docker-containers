@@ -562,18 +562,22 @@ MERGE_STEP="Canonical GHCR manifest merge (strict, fail-closed)"
 _run_plan_step() {
     local job="$1" step="$2" builds="$3" scopes="$4" resolver definition
     local -a step_env=()
-    local FINAL_BUILDS="${FINAL_BUILDS:-[]}"
+    local FINAL_BUILDS="${FINAL_BUILDS:-[]}" dry_run
+    # The workflow gives DRY_RUN to its jobs, from the input of the run.
+    dry_run=$(yq -o=json '.env' "${PROJECT_ROOT}/.github/workflows/auto-build.yaml" \
+        | jq -c --argjson input "${STEP_DRY_RUN:-false}" '{text: .DRY_RUN, context: {inputs: {dry_run: $input}}}' \
+        | python3 "${TESTS_DIR}/gha_expression.py" render) || return 96
     resolver=$(_workflow_step "$job" "Resolve bake container names")
     definition=$(_workflow_step "$job" "$step")
     [[ -n "$resolver" && -n "$definition" ]] || return 90
     # The step must run after a merge that had this outcome.
-    [[ "$(jq -cn --arg outcome "${STEP_MERGE_OUTCOME:-success}" --arg dry_run "${STEP_DRY_RUN:-false}" \
+    [[ "$(jq -cn --arg outcome "${STEP_MERGE_OUTCOME:-success}" --arg dry_run "$dry_run" \
         '{status: $outcome, env: {DRY_RUN: $dry_run}, steps: {"bake-merge-step": {outcome: $outcome}}}' \
         | _condition "$(jq -r '.if // ""' <<< "$definition")")" == true ]] || return 94
     mkdir -p runner
     export CONTAINER_SCOPES="$scopes" GITHUB_OUTPUT=outputs RUNNER_TEMP="$PWD/runner" \
         BUILD_ALL_RETAINED="${ALL_RETAINED:-true}" \
-        DRY_RUN="${STEP_DRY_RUN:-false}" DOCKER_NO_CACHE=false
+        DRY_RUN="$dry_run" DOCKER_NO_CACHE=false
     : > outputs
     _step_env "$resolver" '{}' || return 91
     mapfile -d '' -t step_env < step-env

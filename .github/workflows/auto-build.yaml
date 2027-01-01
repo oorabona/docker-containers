@@ -4530,7 +4530,8 @@ jobs:
         # This ONLY ever matches the generic title issue — it cannot close per-container
         # dep:<c> issues (different labels/title).  Therefore any all-green master run
         # closes it, except one that a newer run has overtaken (issue_mode=deferred):
-        # the issue may be about the newer run.
+        # the issue may be about the newer run. The checkpoint of the run decides that,
+        # and a re-run of this job alone keeps its decision.
         # continue-on-error: closing a stale issue is non-critical.
         continue-on-error: true
         if: >-

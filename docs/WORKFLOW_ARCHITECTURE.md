@@ -130,9 +130,9 @@ detect-containers ──▶ bake-plan ──▶ bake-build-amd64 ──┬──
 Each bake build makes up to three attempts, and an attempt goes on with the other images when one fails.
 In a pull request, an attempt stops at its first failure, and nothing is pushed.
 The job is red if its last attempt failed. Outside pull requests and dry runs, it is also red if an image
-has no valid digest, its log names the images that were not built and pushed. In
-those runs, once both build jobs have ended, green or red, the others go on to the tests and the checks
-described below. An image built on one that failed does not build either.
+has no valid digest. Its log then names the images that were not built and pushed. In those runs, once
+both build jobs have ended, green or red, the other images go on to the tests and the checks described
+below. An image built on one that failed does not build either.
 
 On amd64, a build record or a package list that cannot be made or sent gives a warning that names the image.
 It changes neither the colour of the job nor what is tested and published.
@@ -146,11 +146,11 @@ After a push to master, such a run then does this:
 - every container of the run stays in the list to build again at the next push that builds images;
 - the general issue "Auto Build Failed" is opened or commented, and no issue of a container is closed.
 
-When a newer run has overtaken it, it changes neither the list nor the issues.
+When its checkpoint sees that a newer run has overtaken it, the run changes neither the list nor the issues.
 
 A container has its own issue when a result of the run says that one of its images was not built or not
 published. The issue links to the run and does not say why: read the log. It is closed by the push to master that
-takes the container off the list. The general issue covers a failure that no result ties to a container.
+takes the container off the list.
 
 #### Tests before publication (bake images)
 
@@ -167,7 +167,7 @@ What to do when an image is not published:
 
 | Message | Action |
 |---------|--------|
-| `<image> failed its test`, `could not pull` | Read the log of `Test images (<arch>)`. For a passing problem, choose "Re-run failed jobs": a green build job does not run again. Otherwise fix the image |
+| `<image> failed its test`, `could not pull` | Read the log of `Test images (<arch>)`. For a passing problem, choose "Re-run failed jobs": jobs that are green and depend on no failed job do not run again. Otherwise fix the image |
 | `<image> … was not built and pushed with a valid digest` | Read the log of the build step of `Bake build (<arch>)`. For a passing problem, choose "Re-run failed jobs". Otherwise fix the image |
 | `no usable entry in the list of tested images of <arch>` | Read the logs of `Bake build (<arch>)` and `Test images (<arch>)`. If both are green and name the image, start a new run |
 | `The bake plan of this run cannot be read` | Start a new run: the plan is kept for one day |
