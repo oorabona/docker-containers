@@ -49,6 +49,9 @@ skipped true !cancelled() false
 skipped false failure() false
 failure false failure() true
 EOF
+    # A single job can be named without a list.
+    [ "$(python3 tests/gha_expression.py starts '{"needs": "build", "if": "success()"}' \
+        <<< '{"needs":{"build":{"result":"success"},"b":{"result":"failure"}}}')" = true ]
 }
 
 @test "the image test jobs start for a build that publishes, and only then" {
@@ -251,17 +254,22 @@ BAKE_JOBS="bake-plan bake-build-amd64 bake-build-arm64 bake-test bake-trivy test
 MATRIX_JOBS="build-and-push create-manifest"
 
 # _selected <context>: the result of the job that computes the lists, then each list
-# that the job gives, a cell being <container>:<tag>.
+# that the job gives. A cell that is, whole, one of the detection is <container>:<tag>,
+# and any other is printed whole.
 _selected() {
-    play_job select-builds "$1" | jq -r '[.result, (.outputs | (.bake_builds, .matrix_builds, .bake_final_builds)
-        | if . then fromjson | map(if type == "object" then "\(.container):\(.tag)" else . end) | join(" ") else "absent" end)] | join(" | ")'
+    play_job select-builds "$1" | jq -r --argjson context "$1" '($context.needs."detect-containers".outputs
+            | (.bake_builds, .matrix_builds) |= fromjson) as $detected
+        | def cells($given): map(. as $cell | if any($given[]; . == $cell) and .version then "\(.container):\(.tag)" else tojson end);
+        [.result, (.outputs | map_values(fromjson)
+            | (.bake_builds | cells($detected.bake_builds)), (.matrix_builds | cells($detected.matrix_builds)), .bake_final_builds
+            | join(" "))] | join(" | ")'
 }
 
 @test "a failed or cancelled extension job takes the containers that have extensions off the three lists, and nothing else" {
     local job result
     # Two images of PostgreSQL in each list of cells.
-    local two='.needs."detect-containers".outputs |= (.bake_builds |= (fromjson + [{container: "postgres", tag: "18-vector"}] | tojson)
-        | .matrix_builds |= (fromjson + [{container: "postgres", tag: "17-vector"}] | tojson))'
+    local two='.needs."detect-containers".outputs |= (.bake_builds |= (fromjson + [{container: "postgres", tag: "18-vector", version: "18"}] | tojson)
+        | .matrix_builds |= (fromjson + [{container: "postgres", tag: "17-vector", version: "17"}] | tojson))'
     [ "$(_selected "$(run_context "$two")")" = \
         'success | openresty:new postgres:18 postgres:18-vector | openresty:old postgres:17 github-runner:3-windows-ltsc2022 postgres:17-vector | postgres' ]
     for job in plan-extension-legs build-extensions merge-extension-manifests; do
@@ -278,7 +286,7 @@ _selected() {
 @test "the containers taken off the lists are those that the detection gives, and the other cells keep every character" {
     local cell given
     # A literal substitution, quotes, an encoded line break and a marker.
-    cell=$(jq -cn '{container: "app", tag: "1", note: "$(touch ran) `touch ran` \"a\" \u0027b\u0027\nbake_builds=[] %0A<<EOF"}')
+    cell=$(jq -cn '{container: "app", tag: "1", version: "1", note: "$(touch ran) `touch ran` \"a\" \u0027b\u0027\nbake_builds=[] %0A<<EOF"}')
     cd "$TEST_TEMP_DIR"
     given=$(play_job select-builds "$(run_context "$EXTENSION_FAILED" | jq -c --argjson cell "$cell" '
         .needs."detect-containers".outputs += {extension_builds: "[\"search\",\"graph db\"]", bake_final_builds: "[\"search\",\"postgres\",\"graph db\"]",
@@ -346,30 +354,60 @@ _read_by() {
         <<< "$WORKFLOW" | python3 tests/gha_expression.py render
 }
 
-# _given_by <job> <context>: the images of the matrix of the job, and what its variables
-# say of the images, each value once.
+# _given_by <job> <context>: the images of the matrix of the job, and what the variables
+# of each of its steps say of the images, one per line.
 _given_by() {
     jq -c --arg job "$1" --argjson context "$(own_needs "$1" "$2")" '.jobs[$job] | {context: $context,
-        text: ([(.strategy.matrix.build | strings | "matrix \(.)"), (.env, .steps[]?.env | objects | to_entries[]
-            | select(.key | IN("BAKE_BUILDS_JSON", "BAKE_FINAL_BUILDS", "BAKE_GENERATE_FINAL_BUILD")) | "\(.key) \(.value)")] | join("\n"))}' \
-        <<< "$WORKFLOW" | python3 tests/gha_expression.py render | LC_ALL=C sort -u | paste -sd'|'
+        text: ([(.strategy.matrix.build | strings | "matrix: \(.)"), (.steps[] | .name as $step | .env // {} | to_entries[]
+            | select(.key | IN("BAKE_BUILDS_JSON", "BAKE_FINAL_BUILDS", "BAKE_GENERATE_FINAL_BUILD")) | "\($step): \(.key) \(.value)")] | join("\n"))}' \
+        <<< "$WORKFLOW" | python3 tests/gha_expression.py render
 }
 
-@test "each job of the images has the images of its list in its matrix and in all its steps" {
-    local job expected context
+@test "each job of the images has the images of its list in its matrix and in each of its steps" {
+    local job context
     context=$(run_context '.needs."select-builds" = {result: "success", outputs: {bake_builds: "[\"b\"]", matrix_builds: "[\"m\"]", bake_final_builds: "[\"f\"]"}}')
-    while read -r job expected; do
-        [ "$(_given_by "$job" "$context")" = "$expected" ] || { echo "$job: $(_given_by "$job" "$context")"; return 1; }
-    done <<'EOF'
-build-and-push matrix ["m"]
-create-manifest matrix ["m"]
-bake-plan BAKE_BUILDS_JSON ["b"]|BAKE_FINAL_BUILDS ["f"]
-bake-build-amd64 BAKE_BUILDS_JSON ["b"]|BAKE_FINAL_BUILDS ["f"]|BAKE_GENERATE_FINAL_BUILD true
-bake-build-arm64 BAKE_BUILDS_JSON ["b"]|BAKE_FINAL_BUILDS ["f"]|BAKE_GENERATE_FINAL_BUILD true
-bake-test matrix ["b"]
-bake-trivy matrix ["b"]
-bake-merge BAKE_BUILDS_JSON ["b"]|BAKE_FINAL_BUILDS ["f"]|BAKE_GENERATE_FINAL_BUILD true
-bake-attest matrix ["b"]
+    for job in $BAKE_JOBS $MATRIX_JOBS; do
+        echo "== $job"
+        _given_by "$job" "$context" || return 1
+    done > "$TEST_TEMP_DIR/given"
+    diff - "$TEST_TEMP_DIR/given" <<'EOF'
+== bake-plan
+Resolve bake container names: BAKE_BUILDS_JSON ["b"]
+Compute bake lineage plan: BAKE_BUILDS_JSON ["b"]
+Compute bake lineage plan: BAKE_FINAL_BUILDS ["f"]
+== bake-build-amd64
+Resolve bake container names: BAKE_BUILDS_JSON ["b"]
+Resolve github-runner version from bake set: BAKE_BUILDS_JSON ["b"]
+Prepare build contexts (github-runner agent cache): BAKE_BUILDS_JSON ["b"]
+Generate bake HCL and build (amd64): BAKE_FINAL_BUILDS ["f"]
+Emit build-result artifacts (amd64): BAKE_GENERATE_FINAL_BUILD true
+== bake-build-arm64
+Resolve bake container names: BAKE_BUILDS_JSON ["b"]
+Resolve github-runner version from bake set: BAKE_BUILDS_JSON ["b"]
+Prepare build contexts (github-runner agent cache): BAKE_BUILDS_JSON ["b"]
+Generate bake HCL and build (arm64): BAKE_FINAL_BUILDS ["f"]
+Emit build-result artifacts (arm64): BAKE_GENERATE_FINAL_BUILD true
+== bake-test
+matrix: ["b"]
+== bake-trivy
+matrix: ["b"]
+== test-images-amd64
+
+== test-images-arm64
+
+== bake-merge
+Resolve bake container names: BAKE_BUILDS_JSON ["b"]
+Canonical GHCR manifest merge (strict, fail-closed): BAKE_BUILDS_JSON ["b"]
+Canonical GHCR manifest merge (strict, fail-closed): BAKE_FINAL_BUILDS ["f"]
+Best-effort DockerHub mirror (bake): BAKE_BUILDS_JSON ["b"]
+Best-effort DockerHub mirror (bake): BAKE_GENERATE_FINAL_BUILD true
+Emit manifest build-result artifacts (bake): BAKE_FINAL_BUILDS ["f"]
+== bake-attest
+matrix: ["b"]
+== build-and-push
+matrix: ["m"]
+== create-manifest
+matrix: ["m"]
 EOF
 }
 

@@ -1584,6 +1584,7 @@ _postgres_issue() {
     # These two are a failure of openresty, which its issue receives.
     OPENRESTY_ISSUE='open 1' _extensions_end "$(jq -c '. + {"plan-extension-legs": "success", "build-extensions": "failure", "test-images-amd64": "failure",
         "bake-merge": "failure"}' <<< "$GREEN")"
+    [ "$(_postgres_issue)" = '' ]
 }
 
 @test "after a failed or cancelled extension merge every container stays to be built again, also PostgreSQL with green builds" {
@@ -1602,10 +1603,14 @@ _postgres_issue() {
 }
 
 @test "after a run whose lists were not computed every container stays to be built again" {
-    local result
+    local result extensions
+    # The records of openresty are those of an earlier attempt.
     for result in failure cancelled skipped; do
-        _setup_end openresty tor
-        _extensions_end "{\"select-builds\":\"$result\"}" ''
+        for extensions in skipped success; do
+            _setup_end openresty tor
+            _extensions_end "{\"select-builds\":\"$result\",\"plan-extension-legs\":\"$extensions\",
+                \"build-extensions\":\"$extensions\",\"merge-extension-manifests\":\"$extensions\"}" ''
+        done
     done
 }
 

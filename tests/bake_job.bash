@@ -325,7 +325,7 @@ played_workflow() {
 # own_needs <job> <context>: the context as this job sees it: on GitHub, a job sees
 # only the jobs of its own `needs`.
 own_needs() {
-    jq -c --slurpfile workflow "$(played_workflow)" --arg job "$1" '($workflow[0].jobs[$job].needs // []) as $needs
+    jq -c --slurpfile workflow "$(played_workflow)" --arg job "$1" '([$workflow[0].jobs[$job].needs // []] | flatten) as $needs
         | .needs |= with_entries(select(.key as $key | $needs | index($key)))' <<< "$2"
 }
 

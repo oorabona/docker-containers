@@ -193,28 +193,33 @@ _calls_for() {
 # The matrix path: the job of the lists, then build-and-push with the steps of the
 # build-container action, create-manifest and the copy to Docker Hub, as the workflow
 # writes them, for each image of their matrix. WRITES has what reaches a registry:
-# "push <image>", "tag <image> <sources>" and "copy <source> <target>".
+# "push <image>", "tag <image> <sources>" and "copy <source> <target>". REGISTRY has the
+# images that were pushed: a tag is refused when one of its sources is not there.
 # ---------------------------------------------------------------------------
 _matrix_checkout() {
     WRITES="$TEST_TEMP_DIR/writes"
     : > "$WRITES"
-    export WRITES
+    REGISTRY="$TEST_TEMP_DIR/registry"
+    : > "$REGISTRY"
+    export WRITES REGISTRY
     mkdir -p "$TEST_TEMP_DIR/checkout"
     cd "$TEST_TEMP_DIR/checkout" || return 1
     cp -r "$PROJECT_ROOT"/{helpers,scripts,openresty,postgres,github-runner} .
     printf '%s\n' '#!/bin/sh' 'echo "make $*"' > make
-    # The image of each build is in the local store, and every source exists.
+    # The image of each build is in the local store.
     cat > "$TEST_TEMP_DIR/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2 $3" in
     push*)
         echo "push $2" >> "$WRITES"
+        echo "$2" >> "$REGISTRY"
         echo "digest: sha256:$(printf 'a%.0s' {1..64}) size: 1"
         ;;
     "buildx imagetools create")
         shift 3
         targets=()
         while [[ "$1" == -t || "$1" == --tag ]]; do targets+=("$2"); shift 2; done
+        for source in "$@"; do grep -qxF -- "$source" "$REGISTRY" || { echo "$source: not found" >&2; exit 1; }; done
         for target in "${targets[@]}"; do echo "tag $target $*" >> "$WRITES"; done
         ;;
 esac
@@ -243,9 +248,10 @@ _cells_of() {
 # _play <context> [<job>...]: runs these jobs, or the three of the path, once the lists
 # are computed, unless the context has them, for each cell that their matrix gives.
 # PLAYED has the result of each: "skipped" when its condition, which GitHub reads before
-# the matrix, does not hold, and "failure" when it starts without a cell.
+# the matrix, does not hold, and "failure" when it starts without a cell. The steps
+# named in FAILED_STEPS, a JSON list, fail.
 _play() {
-    local context job cell result given cells
+    local context job cell result given cells machine
     context="$1"
     jq -e '.needs | has("select-builds")' <<< "$context" > /dev/null || context=$(with_lists "$context") || return 1
     shift
@@ -261,9 +267,12 @@ _play() {
         fi
         while read -r cell; do
             [[ -n "$cell" ]] || continue
-            given=$(play_job "$job" "$(jq -c --argjson cell "$cell" '.matrix = $cell
-                | .runner.os = (if $cell.build.os == "windows" then "Windows" else "Linux" end)' <<< "$context")" \
-                '.inside = ["build-container"] | .prepared = ["Install yq (Windows)", "Set up Docker Buildx (Windows)", "Flatten image layers",
+            # The system is the one of the machine that the job asks for.
+            machine=$(jq -c --arg job "$job" --argjson cell "$cell" '{text: .jobs[$job]."runs-on", context: {matrix: $cell}}' \
+                "$(played_workflow)" | python3 "$TESTS_DIR/gha_expression.py" render) || return 1
+            given=$(play_job "$job" "$(jq -c --argjson cell "$cell" --arg machine "$machine" '.matrix = $cell
+                | .runner.os = (if $machine | startswith("windows") then "Windows" else "Linux" end)' <<< "$context")" \
+                ".fail = ${FAILED_STEPS:-[]} | "'.inside = ["build-container"] | .prepared = ["Install yq (Windows)", "Set up Docker Buildx (Windows)", "Flatten image layers",
                     "Generate SBOM", "Generate SBOM (Windows)"]') || return 1
             [[ "$(jq -r .result <<< "$given")" == success ]] || result=failure
         done <<< "$cells"
@@ -294,6 +303,7 @@ WINDOWS_GHCR="ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-runn
     _matrix_checkout
     for change in "$EXTENSION_FAILED" "$MERGE_FAILED" "$MERGE_CANCELLED"; do
         : > "$WRITES"
+        : > "$REGISTRY"
         _play "$(run_context "$change")"
         [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
         [ "$(_written)" = "$WINDOWS $OPENRESTY $WINDOWS_GHCR $OPENRESTY_GHCR" ]
@@ -375,7 +385,8 @@ FROM_MANIFEST+=" ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-r
         run=".github += {run_attempt: \"$attempt\", ref: \"refs/$ref\"}"
         # The repository does not answer.
         [[ "$at" != NONE ]] || run+=' | .github.server_url = "file:///nowhere"'
-        # The whole path, then create-manifest alone after a build that was green.
+        # The whole path, then create-manifest alone after a build that was green: the first
+        # line pushes its images.
         for jobs in 'build-and-push create-manifest' create-manifest; do
             : > "$WRITES"
             rm -f "$TEST_TEMP_DIR/play-log"
@@ -401,6 +412,43 @@ FROM_MANIFEST+=" ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-r
 2 tags/v1 OTHER moved
 1 heads/main OTHER published
 EOF
+}
+
+@test "matrix: a re-run that fails at its checkout writes nothing and says when to start a new run" {
+    local attempt failed event played written count change
+    local message='^::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run.$'
+    _matrix_checkout
+    _origin
+    git -C "$ORIGIN" update-ref refs/heads/master "$RUN_SHA"
+    while read -r attempt failed event played count; do
+        change="$ON_ORIGIN | .github.run_attempt = \"$attempt\""
+        case "$event" in
+            pull_request) change+=' | .github.event_name = "pull_request"' ;;
+            dry-run) change+=' | .github.event_name = "workflow_dispatch" | .inputs.dry_run = true' ;;
+        esac
+        : > "$WRITES"
+        rm -f "$TEST_TEMP_DIR/play-log"
+        FAILED_STEPS="${failed/_/ }" _play "$(run_context "$EXTENSION_FAILED | $change")" build-and-push create-manifest
+        [ "$PLAYED" = "${played/,/ }" ]
+        written=$([[ "$failed$event" != '[]push' ]] || echo "$PUSHED")
+        [ "$(_pushed)" = "$written" ]
+        [[ -n "$written" ]] || [ ! -s "$WRITES" ]
+        [ "$(grep -c "$message" "$TEST_TEMP_DIR/play-log")" -eq "$count" ]
+    done <<'EOF'
+2 ["Checkout_repository"] push build-and-push=failure,create-manifest=failure 5
+1 ["Checkout_repository"] push build-and-push=failure,create-manifest=failure 0
+2 [] push build-and-push=success,create-manifest=success 0
+2 ["Checkout_repository"] pull_request build-and-push=failure,create-manifest=skipped 0
+2 ["Checkout_repository"] dry-run build-and-push=failure,create-manifest=skipped 0
+EOF
+    # create-manifest alone, after a build that was green.
+    : > "$WRITES"
+    rm -f "$TEST_TEMP_DIR/play-log"
+    FAILED_STEPS='["Checkout repository"]' _play "$(run_context "$ON_ORIGIN"' | .github.run_attempt = "2"
+        | .needs."build-and-push" = {result: "success", outputs: {}}')" create-manifest
+    [ "$PLAYED" = 'create-manifest=failure' ]
+    [ ! -s "$WRITES" ]
+    [ "$(grep -c "$message" "$TEST_TEMP_DIR/play-log")" -eq 3 ]
 }
 
 @test "matrix: a pull request and a dry run that are run again do not read the branch" {

@@ -1352,7 +1352,16 @@ jobs:
 
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The checkout of a Git tag that moved or was deleted fails: the next check is not
+      # reached. The checkout can also fail for another reason.
+      - name: Say what to do when the checkout of a re-run fails
+        if: failure() && steps.checkout.outcome == 'failure' && github.run_attempt > 1 && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          echo "::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run."
 
       # A re-run keeps the commit of its first attempt. This job reads its branch or tag
       # once, here, and stops before it writes to a registry when it points to another
@@ -1795,7 +1804,16 @@ jobs:
         build: ${{ fromJson(needs.select-builds.outputs.matrix_builds) }}
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The checkout of a Git tag that moved or was deleted fails: the next check is not
+      # reached. The checkout can also fail for another reason.
+      - name: Say what to do when the checkout of a re-run fails
+        if: failure() && steps.checkout.outcome == 'failure' && github.run_attempt > 1
+        shell: bash
+        run: |
+          echo "::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run."
 
       # A re-run keeps the commit of its first attempt. This job reads its branch or tag
       # once, here, and stops before it writes to a registry when it points to another

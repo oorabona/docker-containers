@@ -194,7 +194,9 @@ def condition(text, context):
 def before_job(job, context):
     """What the condition of a job reads: the jobs of its `needs` only, and a status.
     After a skipped job, neither success() nor failure() holds."""
-    needs = {name: given for name, given in context["needs"].items() if name in job.get("needs", [])}
+    declared = job.get("needs", [])
+    declared = [declared] if isinstance(declared, str) else declared
+    needs = {name: given for name, given in context["needs"].items() if name in declared}
     results = [given["result"] for given in needs.values()]
     status = "cancelled" if context.get("cancelled") else "failure" if "failure" in results \
         else "success" if all(result == "success" for result in results) else "skipped"
