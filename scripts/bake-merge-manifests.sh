@@ -116,30 +116,22 @@ _emit_published_tags() {
 # Prints the digest that passed its test for a cell on one architecture. Fails,
 # saying what to do, unless the list has exactly one well-formed entry for it.
 _tested_digest() {
-    local arch="$1" container="$2" tag="$3" list entries digest
-    local job="Test images (${arch})"
+    local arch="$1" container="$2" tag="$3" list digest
     case "$arch" in
         amd64) list="${BAKE_TESTED_AMD64:-}" ;;
         arm64) list="${BAKE_TESTED_ARM64:-}" ;;
     esac
-    if ! entries=$(jq -ces --arg container "$container" --arg tag "$tag" '
+    # One valid entry for this image, in one array: an absent list, an image that is
+    # not in it and an entry that cannot be used are refused alike.
+    if ! digest=$(jq -ers --arg container "$container" --arg tag "$tag" '
             if length == 1 and (.[0] | type == "array") then .[0] else error("not one array") end
             | map(select(type == "object" and .container == $container and .tag == $tag))
-        ' <<< "$list" 2>/dev/null); then
-        printf '::error::%s:%s refused: the list of tested images from the job "%s" is not usable. Run that job again.\n' \
-            "$container" "$tag" "$job" >&2
-        return 1
-    fi
-    if [[ "$entries" == "[]" ]]; then
-        printf '::error::%s:%s refused: not in the list of images that passed the job "%s". Run that job again; if its log does not list the image, its build gave no valid digest: start a new run.\n' \
-            "$container" "$tag" "$job" >&2
-        return 1
-    fi
-    if ! digest=$(jq -er 'if length == 1 then .[0] else empty end
+            | if length == 1 then .[0] else empty end
             | select(all(.version, .variant, .flavor, .digest; type == "string") and .version != "")
-            | .digest | select(test("\\Asha256:[a-f0-9]{64}\\z"))' <<< "$entries"); then
-        printf '::error::%s:%s refused: the job "%s" gave several entries or a malformed one for it. Start a new run.\n' \
-            "$container" "$tag" "$job" >&2
+            | .digest | select(test("\\Asha256:[a-f0-9]{64}\\z"))
+        ' <<< "$list" 2>/dev/null); then
+        printf '::error::%s:%s refused: no usable entry in the list of tested images of %s. See the logs of the jobs "Bake build (%s)" and "Test images (%s)".\n' \
+            "$container" "$tag" "$arch" "$arch" "$arch" >&2
         return 1
     fi
     printf '%s\n' "$digest"
@@ -152,7 +144,8 @@ _read_tag_digest() {
     jq -er '.digest | strings | select(test("\\Asha256:[a-f0-9]{64}\\z"))' <<< "$answer"
 }
 
-# Refuses a cell whose architecture tag moved since the test: a newer build exists.
+# Refuses a cell whose architecture tag names another digest than the tested one when
+# it is read here. A tag that moves later is not seen.
 _require_tag_at_digest() {
     local cell="$1" ref="$2" expected="$3" current
     if ! current=$(retry_with_backoff 3 5 _read_tag_digest "$ref"); then

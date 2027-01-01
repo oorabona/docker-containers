@@ -5,7 +5,12 @@
 # Detection: commit subject, PR title, PR labels, or branch ref are matched against
 # upstream-monitor conventions to identify the affected container and bump kind.
 #
-# Called by auto-build.yaml after a failed build run.
+# Called by auto-build.yaml after a failed build run. The other modes:
+#   --mode failure --container C   open or comment the issue of container C
+#   --mode generic                 open or comment the general "Auto Build Failed" issue
+#   --mode recovery                comment and close that general issue
+#   --mode recovery --container C  comment and close the issue of container C
+#
 # All inputs are provided via environment variables listed in the "Required env vars" block.
 #
 # Exit codes:
@@ -14,8 +19,9 @@
 #        (including no dep bump detected)
 #   2  — missing required env var
 #   3  — gh CLI / issue-operation failure (create failed, comment failed, number unparseable)
-#        Callers: rc=1 → "no dep-bump" (info); rc=3 → "gh op failed" (warning); neither
+#        Without --mode: rc=1 → "no dep-bump" (info); rc=3 → "gh op failed" (warning); neither
 #        gates the generic issue — that is decided solely by issue_mode from the checkpoint job.
+#        With --mode generic: rc=3 → the general issue was neither opened nor commented.
 
 set -euo pipefail
 
@@ -46,11 +52,6 @@ PR_BODY="${PR_BODY:-}"
 PR_LABELS="${PR_LABELS:-}"
 FAILED_JOBS_JSON="${FAILED_JOBS_JSON:-}"
 TIMED_OUT_JOBS_JSON="${TIMED_OUT_JOBS_JSON:-}"
-# Optional one-line root-cause note (helpers/coverage-checkpoint-utils.sh
-# failure_cause_note). It ends up in a markdown issue body, so keep only a
-# conservative charset: no links, mentions, HTML, code fences or newlines.
-# No "/" (so no "scheme://" autolink) and "www." is defused for the same reason.
-FAILURE_CAUSE_NOTE="$(printf '%s' "${FAILURE_CAUSE_NOTE:-}" | tr -c "A-Za-z0-9 _.,:;()'-" '?' | sed -E 's/[Ww][Ww][Ww]\./www_/g' | cut -c1-600)"
 DRY_RUN="${DRY_RUN:-false}"
 
 # Version-drift issues and their retraction comments carry stable markers.
@@ -352,15 +353,6 @@ build_issue_body() {
         failing_jobs_section="## Failing jobs
 
 (failure detail not provided)"
-    fi
-
-    # Root cause, when the bake log attributed it (otherwise the section is empty)
-    if [[ -n "$FAILURE_CAUSE_NOTE" ]]; then
-        failing_jobs_section+="
-
-## Likely cause
-
-${FAILURE_CAUSE_NOTE}"
     fi
 
     # Timed-out jobs: GitHub reports them as cancelled, so they are not in the
@@ -674,44 +666,85 @@ VDRIFT_COMMENT
 # ---------------------------------------------------------------------------
 # find_open_generic_build_failure_issue
 #
-# Finds the open generic "Auto Build Failed" issue (labels: build-failure,
-# automation, title contains "Auto Build Failed").
-# Only matches bot-managed issues (requires BOTH build-failure AND automation
-# labels) to avoid closing manually-tracked issues.
-# Prints the issue number on stdout, or empty string if none found.
-# Returns 0 on success (including "not found"), 1 on gh CLI error.
+# Prints the number of the open generic "Auto Build Failed" issue: the oldest one
+# with the labels build-failure and automation and this title, with or without the
+# date that open_generic_build_failure_issue adds. Prints nothing when there is none.
+# Opening, commenting and closing all use this search.
+# The issues of the containers carry the same labels: every page is read.
+# Returns 1, with a warning, when the search could not reach the end.
 # ---------------------------------------------------------------------------
 find_open_generic_build_failure_issue() {
-    local search_stdout
-    # Capture stdout and stderr separately so gh warnings cannot corrupt the
-    # JSON that jq will parse.  Finding 4: do NOT merge stderr into stdout.
-    # Use if-! pattern: under set -euo pipefail, bare `x=$(cmd); rc=$?` aborts
-    # on gh failure before the rc check is ever reached (dead code).
-    local stderr_tmp
-    stderr_tmp="$(mktemp)"
-    if ! search_stdout=$(run_gh issue list \
-            --repo "$GITHUB_REPOSITORY" \
-            --label "build-failure" \
-            --label "automation" \
-            --state open \
-            --limit 5 \
-            --json title,number 2>"$stderr_tmp"); then
-        # Log the captured stderr for diagnostics
-        if [[ -s "$stderr_tmp" ]]; then
-            printf '::warning::find_open_generic_build_failure_issue: gh issue list failed: %s\n' \
-                "$(_escape_gha_command "$(cat "$stderr_tmp")")" >&2
-        else
-            printf '::warning::find_open_generic_build_failure_issue: gh issue list failed\n' >&2
-        fi
-        rm -f "$stderr_tmp"
+    local issues
+    if ! issues=$(retry_with_backoff 3 5 _list_build_failure_issues); then
+        printf '::warning::find_open_generic_build_failure_issue: the open issues could not be read\n' >&2
         return 1
     fi
-    rm -f "$stderr_tmp"
+    jq -r 'map(select(.title | test("\\AAuto Build Failed( - [0-9]{4}-[0-9]{2}-[0-9]{2})?\\z")) | .number) | min // empty' <<< "$issues"
+}
 
-    printf '%s' "$search_stdout" \
-        | jq -r '.[] | select(.title | contains("Auto Build Failed")) | .number' \
-        | head -1 \
-        || true
+# One attempt, in one JSON array. It prints nothing when a page is missing.
+_list_build_failure_issues() {
+    local pages
+    pages=$(gh api --paginate \
+        "repos/${GITHUB_REPOSITORY}/issues?state=open&labels=build-failure,automation&per_page=100") || return 1
+    jq -ces 'if length > 0 and all(type == "array") then add | map(select(.pull_request == null))
+        else error("not a list of issues") end' <<< "$pages"
+}
+
+# ---------------------------------------------------------------------------
+# open_generic_build_failure_issue
+#
+# Comments on the open generic issue, or opens it. When the search fails, it opens
+# nothing, since an issue may exist already, and returns 3 like a failed write.
+# ---------------------------------------------------------------------------
+open_generic_build_failure_issue() {
+    local existing body
+    local run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+    if [[ "$DRY_RUN" == "true" ]]; then
+        log_info "[DRY_RUN] Would open or comment the 'Auto Build Failed' issue for run ${GITHUB_RUN_ID}"
+        return 0
+    fi
+    if ! existing=$(find_open_generic_build_failure_issue); then
+        printf '::error::The build failure has no general issue: whether one is open could not be read.\n' >&2
+        return 3
+    fi
+    if [[ -n "$existing" ]]; then
+        log_info "Adding comment to existing generic issue #${existing}"
+        body="## Another run that did not end green
+
+**Run:** [${GITHUB_RUN_ID}](${run_url})
+**Trigger:** \`${GITHUB_EVENT_NAME}\`
+**Ref:** \`${GITHUB_REF_NAME}\`
+**Time:** $(date -u +'%Y-%m-%d %H:%M UTC')"
+        gh issue comment --repo "$GITHUB_REPOSITORY" "$existing" --body "$body" || return 3
+        return 0
+    fi
+    log_info "Creating generic build failure issue"
+    body="## The auto-build workflow did not end green
+
+Some images may not be published.
+
+| Property | Value |
+|----------|-------|
+| **Run** | [${GITHUB_RUN_ID}](${run_url}) |
+| **Trigger** | \`${GITHUB_EVENT_NAME}\` |
+| **Ref** | \`${GITHUB_REF_NAME}\` |
+| **Commit** | \`${GITHUB_SHA}\` |
+
+## Next Steps
+
+1. Check the [workflow run](${run_url}) for details
+2. Identify which image(s) were not published
+3. Test locally: \`./make build <container>\`
+4. Fix and push to trigger rebuild
+
+---
+_Auto-generated by CI workflow_"
+    gh issue create --repo "$GITHUB_REPOSITORY" \
+        --title "Auto Build Failed - $(date -u +%Y-%m-%d)" \
+        --label "build-failure,automation" \
+        --body "$body" || return 3
 }
 
 # ---------------------------------------------------------------------------
@@ -759,10 +792,11 @@ close_build_failure_on_recovery() {
     fi
 
     local issue_number
-    # Best-effort: find_open_generic_build_failure_issue returns 1 on gh CLI
-    # error.  Under set -e the bare subshell would abort before the warning
-    # path below — use || true so a transient API error is handled gracefully.
-    issue_number=$(find_open_generic_build_failure_issue || true)
+    # Best-effort: a search that failed closes nothing and keeps the run green.
+    if ! issue_number=$(find_open_generic_build_failure_issue); then
+        printf '::warning::close_build_failure_on_recovery: the search failed, no issue is closed\n' >&2
+        return 0
+    fi
 
     if [[ -z "$issue_number" ]]; then
         log_info "Recovery: no open 'Auto Build Failed' issue found — nothing to close."
@@ -946,7 +980,7 @@ ${VERSION_DRIFT_RETRACTION_MARKER}"
 }
 
 # ---------------------------------------------------------------------------
-# find_or_create_issue <container> <issue_title> <issue_body>
+# find_or_create_issue <container> <issue_title> <issue_body> [<title of the comment>]
 #
 # Searches for an existing open issue with labels build-failure,automation,
 # dep-attributed,dep:<container>. If found, posts a comment. Otherwise creates.
@@ -956,6 +990,7 @@ find_or_create_issue() {
     local container="$1"
     local issue_title="$2"
     local issue_body="$3"
+    local comment_title="${4:-Another failure on the same dep update}"
 
     local dedup_labels="build-failure,automation,dep-attributed,dep:${container}"
 
@@ -1001,7 +1036,7 @@ find_or_create_issue() {
         local run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
         local comment_body
         comment_body="$(cat <<COMMENT
-## Another failure on the same dep update
+## ${comment_title}
 
 | Property | Value |
 |----------|-------|
@@ -1061,72 +1096,6 @@ COMMENT
         fi
         echo "created #${new_number}"
     fi
-}
-
-# ---------------------------------------------------------------------------
-# comment_aborted_siblings <culprit> <siblings...>
-#
-# A bake aborted by <culprit>'s failure cancels its siblings; they do not get an
-# issue of their own (they stay in the failed set and are retried next run).
-# Comment once on the culprit's open issue so they are still visible.
-# Never creates an issue: returns 3 when there is no open issue to comment on or
-# the comment fails, so the checkpoint downgrades issue_mode to generic and the
-# summary's backstop alerts instead of the siblings going unmentioned.
-# ---------------------------------------------------------------------------
-comment_aborted_siblings() {
-    local culprit="$1"
-    shift
-    local sibling siblings_md=""
-    for sibling in "$@"; do
-        if ! [[ "$sibling" =~ ^[a-z0-9_-]+$ ]]; then
-            printf '::warning::comment_aborted_siblings: sibling name failed ^[a-z0-9_-]+$ validation\n' >&2
-            return 3
-        fi
-        siblings_md+="- \`${sibling}\`"$'\n'
-    done
-    [[ -n "$siblings_md" ]] || return 0
-
-    local run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-    local comment_body
-    comment_body="$(cat <<ABORTED_COMMENT
-## Sibling builds aborted by this failure
-
-The multi-target bake in [run ${GITHUB_RUN_ID}](${run_url}) was aborted because \`${culprit}\` failed. These containers' own builds did not fail; they have no image digest from this run and are retried on the next run, so they get no issue of their own:
-
-${siblings_md}
-_Auto-posted by \`scripts/open-dep-failure-issue.sh --mode aborted\`_
-ABORTED_COMMENT
-)"
-
-    if [[ "$DRY_RUN" == "true" ]]; then
-        log_info "[DRY_RUN] Would comment on the open issue of ${culprit}:"
-        echo "$comment_body"
-        return 0
-    fi
-
-    local issue_number
-    if ! issue_number=$(gh issue list \
-            --repo "$GITHUB_REPOSITORY" \
-            --label "build-failure" \
-            --label "dep-attributed" \
-            --label "dep:${culprit}" \
-            --state open \
-            --limit 1 \
-            --json number --jq '.[0].number // empty'); then
-        printf '::warning::comment_aborted_siblings: gh issue list failed for [%s]\n' "$culprit" >&2
-        return 3
-    fi
-    if ! [[ "$issue_number" =~ ^[0-9]+$ ]]; then
-        printf '::warning::comment_aborted_siblings: no open issue found for culprit [%s]\n' "$culprit" >&2
-        return 3
-    fi
-    if ! retry_with_backoff 3 5 gh issue comment \
-            --repo "$GITHUB_REPOSITORY" "$issue_number" \
-            --body "$comment_body" >&2; then
-        printf '::warning::comment_aborted_siblings: gh issue comment failed on #%s\n' "$issue_number" >&2
-        return 3
-    fi
-    echo "commented #${issue_number}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1290,15 +1259,8 @@ main() {
         esac
     done
 
-    if [[ "$mode" == "aborted" ]]; then
-        if ! [[ "$OVERRIDE_CONTAINER" =~ ^[a-z0-9_-]+$ ]]; then
-            printf '::warning::open-dep-failure-issue: --mode aborted needs --container <culprit> matching ^[a-z0-9_-]+$\n' >&2
-            return 3
-        fi
-        local -a siblings=()
-        read -r -a siblings <<< "${ABORTED_SIBLINGS:-}"
-        log_step "Aborted-siblings mode: commenting on the issue of ${OVERRIDE_CONTAINER}..."
-        comment_aborted_siblings "$OVERRIDE_CONTAINER" "${siblings[@]}"
+    if [[ "$mode" == "generic" ]]; then
+        open_generic_build_failure_issue
         return $?
     fi
 
@@ -1328,24 +1290,34 @@ main() {
         fi
         log_step "Container override mode: opening issue for ${OVERRIDE_CONTAINER}..."
         local container="$OVERRIDE_CONTAINER"
-        local kind="version-bump"  # safe default when called from checkpoint (no dep-bump context)
 
         # Build issue title
         local short_sha="${GITHUB_SHA:0:8}"
-        local issue_title="🚨 [${container}] Build failed (commit ${short_sha})"
+        local issue_title="🚨 [${container}] Image not published (commit ${short_sha})"
 
-        # Build a minimal deps table (no PR context in checkpoint mode)
-        local deps_json
-        deps_json="$(extract_dep_details "$container" "$kind")"
-        local deps_table
-        deps_table="$(build_deps_table "$deps_json")"
-
+        # The caller knows that an image is not published, not why.
         local issue_body
-        issue_body="$(build_issue_body "$container" "$deps_table" "")"
+        issue_body="$(cat <<BODY
+## Image not published
+
+The run below did not publish at least one image of this container: read its log.
+
+| Property | Value |
+|----------|-------|
+| **Container** | \`${container}\` |
+| **Commit** | \`${short_sha}\` (\`${COMMIT_SUBJECT}\`) |
+| **Trigger** | \`${GITHUB_EVENT_NAME}\` |
+| **Run** | [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) |
+
+---
+_Auto-generated by \`scripts/open-dep-failure-issue.sh\`_
+BODY
+)"
 
         local result find_rc
         find_rc=0
-        result="$(find_or_create_issue "$container" "$issue_title" "$issue_body")" || find_rc=$?
+        result="$(find_or_create_issue "$container" "$issue_title" "$issue_body" \
+            "Another run that did not publish an image of this container")" || find_rc=$?
         if [[ "$find_rc" -ne 0 ]]; then
             log_info "find_or_create_issue failed for [${container}] (rc=${find_rc}) — propagating to caller"
             return "$find_rc"

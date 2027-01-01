@@ -109,12 +109,15 @@ Builds and pushes containers when triggered by upstream monitor or code changes.
 7. `update-dashboard` — Trigger dashboard regeneration
 
 Most images are built by the bake jobs instead of stages 4 and 5:
-1. `bake-build-amd64`, `bake-build-arm64` — Build and push `<tag>-<arch>` to GHCR
-2. `test-images-amd64`, `test-images-arm64` — Start and test each pushed image on its architecture
-3. `bake-merge` — Publish the final tags of the images that passed on both, then copy them to Docker Hub
+1. `bake-plan` — Describe the images to build and read their external base images
+2. `bake-build-amd64`, `bake-build-arm64` — Build and push `<tag>-<arch>` to GHCR
+3. `test-images-amd64`, `test-images-arm64` — Start and test each pushed image on its architecture
+4. `bake-merge` — Publish the final tags of the images that passed on both, then copy them to Docker Hub
 
-An image that fails its test is not published, and the run is red. See
-[Tests before publication](WORKFLOW_ARCHITECTURE.md#tests-before-publication-bake-images) for what to do then.
+An image that does not build, or that fails its test, is not published, and the run is red. The other images
+are published when they pass their test on both architectures and the checks of the merge. See
+[An image that does not build](WORKFLOW_ARCHITECTURE.md#an-image-that-does-not-build-bake-images)
+and [Tests before publication](WORKFLOW_ARCHITECTURE.md#tests-before-publication-bake-images) for what to do then.
 
 **Features:**
 - Native multi-architecture builds (separate amd64/arm64 runners, no QEMU)
