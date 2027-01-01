@@ -16,6 +16,7 @@
 #   left/     files that an earlier attempt left in .build-lineage
 # An image has a letter: index_digest and image_digest give its digests, and the
 # tests read a letter for each digest that has one.
+# The bake refuses to build for another platform than the one of the job.
 # They log their calls in docker-calls, writes (each push) and syft-calls. The file
 # context has the runner archives that the last attempt found in its build context.
 
@@ -96,9 +97,9 @@ fi
 if [[ "$1 $2 $3" == "buildx imagetools inspect" ]]; then
     ref="${!#}"
     answer=$(sed -n "s|^$ref ||p" "$STAND_IN/bases")
-    digest="sha256:$(printf 'e%.0s' {1..64})"
+    digest="sha256:$(printf "$(printf %02d "${ref##*:}")%.0s" {1..32})"
     case "${answer:-index}" in
-        index) echo "{\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"digest\":\"$digest\"}" ;;
+        index) echo "{\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"digest\":\"$digest\",\"size\":${#ref}}" ;;
         no-digest) echo '{"mediaType":"application/vnd.oci.image.index.v1+json"}' ;;
         other-type) echo "{\"mediaType\":\"application/vnd.example.image.index+json\",\"digest\":\"$digest\"}" ;;
         single) echo "{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"$digest\"}" ;;
@@ -107,16 +108,18 @@ if [[ "$1 $2 $3" == "buildx imagetools inspect" ]]; then
     exit 0
 fi
 [[ "$1 $2" == "buildx bake" ]] || exit 64
-defer=false push=false metadata='' file=''
+defer=false push=false metadata='' file='' platform=''
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --jobs=defer-error) defer=true ;;
         --push) push=true ;;
         --metadata-file) metadata="$2"; shift ;;
         -f) file="$2"; shift ;;
+        --set) platform="${2#\*.platform=}"; shift ;;
     esac
     shift
 done
+[[ "$platform" == "$JOB_PLATFORM" ]] || { echo "ERROR: the images are for '$platform', not for $JOB_PLATFORM" >&2; exit 1; }
 jq -e '.target | length > 0' "$file" > /dev/null || exit 64
 (cd github-runner && shopt -s nullglob && for archive in runner.*; do echo "$archive: $(< "$archive")"; done) > "$STAND_IN/context"
 attempt=$(grep -c '^buildx bake' "$STAND_IN/docker-calls")
@@ -187,15 +190,18 @@ bake_attempts() {
     rm -f "$STAND_IN/docker-calls" "$STAND_IN/syft-calls" "$STAND_IN/writes"
 }
 
-# base_answers <reference> <index|no-digest|single|other-type|fails> ...
+# base_answers <reference> <index|no-digest|single|other-type|fails> ...: an index has
+# a digest made of the two digits of the version, 13 for debian:13 and 08 for php:8.
 base_answers() {
     printf 'docker.io/library/%s %s\n' "$@" > "$STAND_IN/bases"
 }
 
 # run_job <job> [<jq change to the context of a push>]: runs the job on a new
-# machine, with the same checkout. Gives RESULT, its description, and $output, its log.
+# machine, with the same checkout, and fails when its condition does not let it start.
+# Gives RESULT, its description, and $output, its log.
 run_job() {
-    local context
+    local context starts
+    export JOB_PLATFORM="linux/${1##*-}"
     rm -rf .build-lineage .bake-plan .sbom-attest bake-plan.json bake-base-descriptors.json "$TEST_TEMP_DIR/temp"
     mkdir -p "$TEST_TEMP_DIR/temp"
     [[ ! -d "$STAND_IN/left" ]] || cp -r "$STAND_IN/left" .build-lineage
@@ -204,6 +210,9 @@ run_job() {
         needs: {"detect-containers": {result: "success", outputs: {bake_builds: $builds, bake_final_builds: "[]", container_scopes: ""}},
             "build-extensions": {result: "skipped", outputs: {}}, "merge-extension-manifests": {result: "skipped", outputs: {}},
             "sync-base-images": {result: "success"}, "bake-plan": {result: "success"}}}' | jq -c "${2:-.}")
+    starts=$(jq -c '.status = if any(.needs[]; .result == "failure") then "failure" else "success" end' <<< "$context" \
+        | python3 "$TESTS_DIR/gha_expression.py" if "$(jq -r --arg job "$1" '.jobs[$job].if // ""' "$TEST_TEMP_DIR/workflow.json")")
+    [[ "$starts" == true ]] || { echo "$1 does not start"; return 1; }
     RESULT=$(jq -cn --argjson context "$context" --arg artifacts "$ARTIFACTS" --arg temp "$TEST_TEMP_DIR/temp" \
         --argjson fail "$FAILED_ACTIONS" '{context: $context, artifacts: $artifacts, temp: $temp, fail: $fail}' \
         | python3 "$TESTS_DIR/gha_job.py" "$TEST_TEMP_DIR/workflow.json" "$1" 2> "$TEST_TEMP_DIR/log") || {

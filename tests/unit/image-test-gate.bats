@@ -138,14 +138,16 @@ EOF
 }
 
 # gate <results of jobs, JSON object> [<bake images to build>] [<inputs>]: runs the summary then build-gate, if their
-# conditions allow it. A run with inputs is one started by hand, and the others are pushes.
+# conditions allow it. A run with inputs is one started by hand, "pull_request" instead
+# of inputs is a pull request, and the others are pushes.
 # As on GitHub, the summary only sees the jobs of its own
 # `needs`, and build-gate only what the summary declares in its outputs.
 gate() {
     local context script outputs gate_env job builds='[{"container":"sslh"}]'
     [[ $# -lt 2 ]] || builds="$2"
     context=$(jq -c --argjson results "$1" --arg builds "$builds" --argjson inputs "${3:-null}" \
-        '{github: {event_name: (if $inputs then "workflow_dispatch" else "push" end)}, inputs: ($inputs // {}), env: {DRY_RUN: "false"},
+        '{github: {event_name: (if $inputs == "pull_request" then $inputs elif $inputs then "workflow_dispatch" else "push" end)},
+        inputs: ($inputs | objects // {}), env: {DRY_RUN: "false"},
         status: (if any($results[]; . == "failure" or . == "cancelled") then "failure" else "success" end),
         needs: (.jobs.summary.needs | map({(.): {result: ($results[.] // "success"),
             outputs: (if . == "detect-containers" then {count: "1", containers: "[\"sslh\"]", bake_builds: $builds} else {} end)}}) | add)}' <<< "$WORKFLOW")
@@ -192,7 +194,7 @@ gate() {
 
 @test "build-gate fails when the bake plan or a bake build is not green, skipped included" {
     local job result inputs
-    for inputs in null '{"rebuild":"changed","dry_run":false}'; do
+    for inputs in null '{"rebuild":"changed","dry_run":false}' '"pull_request"'; do
         for job in bake-plan bake-build-amd64 bake-build-arm64; do
             for result in failure cancelled skipped; do
                 gate "{\"$job\":\"$result\",\"build-and-push\":\"success\"}" '[{"container":"sslh"}]' "$inputs"

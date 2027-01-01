@@ -1102,28 +1102,42 @@ _signed() {
     [ -z "$(sent "$SBOMS")" ]
 }
 
-@test "uploads that fail: the list stays, and only the results redden the job" {
+# _build_sends <arch> <artifact that is not sent, or -> <action that fails>...: every
+# other artifact of the build holds the files of the five images.
+_build_sends() {
+    local arch="$1" missing="$2" artifact
+    rm -rf "${ARTIFACTS:?}"/build-* "${ARTIFACTS:?}/$SBOMS"
+    FAILED_ACTIONS=$(jq -cn '$ARGS.positional' --args "${@:3}")
+    bake_attempts "$ALL"
+    run_job "bake-build-$arch"
+    for artifact in "build-result-bake-$arch-77" "$RECORDS" "$SBOMS"; do
+        [[ "$arch" == amd64 || "$artifact" == build-result-* ]] || continue
+        if [[ "$artifact" == "$missing" ]]; then
+            [ -z "$(sent "$artifact")" ] || return 1
+            continue
+        fi
+        case "$artifact" in
+            "$RECORDS") [ "$(_records)" = 'debian-new=a/a debian-old=b/b php-new=c/c sslh-new=d/d wordpress-new=e/e' ] || return 1 ;;
+            "$SBOMS") [ "$(_sboms)" = 'debian-new=a debian-old=b php-new=c sslh-new=d wordpress-new=e' ] || return 1 ;;
+            *) [ "$(results "$arch")" = 'debian:new=success debian:old=success php:new=success sslh:new=success wordpress:new=success' ] || return 1 ;;
+        esac
+    done
+}
+
+@test "uploads that fail: the list and the other uploads stay, and only the results redden the job" {
     local arch first second artifact color warning names='debian:new, debian:old, php:new, sslh:new, wordpress:new'
     setup_bake_job
     run_job bake-plan
     while IFS='|' read -r arch first second artifact color warning; do
         # The first upload fails, and its retry sends the files.
-        rm -rf "${ARTIFACTS:?}/$artifact"
-        FAILED_ACTIONS=$(jq -cn '$ARGS.positional' --args "$first")
-        bake_attempts "$ALL"
-        run_job "bake-build-$arch"
+        _build_sends "$arch" - "$first"
         [ "$(color)" = success ]
-        [ -n "$(sent "$artifact")" ]
         [[ "$output" != *"could not be sent"* ]]
 
         # Both fail.
-        rm -rf "${ARTIFACTS:?}/$artifact"
-        FAILED_ACTIONS=$(jq -cn '$ARGS.positional' --args "$first" "$second")
-        bake_attempts "$ALL"
-        run_job "bake-build-$arch"
+        _build_sends "$arch" "$artifact" "$first" "$second"
         [ "$(color)" = "$color" ]
         [ "$(pushed)" = "$ALL_PUSHED" ]
-        [ -z "$(sent "$artifact")" ]
         [[ -z "$warning" || "$output" == *"::warning::$warning could not be sent: $names"* ]]
     done <<EOF
 amd64|Upload build lineage (bake amd64)|Upload build lineage (bake amd64) (retry on transient failure)|$RECORDS|success|The build records
@@ -1133,8 +1147,17 @@ arm64|Upload build-result artifacts (arm64)|Upload build-result artifacts (arm64
 EOF
 }
 
+# _base_digests: the base of each record sent, as <container>-<tag>=<reference>@<digest>.
+_base_digests() {
+    jq -r 'select(.base_image_digest) | "\(.container)-\(.tag)=\(.base_image_ref)@\(.base_image_digest)"' \
+        "$ARTIFACTS/$RECORDS"/*.json | sort
+}
+
 @test "an external base without a usable answer is named, and the plan keeps the others" {
-    local answer
+    local answer type='"mediaType":"application/vnd.oci.image.index.v1+json"'
+    local alpine=sha256:0303030303030303030303030303030303030303030303030303030303030303
+    local debian=sha256:1212121212121212121212121212121212121212121212121212121212121212
+    local php=sha256:0808080808080808080808080808080808080808080808080808080808080808
     setup_bake_job
     for answer in no-digest single other-type fails; do
         rm -rf "${ARTIFACTS:?}"/*
@@ -1144,14 +1167,18 @@ EOF
         [ "$(color)" = success ]
         [ "$(grep -c '^::warning::' <<< "$output")" -eq 1 ]
         [[ "$(grep '^::warning::' <<< "$output")" == *" docker.io/library/debian:13"* ]]
-        [ "$(jq -r 'map_values(.digest[7:8]) | to_entries | map("\(.key)=\(.value)") | join(" ")' \
-            "$ARTIFACTS/bake-plan-77/bake-base-descriptors.json")" = \
-            'docker.io/library/alpine:3=e docker.io/library/debian:12=e docker.io/library/php:8=e' ]
+        [ "$(jq -c 'to_entries | sort_by(.key)[] | [.key, .value]' "$ARTIFACTS/bake-plan-77/bake-base-descriptors.json")" = \
+"[\"docker.io/library/alpine:3\",{$type,\"digest\":\"$alpine\",\"size\":26}]
+[\"docker.io/library/debian:12\",{$type,\"digest\":\"$debian\",\"size\":27}]
+[\"docker.io/library/php:8\",{$type,\"digest\":\"$php\",\"size\":23}]" ]
         bake_attempts "$ALL"
         run_job bake-build-amd64
         [ "$(color)" = success ]
         [ "$(pushed)" = "$ALL_PUSHED" ]
         [ "$(_records)" = 'debian-old=b/b php-new=c/c sslh-new=d/d wordpress-new=e/e' ]
+        [ "$(_base_digests)" = "debian-old=docker.io/library/debian:12@$debian
+php-new=docker.io/library/php:8@$php
+sslh-new=docker.io/library/alpine:3@$alpine" ]
         [[ "$output" == *"::warning::Bake lineage debian:new: "* ]]
     done
 
@@ -1192,6 +1219,7 @@ EOF
     _plan_then_build "${ALL/ sslh_new=d/}"
     [ "$(_records)" = 'debian-new=a/a debian-old=b/b php-new=c/c wordpress-new=e/e' ]
 
+    # The condition of each job is read again in each attempt, by run_job.
     # The second one does not make the plan again.
     bake_attempts 'debian_new=f debian_old=b php_new=c wordpress_new=e'
     run_job bake-build-amd64 '.github.run_attempt = "2"'
@@ -1199,10 +1227,11 @@ EOF
     [ "$(_records)" = 'debian-new=f/f debian-old=b/b php-new=c/c wordpress-new=e/e' ]
     [ "$(_sboms)" = 'debian-new=f debian-old=b php-new=c wordpress-new=e' ]
 
-    # The third one does.
+    # The third one does, and the plan is kept for one day.
     cp "$STAND_IN/five.json" "$STAND_IN/cells.json"
     run_job bake-plan '.github.run_attempt = "3"'
     [ "$(color)" = success ]
+    [ "$(jq -r '.given["Upload bake lineage plan"]["retention-days"]' <<< "$RESULT")" = 1 ]
     bake_attempts "$ALL"
     run_job bake-build-amd64 '.github.run_attempt = "3"'
     [ "$(color)" = success ]

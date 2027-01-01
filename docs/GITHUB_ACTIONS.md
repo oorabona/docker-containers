@@ -115,7 +115,8 @@ Most images are built by the bake jobs instead of stages 4 and 5:
 4. `bake-merge` — Publish the final tags of the images that passed on both, then copy them to Docker Hub
 
 An image that does not build, or that fails its test, is not published, and the run is red. The other images
-are published. See [An image that does not build](WORKFLOW_ARCHITECTURE.md#an-image-that-does-not-build-bake-images)
+are published when they pass their test on both architectures. See
+[An image that does not build](WORKFLOW_ARCHITECTURE.md#an-image-that-does-not-build-bake-images)
 and [Tests before publication](WORKFLOW_ARCHITECTURE.md#tests-before-publication-bake-images) for what to do then.
 
 **Features:**

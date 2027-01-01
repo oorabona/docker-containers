@@ -922,7 +922,7 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
 }
 
 @test "the merge step of a re-run publishes only while its branch or tag points to its commit" {
-    local attempt ref at dry_run expected tree other origin="$TEST_OUT_DIR/origin.git" builds calls="$TEST_OUT_DIR/calls" arch all
+    local attempt ref at dry_run expected tree other tested_amd64 origin="$TEST_OUT_DIR/origin.git" builds calls="$TEST_OUT_DIR/calls" arch all
     _real_merge_checkout
     builds=$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)
     # Every image of the two plans passed.
@@ -942,6 +942,10 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
         : > "$calls"
         git -C "$origin" update-ref refs/heads/main "${!at}"
         git -C "$origin" tag -f -a -m release v1 "${!at}" > /dev/null
+        # An amd64 build that could not read its plan gave no image to test. The
+        # architecture tags of the first attempt are still in the registry.
+        tested_amd64="$TESTED_AMD64"
+        [[ "$expected" != "no usable entry"* ]] || export TESTED_AMD64=''
         # A dry run has no list of tested images.
         [[ "$dry_run" == false ]] || export TESTED_AMD64='' TESTED_ARM64=''
         GITHUB_RUN_ATTEMPT=$attempt GITHUB_REF=refs/$ref STEP_DRY_RUN=$dry_run \
@@ -957,6 +961,12 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
                 [ "$(grep 'DRY-RUN: docker buildx imagetools create' <<< "$output" | grep -o -- '-t [^ ]*' \
                     | sed 's|-t ghcr.io/oorabona/||' | paste -sd' ')" = "$all" ]
                 ;;
+            "no usable entry"*)
+                [ "$status" -eq 1 ]
+                [ ! -s "$calls" ]
+                [ "$(grep -c "^::error::.* refused: $expected\." <<< "$output")" -eq 4 ]
+                export TESTED_AMD64="$tested_amd64"
+                ;;
             *)
                 [ "$status" -eq 1 ]
                 [ ! -s "$calls" ]
@@ -969,6 +979,7 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
 2 heads/main GITHUB_SHA false published
 2 heads/main other false moved
 2 heads/gone GITHUB_SHA false could not read
+2 heads/main GITHUB_SHA false no usable entry in the list of tested images of amd64
 2 tags/v1 GITHUB_SHA false published
 2 tags/v1 other false moved
 2 tags/gone GITHUB_SHA false could not read
@@ -1109,6 +1120,9 @@ _assert_build() {
         _assert_build "$arch" success 3 "$all" '' stop \
             'debian_new=f debian_old=- php_new=- sslh_new=- wordpress_new=-' \
             'debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
+        # The attempt that recovers says nothing of the images it did not push again.
+        _assert_build "$arch" success 2 "$all" '' \
+            'debian_new=a debian_old=b php_new=- sslh_new=d wordpress_new=-' 'php_new=c wordpress_new=e'
         # Each attempt lost one image, and together they give them all.
         _assert_build "$arch" failure 3 "$all" '' \
             'debian_new=- debian_old=b php_new=c sslh_new=d wordpress_new=e' \

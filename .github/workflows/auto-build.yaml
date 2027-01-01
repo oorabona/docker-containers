@@ -4528,15 +4528,16 @@ jobs:
         # Closes the generic "Auto Build Failed" issue (labels build-failure,automation,
         # title "Auto Build Failed", with or without a date) when a real build succeeds on master.
         # This ONLY ever matches the generic title issue — it cannot close per-container
-        # dep:<c> issues (different labels/title).  Therefore it is safe to run on ANY
-        # all-green master run: if a checkpoint-covered run had an open generic issue
-        # (opened by a prior dispatch/detect-fail run), this step cleans it up correctly.
+        # dep:<c> issues (different labels/title).  Therefore any all-green master run
+        # closes it, except one that a newer run has overtaken (issue_mode=deferred):
+        # the issue may be about the newer run.
         # continue-on-error: closing a stale issue is non-critical.
         continue-on-error: true
         if: >-
           github.event_name != 'pull_request' &&
           github.ref_name == 'master' &&
-          steps.summary.outputs.build_succeeded == 'true'
+          steps.summary.outputs.build_succeeded == 'true' &&
+          needs.publish-coverage-checkpoint.outputs.issue_mode != 'deferred'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
