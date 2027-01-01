@@ -168,8 +168,8 @@ _read_ref_commit() {
         END { if (peeled != "") commit = peeled; if (commit == "") exit 1; print commit }' <<< "$refs"
 }
 
-# A re-run keeps the commit and the versions of the first attempt. It may start to
-# publish only while its branch or tag still points to that commit.
+# A re-run keeps the commit of the first attempt. It may start to publish only when
+# this reading of its branch or tag still gives that commit.
 _require_current_ref() {
     [[ "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]] || return 0
     local ref="${GITHUB_REF:-}" commit

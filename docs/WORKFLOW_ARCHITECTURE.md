@@ -52,6 +52,11 @@ This document describes the complete CI/CD architecture: version detection, mult
 │         │                                      │              │
 │         ▼                                      ▼              │
 │  ┌────────────────────────────────────────────────────┐      │
+│  │ select-builds (without PostgreSQL if an extension  │      │
+│  │ job failed)                                        │      │
+│  └────────────────────┬───────────────────────────────┘      │
+│                       │                                       │
+│  ┌────────────────────▼───────────────────────────────┐      │
 │  │ build-and-push (matrix: per-container per-platform)│      │
 │  │  amd64 runner ─────┐                               │      │
 │  │  arm64 runner ─────┼──▶ push to GHCR + DockerHub   │      │
@@ -87,11 +92,11 @@ Most images do not go through `build-and-push`: they are built by the bake jobs 
 workflow, which run beside it:
 
 ```
-detect-containers ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ test-images-amd64 ──┐
-                               └──▶ bake-build-arm64 ──┴──▶ test-images-arm64 ──┴──▶ bake-merge
-                                    push <tag>-amd64        start and test each      publish the final
-                                    and <tag>-arm64         pushed image             tags of the images
-                                    to GHCR                                          that passed on both
+select-builds ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ test-images-amd64 ──┐
+                           └──▶ bake-build-arm64 ──┴──▶ test-images-arm64 ──┴──▶ bake-merge
+                                push <tag>-amd64        start and test each      publish the final
+                                and <tag>-arm64         pushed image             tags of the images
+                                to GHCR                                          that passed on both
 ```
 
 ## Workflows
@@ -107,9 +112,10 @@ detect-containers ──▶ bake-plan ──▶ bake-build-amd64 ──┬──
 | `detect-containers` | Smart change detection via git diff or force input | - |
 | `sync-base-images` | Mirror Docker Hub base images to GHCR (avoids rate limits during builds) | detect |
 | `build-extensions` | Build PostgreSQL extension images (pgvector, etc.) | sync |
-| `build-and-push` | Multi-platform builds per container (amd64 + arm64 runners) + SBOM + attestation | extensions |
-| `create-manifest` | Create multi-arch manifest lists and push | build |
-| `bake-plan` | Describe the bake images of the run and read their external base images, for the build records | extensions |
+| `select-builds` | Give the next jobs their lists of images: those detected, without PostgreSQL when an extension job failed | extensions, green or red |
+| `build-and-push` | Multi-platform builds per container (amd64 + arm64 runners) + SBOM + attestation | select-builds, sync |
+| `create-manifest` | Create multi-arch manifest lists and push, except in a pull request or a dry run | build |
+| `bake-plan` | Describe the bake images of the run and read their external base images, for the build records | select-builds, sync |
 | `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and push `<tag>-<arch>` to GHCR, one job per architecture | bake-plan |
 | `test-images-amd64`, `test-images-arm64` | Start every image just pushed on a machine of its architecture and run its `test.sh` | both bake builds, green or red |
 | `bake-merge` | Publish the final tags of the images that passed on both architectures, then copy them to Docker Hub | image tests |
@@ -152,6 +158,22 @@ A container has its own issue when a result of the run says that one of its imag
 published. The issue links to the run and does not say why: read the log. It is closed by the push to master that
 takes the container off the list.
 
+#### An extension job that fails
+
+After an extension job that failed or was cancelled, its plan included, `select-builds` leaves every PostgreSQL
+image out of the lists: the matrix jobs and the bake jobs build and publish none. The other images are built, tested
+and published under the same conditions as in any run. `build-gate` is red, and after a push to
+master the list and the general issue are handled as above. PostgreSQL has its own issue when the failed job left
+its result; a plan that failed leaves none.
+
+An older version of an extension can fail to build without failing its job: PostgreSQL is then built.
+
+Two jobs do not read these lists. The copy of `rebuild=sync` can copy a PostgreSQL image of GHCR to Docker Hub. In
+a pull request where only the plan failed, the extension builds are skipped, and the e2e test can still build a
+PostgreSQL image on its runner, without publishing it.
+
+For a passing problem, choose "Re-run failed jobs": the lists are computed again. Otherwise fix the extension.
+
 #### Tests before publication (bake images)
 
 `scripts/test-pushed-images.sh` pulls each image by the digest that the build pushed, and runs
@@ -176,7 +198,9 @@ What to do when an image is not published:
 | `could not read the current digest` | Choose "Re-run failed jobs" |
 
 "Re-run failed jobs" also refuses to publish when the branch or tag of the run has moved, or cannot be
-read. The merge reads it once before the latest versions, and once before the older ones.
+read. The merge reads it once before the latest versions, and once before the older ones. Outside pull requests
+and dry runs, `build-and-push` and `create-manifest` read it once, when they start, and stop before they write to
+a registry. A branch that moves after it was read does not stop a job. The copy of `rebuild=sync` does not read it.
 
 ### 2. upstream-monitor.yaml
 
