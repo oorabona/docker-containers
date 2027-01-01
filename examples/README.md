@@ -28,7 +28,7 @@ bash examples/<stack-name>/test.sh
 docker compose down -v
 ```
 
-The stacks with OpenResty need Docker Compose 2.17.0 or later.
+The stacks with OpenResty need Docker Compose 2.17.0 or later. Their tests need 2.35.0 or later: older versions may replace the OpenResty container or restart it without being asked to, and the tests refuse the first case and cannot detect the second.
 
 ## Updating a container behind OpenResty
 

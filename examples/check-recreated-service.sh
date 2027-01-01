@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Sourced by the tests of the stacks where OpenResty proxies to another service.
-# Needs COMPOSE_FILE, COMPOSE_PROJECT_NAME and `set -e`.
+# Needs Docker Compose 2.35.0 or later, COMPOSE_FILE, COMPOSE_PROJECT_NAME and `set -e`.
 
 # Prints the address of a container on a network.
 container_address() {
@@ -25,7 +25,8 @@ check_recreated_service() (
     network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$openresty_id" | head -n 1)
     old_address=$(container_address "$old_id" "$network")
 
-    # Docker gives a free address again, so another container takes the old one
+    # Docker gives the lowest free address, here the old one, so another container takes
+    # it. If it got another one, the comparison below fails instead of checking nothing.
     docker compose -f "$COMPOSE_FILE" stop "$service"
     holder=$(docker run -d --rm --label autoclean=true --network "$network" --entrypoint sleep \
         "$(docker inspect -f '{{.Image}}' "$old_id")" 600)
