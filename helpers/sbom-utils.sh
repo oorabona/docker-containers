@@ -732,11 +732,12 @@ _enrich_changelog_latest_results() {
         fi
     fi
 
-    # apk must run in the current shell so all package lookups share the same
-    # APKINDEX map; worker-per-package would accidentally download per package.
+    # The repositories are read in the image and their indexes loaded once, before
+    # the lookups: each lookup runs in a subshell, which keeps nothing it loads.
     apk_encoded=$(jq -r '.[] | select(.pkg_type == "apk") | @base64' <<< "$queries_json")
     if [[ -n "$apk_encoded" ]]; then
         apk_results=$(
+            _freshness_load_apk_indexes || true
             while IFS= read -r encoded; do
                 [[ -n "$encoded" ]] || continue
                 _freshness_latest_worker "$encoded"
