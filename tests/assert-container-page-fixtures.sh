@@ -379,6 +379,10 @@ rows, words = shown["summary-metrics-arm"]
 check("rows of an arm64-only tag",
       [name for name in ("Verify", "Build commit", "Images used", "Base image digest", "Image created") if name in rows], [])
 check("arm64 digest", "sha256:8888888" in words, True)
+check("digest rows of each image", {tag: [name for name in rows if "digest" in name] for tag, (rows, _) in shown.items()},
+      {"summary-metrics-alpine": ["Index digest", "Manifest digest (amd64)", "Manifest digest (arm64)"],
+       "summary-metrics-unsigned": ["Manifest digest (amd64)", "Base image digest"],
+       "summary-metrics-arm": ["Manifest digest (arm64)"]})
 
 tabs = {e.get("data-tag"): e for e in elements if "variant-tag" in classes(e)}
 check("odd package name", json.loads(tabs["summary-metrics-alpine"].get("data-sbom-packages")),
@@ -414,6 +418,8 @@ command = ("gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-no-
            + " --repo fixture-owner/docker-containers --predicate-type https://spdx.dev/Document/v2.3")
 section = next(e for e in windows.iter("section") if "provenance" in classes(e))
 verify = next(row for row in section.iter() if "evidence-row" in classes(row) and text(row.find("dt")) == "Verify")
+check("Windows digest rows", [text(row.find("dt")) for row in section.iter()
+      if "evidence-row" in classes(row) and "digest" in text(row.find("dt"))], ["Manifest digest (amd64)"])
 check("Windows command shown", text(verify.find(".//code")), command)
 check("Windows command copied", verify.find(".//button").get("data-copy"), command)
 bar = next(e for e in windows.iter() if e.get("id") == "variant-action-bar")
@@ -441,6 +447,47 @@ assert_says "$(page_text --within changelog-empty)" 'No package changed.'
 PAGE="${SITE_DIR}/container/fixture-no-security-evidence/index.html"
 assert_says "$(page_text --within changelog-empty)" 'are unknown'
 assert_silent "$(page_text)" 'gh attestation verify'
+
+# What the style sheet hides: a panel that has a sentence for the reader stays visible,
+# and a panel that would open on nothing does not.
+python3 - "${SITE_DIR}" <<'PY' || fail 'the style sheet hides or shows the wrong panels'
+import pathlib
+import re
+import sys
+
+import bs4
+import soupsieve
+
+site = pathlib.Path(sys.argv[1])
+style = re.sub(r"/\*.*?\*/", "", (site / "assets/css/container-detail.css").read_text(encoding="utf-8"), flags=re.S)
+# The rules that hide elements; one for a pseudo-element hides a part of an element only
+hiding = [selector.strip() for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", style)
+          if re.search(r"(^|;)\s*display:\s*none\s*(;|$)", body) and "::" not in selector]
+
+
+def panels(container):
+    page = bs4.BeautifulSoup((site / "container" / container / "index.html").read_text(encoding="utf-8"), "html5lib")
+    # NOSTRICT: like a browser, accept more than one step inside :has()
+    hidden = [element for selector in hiding + ["details[hidden]"]
+              for element in soupsieve.select(selector, page, flags=soupsieve.NOSTRICT)]
+    return [not any(panel is element for element in hidden)
+            for title in ("Package summary", "Recent changes", "Build history")
+            for panel in page.select("details.disclosure")
+            if panel.select_one(".disclosure__title").get_text(strip=True) == title]
+
+
+expected = {
+    # no signed package list, unknown changes, no history
+    "fixture-no-security-evidence": [True, True, False],
+    # packages and history wait for the page script; no package changed
+    "fixture-detail-summary-no-changes": [False, True, False],
+    # packages, changes and history all wait for the page script
+    "fixture-detail-summary-metrics": [False, False, False],
+}
+actual = {container: panels(container) for container in expected}
+if actual != expected:
+    sys.exit(f"panels shown: {actual} instead of {expected}")
+PY
 
 DASHBOARD_PAGE="${SITE_DIR}/index.html"
 PAGE=${DASHBOARD_PAGE}

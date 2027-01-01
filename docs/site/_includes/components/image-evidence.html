@@ -17,7 +17,7 @@
                 <dd>{{ _ev.last_build_iso | date: "%Y-%m-%d %H:%M UTC" }}</dd>
               </div>
               {%- endif -%}
-              {%- if _ev.multi_arch_index_digest != blank -%}
+              {%- if _ev.multi_arch_index_digest -%}
               <div class="evidence-row">
                 <dt>Index digest</dt>
                 <dd>
@@ -26,7 +26,7 @@
                 </dd>
               </div>
               {%- endif -%}
-              {%- if _ev.manifest_digest_amd64 != blank -%}
+              {%- if _ev.manifest_digest_amd64 -%}
               <div class="evidence-row">
                 <dt>Manifest digest (amd64)</dt>
                 <dd>
@@ -35,7 +35,7 @@
                 </dd>
               </div>
               {%- endif -%}
-              {%- if _ev.manifest_digest_arm64 != blank -%}
+              {%- if _ev.manifest_digest_arm64 -%}
               <div class="evidence-row">
                 <dt>Manifest digest (arm64)</dt>
                 <dd>

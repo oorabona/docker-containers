@@ -151,17 +151,11 @@
       margin-bottom: 0;
     }
 
-    /* Hide disclosure when its JS-managed inner section is empty (display:none set at runtime).
-       container-detail.js sets section.style.display='none' when SBOM/changelog/history
-       data is unavailable for the active variant. Without this rule, users see an expandable
-       summary that opens to reveal an empty body — regression vs the pre-disclosure layout.
-       Both spacing variants of inline style are matched (browser serialization varies). */
-    .detail-zone--explore details:has(> .disclosure__body > #sbom-section[style*="display: none"]),
-    .detail-zone--explore details:has(> .disclosure__body > #sbom-section[style*="display:none"]),
-    .detail-zone--explore details:has(> .disclosure__body > #changelog-section[style*="display: none"]),
-    .detail-zone--explore details:has(> .disclosure__body > #changelog-section[style*="display:none"]),
-    .detail-zone--explore details:has(> .disclosure__body > #history-section[style*="display: none"]),
-    .detail-zone--explore details:has(> .disclosure__body > #history-section[style*="display:none"]) {
+    /* Hide a disclosure that would open on nothing: container-detail.js hides the inner section
+       (style display:none) when the chosen image has no data for it, and no sentence says so
+       instead. A sentence (.evidence-empty, neither hidden nor empty) keeps the disclosure shown.
+       Both spacing variants of the inline style are matched (browser serialization varies). */
+    .detail-zone--explore details:has(> .disclosure__body > :is(#sbom-section, #changelog-section, #history-section):is([style*="display: none"], [style*="display:none"])):not(:has(> .disclosure__body > .evidence-empty:not([hidden], :empty))) {
       display: none;
     }
 
