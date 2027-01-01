@@ -272,7 +272,8 @@ described_by() { # <document>
 
     # That job runs even when the build of another image, or the merge, failed.
     [ "$(holds "$(yq -r '.jobs."bake-attest".if' "$WORKFLOW")" '{"github": {"event_name": "push"}, "status": "failure", "needs": {
-        "detect-containers": {"result": "success", "outputs": {"bake_builds": "[{}]"}},
+        "detect-containers": {"result": "success", "outputs": {"bake_builds": "[]"}},
+        "select-builds": {"result": "success", "outputs": {"bake_builds": "[{}]"}},
         "bake-build-amd64": {"result": "failure"}, "bake-merge": {"result": "failure"}}}')" = true ]
 }
 
@@ -894,7 +895,7 @@ download_run_artifacts() {
 }
 
 @test "each bake build waits for a green plan, and the merge receipts reach the record cache" {
-    [ "$(yq -r '.jobs."bake-plan".needs | join(",")' "$WORKFLOW")" = 'detect-containers,build-extensions,merge-extension-manifests,sync-base-images' ]
+    [ "$(yq -r '.jobs."bake-plan".needs | sort | join(",")' "$WORKFLOW")" = 'build-extensions,detect-containers,merge-extension-manifests,select-builds,sync-base-images' ]
     [ "$(yq -r '.jobs."bake-plan".permissions.packages' "$WORKFLOW")" = read ]
     [ "$(yq -r '.jobs."cache-lineage".steps[] | select(.id == "merge") | .env.BAKE_MERGE_RESULT' "$WORKFLOW")" = '${{ needs.bake-merge.result }}' ]
     [ "$(yq -r '.jobs."bake-merge".steps[] | select(.name == "Upload bake merge receipts") | .if' "$WORKFLOW")" = 'always()' ]
@@ -907,7 +908,8 @@ download_run_artifacts() {
             [[ "$result" != success ]] || expected=true
             # As on GitHub, a job sees only the results of its own `needs`.
             [ "$(jq -cn --arg result "$result" --argjson needs "$(yq -o=json ".jobs.\"bake-build-$arch\".needs" "$WORKFLOW")" '
-                {status: "failure", inputs: {}, needs: ({"detect-containers": {outputs: {bake_builds: "[{}]"}},
+                {status: "failure", inputs: {}, needs: ({"detect-containers": {outputs: {bake_builds: "[]"}},
+                    "select-builds": {result: "success", outputs: {bake_builds: "[{}]"}},
                     "build-extensions": {result: "skipped"}, "merge-extension-manifests": {result: "skipped"},
                     "sync-base-images": {result: "success"}, "bake-plan": {result: $result}}
                     | with_entries(select(.key as $key | $needs | index($key))))}' \
@@ -1001,7 +1003,8 @@ _signed() {
             | "\(.)/\($letters["sha256:" + $document[0].packages[0].checksums[0].checksumValue])"' <<< "$RESULT")"
     done < <(jq -r '.[] | "\(.container) \(.tag)"' "$STAND_IN/cells.json")
     [ "$(jq -c --arg builds "$BAKE_BUILDS" '{status: "failure", github: {event_name: "push"}, inputs: {},
-        needs: {"detect-containers": {result: "success", outputs: {bake_builds: $builds}}, "bake-build-amd64": {result}}}' <<< "$build" \
+        needs: {"detect-containers": {result: "success", outputs: {bake_builds: "[]"}},
+            "select-builds": {result: "success", outputs: {bake_builds: $builds}}, "bake-build-amd64": {result}}}' <<< "$build" \
         | python3 "$TESTS_DIR/gha_expression.py" if "$job_condition")" = true ] || return 1
     RESULT="$build"
     SIGNED="${signed# }"
@@ -1248,10 +1251,10 @@ sslh-new=docker.io/library/alpine:3@$alpine" ]
     done
 }
 
-@test "the amd64 build takes its images from the detection, whatever its plan has" {
+@test "the amd64 build takes its images from the lists of the run, whatever its plan has" {
     setup_bake_job
     run_job bake-plan
-    # The plan has sslh, and the detection of this attempt does not.
+    # The plan has sslh, and the lists of this attempt do not.
     BAKE_BUILDS=$(jq -c 'map(select(.container != "sslh"))' <<< "$BAKE_BUILDS")
     bake_attempts "${ALL/ sslh_new=d/}"
     run_job bake-build-amd64 '.github.run_attempt = "2"'

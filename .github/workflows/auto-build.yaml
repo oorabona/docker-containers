@@ -1186,6 +1186,7 @@ jobs:
     needs: [detect-containers]
     if: |
       inputs.rebuild == 'sync' &&
+      inputs.dry_run != true &&
       needs.detect-containers.outputs.builds_count > 0
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1240,16 +1241,65 @@ jobs:
           retry_with_backoff 3 5 skopeo copy --all "$src" "$dst" || \
             echo "::warning::Sync failed for $CONTAINER:$TAG — image may not exist on GHCR"
 
+  # The lists of images that the later jobs build, test and publish: those of the
+  # detection, without the containers that have extensions when an extension job
+  # failed. Their images would otherwise be built with the earlier extensions.
+  # The jobs that work on these images read the lists here, and start only if this job
+  # is green. The coverage checkpoint and the summary read them too, and start anyway.
+  select-builds:
+    name: Select builds
+    needs: [detect-containers, plan-extension-legs, build-extensions, merge-extension-manifests]
+    # It runs after a red extension job too. A job stopped by its time limit is
+    # "cancelled" in a run that is not.
+    if: ${{ !cancelled() && needs.detect-containers.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      bake_builds: ${{ steps.select.outputs.bake_builds }}
+      matrix_builds: ${{ steps.select.outputs.matrix_builds }}
+      bake_final_builds: ${{ steps.select.outputs.bake_final_builds }}
+    steps:
+      - name: Leave out the containers whose extensions failed
+        id: select
+        shell: bash
+        env:
+          BAKE_BUILDS: ${{ needs.detect-containers.outputs.bake_builds }}
+          MATRIX_BUILDS: ${{ needs.detect-containers.outputs.matrix_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          EXTENSION_BUILDS: ${{ needs.detect-containers.outputs.extension_builds }}
+          EXTENSION_RESULTS: ${{ needs.plan-extension-legs.result }} ${{ needs.build-extensions.result }} ${{ needs.merge-extension-manifests.result }}
+        run: |
+          set -euo pipefail
+          extensions_failed=false
+          case " $EXTENSION_RESULTS " in
+            *" failure "*|*" cancelled "*) extensions_failed=true ;;
+          esac
+          # The detection gives names in bake_final_builds and extension_builds, and cells
+          # with a "container" in the two others: what the lists hold is not checked.
+          # Nothing is written unless the four inputs are lists.
+          lists=$(jq -enr --argjson failed "$extensions_failed" '
+            def list($name): (env[$name] | try fromjson catch null)
+              | if type == "array" then . else error("\($name) is not a JSON list") end;
+            (list("EXTENSION_BUILDS") | if $failed then . else [] end) as $left_out
+            | def kept: map(select(.container as $name | $left_out | index($name) | not));
+            "bake_builds=\(list("BAKE_BUILDS") | kept | tojson)",
+            "matrix_builds=\(list("MATRIX_BUILDS") | kept | tojson)",
+            "bake_final_builds=\(list("BAKE_FINAL_BUILDS") - $left_out | tojson)"')
+          printf '%s\n' "$lists" >> "$GITHUB_OUTPUT"
+          if [[ "$extensions_failed" == "true" ]]; then
+            echo "::warning::An extension job failed: the lists of images to build and publish leave out $(jq -c . <<< "$EXTENSION_BUILDS")"
+          fi
+
   build-and-push:
     name: Build ${{ matrix.build.container }}${{ matrix.build.variant && format(':{0}', matrix.build.variant) || '' }} (${{ matrix.arch }})
-    needs: [detect-containers, build-extensions, merge-extension-manifests, sync-base-images]
+    needs: [detect-containers, select-builds, build-extensions, merge-extension-manifests, sync-base-images]
     if: |
       always() &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.matrix_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.matrix_builds || '[]')) != '[]' &&
-      (needs.build-extensions.result == 'success' || needs.build-extensions.result == 'skipped') &&
-      (needs.merge-extension-manifests.result == 'success' || needs.merge-extension-manifests.result == 'skipped') &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.matrix_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.matrix_builds || '[]')) != '[]' &&
       (needs.sync-base-images.result == 'success' || needs.sync-base-images.result == 'skipped')
     # NOTE: Per-ref concurrency is active at the workflow level. No additional
     # job-level group is used here because it caused unexpected mid-build cancellations
@@ -1279,14 +1329,14 @@ jobs:
       # Resolver contract: only extensions published successfully by this run.
       # An empty value covers skipped or failed extension stages.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
-      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.outputs.published_extension_digests }}
+      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
     runs-on: ${{ matrix.build.os == 'windows' && 'windows-latest' || matrix.runner }}
     timeout-minutes: ${{ matrix.build.os == 'windows' && 120 || 60 }}
     strategy:
       fail-fast: false
       max-parallel: 10  # Bumped from 4: Linux builds are fast; Windows (60-90min) should not starve Linux slots
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.matrix_builds) }}
+        build: ${{ fromJson(needs.select-builds.outputs.matrix_builds) }}
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -1302,7 +1352,26 @@ jobs:
 
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The checkout of a Git tag that moved or was deleted fails: the next check is not
+      # reached. The checkout can also fail for another reason.
+      - name: Say what to do when the checkout of a re-run fails
+        if: failure() && steps.checkout.outcome == 'failure' && github.run_attempt > 1 && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          echo "::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run."
+
+      # A re-run keeps the commit of its first attempt. This job reads its branch or tag
+      # once, here, and stops before it writes to a registry when it points to another
+      # commit. A pull request and a dry run publish no image.
+      - name: Refuse a re-run whose branch or tag moved
+        if: github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          source ./scripts/bake-merge-manifests.sh
+          _require_current_ref
 
       - name: Download declared extension lineage
         id: download-extension-lineage
@@ -1709,7 +1778,7 @@ jobs:
 
   create-manifest:
     name: Create Manifest ${{ matrix.build.container }}:${{ matrix.build.tag }}
-    needs: [detect-containers, build-and-push]
+    needs: [detect-containers, select-builds, build-and-push]
     # Run manifest creation even if some builds failed (individual manifests will
     # fail gracefully if their arch-specific images are missing). This prevents
     # one failed build from blocking manifests for all other successful builds.
@@ -1722,18 +1791,38 @@ jobs:
       always() &&
       inputs.rebuild != 'sync' &&
       (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'failure') &&
-      fromJson(needs.detect-containers.outputs.matrix_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.matrix_builds || '[]')) != '[]' &&
-      github.event_name != 'pull_request'
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.matrix_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.matrix_builds || '[]')) != '[]' &&
+      github.event_name != 'pull_request' &&
+      inputs.dry_run != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.matrix_builds) }}
+        build: ${{ fromJson(needs.select-builds.outputs.matrix_builds) }}
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The checkout of a Git tag that moved or was deleted fails: the next check is not
+      # reached. The checkout can also fail for another reason.
+      - name: Say what to do when the checkout of a re-run fails
+        if: failure() && steps.checkout.outcome == 'failure' && github.run_attempt > 1
+        shell: bash
+        run: |
+          echo "::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run."
+
+      # A re-run keeps the commit of its first attempt. This job reads its branch or tag
+      # once, here, and stops before it writes to a registry when it points to another
+      # commit.
+      - name: Refuse a re-run whose branch or tag moved
+        shell: bash
+        run: |
+          source ./scripts/bake-merge-manifests.sh
+          _require_current_ref
 
       - name: Log in to container registries
         uses: ./.github/actions/docker-login
@@ -1978,14 +2067,13 @@ jobs:
 
   bake-plan:
     name: Plan bake lineage
-    needs: [detect-containers, build-extensions, merge-extension-manifests, sync-base-images]
+    needs: [detect-containers, select-builds, build-extensions, merge-extension-manifests, sync-base-images]
     if: |
       always() &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
-      (needs.build-extensions.result == 'success' || needs.build-extensions.result == 'skipped') &&
-      (needs.merge-extension-manifests.result == 'success' || needs.merge-extension-manifests.result == 'skipped') &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.sync-base-images.result == 'success' || needs.sync-base-images.result == 'skipped')
     runs-on: ubuntu-latest
     # Nine refs: two 35-second attempts plus ten seconds backoff are about
@@ -1995,7 +2083,7 @@ jobs:
       CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
-      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.outputs.published_extension_digests }}
+      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
     permissions:
       contents: read
       packages: read
@@ -2027,7 +2115,7 @@ jobs:
       - name: Resolve bake container names
         id: bake-containers
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
@@ -2062,12 +2150,12 @@ jobs:
 
       - name: Compute bake lineage plan
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
           BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
           RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
         run: |
           set -euo pipefail
@@ -2166,14 +2254,13 @@ jobs:
 
   bake-build-amd64:
     name: Bake build (amd64)
-    needs: [detect-containers, build-extensions, merge-extension-manifests, sync-base-images, bake-plan]
+    needs: [detect-containers, select-builds, build-extensions, merge-extension-manifests, sync-base-images, bake-plan]
     if: |
       always() &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
-      (needs.build-extensions.result == 'success' || needs.build-extensions.result == 'skipped') &&
-      (needs.merge-extension-manifests.result == 'success' || needs.merge-extension-manifests.result == 'skipped') &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.sync-base-images.result == 'success' || needs.sync-base-images.result == 'skipped') &&
       needs.bake-plan.result == 'success'
     runs-on: ubuntu-latest
@@ -2184,7 +2271,7 @@ jobs:
       CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
-      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.outputs.published_extension_digests }}
+      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
     permissions:
       actions: read
       contents: read
@@ -2230,7 +2317,7 @@ jobs:
       - name: Resolve bake container names
         id: bake-containers
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
@@ -2240,7 +2327,7 @@ jobs:
         id: resolve-gh-version
         if: contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           # github-runner is latest-only: exactly one version in the bake set.
@@ -2264,7 +2351,7 @@ jobs:
       - name: Prepare build contexts (github-runner agent cache)
         if: contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           # Restore runner agent cache for each github-runner version in the bake set
@@ -2328,7 +2415,7 @@ jobs:
           fi
 
       - name: Install skopeo (extension final-build self-heal fallback)
-        if: needs.detect-containers.outputs.bake_final_builds != '[]'
+        if: needs.select-builds.outputs.bake_final_builds != '[]'
         timeout-minutes: 10
         uses: ./.github/actions/install-skopeo
 
@@ -2344,7 +2431,7 @@ jobs:
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
           DRY_RUN: ${{ env.DRY_RUN }}
           DOCKER_NO_CACHE: ${{ env.DOCKER_NO_CACHE }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           PR_TAG_SUFFIX: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && format('-pr{0}', github.event.pull_request.number) || '' }}
           REBUILD: ${{ (inputs.rebuild != '' && inputs.rebuild != 'none' && inputs.rebuild) || (inputs.force_rebuild == true && 'all') || 'none' }}
         run: |
@@ -2464,7 +2551,7 @@ jobs:
           BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
           RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_GENERATE_FINAL_BUILD: ${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
+          BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
         run: |
           set -euo pipefail
@@ -2801,14 +2888,13 @@ jobs:
 
   bake-build-arm64:
     name: Bake build (arm64)
-    needs: [detect-containers, build-extensions, merge-extension-manifests, sync-base-images, bake-plan]
+    needs: [detect-containers, select-builds, build-extensions, merge-extension-manifests, sync-base-images, bake-plan]
     if: |
       always() &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
-      (needs.build-extensions.result == 'success' || needs.build-extensions.result == 'skipped') &&
-      (needs.merge-extension-manifests.result == 'success' || needs.merge-extension-manifests.result == 'skipped') &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.sync-base-images.result == 'success' || needs.sync-base-images.result == 'skipped') &&
       needs.bake-plan.result == 'success'
     runs-on: ubuntu-24.04-arm
@@ -2819,7 +2905,7 @@ jobs:
       CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
-      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.outputs.published_extension_digests }}
+      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
     permissions:
       actions: read
       contents: read
@@ -2865,7 +2951,7 @@ jobs:
       - name: Resolve bake container names
         id: bake-containers
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
@@ -2875,7 +2961,7 @@ jobs:
         id: resolve-gh-version
         if: contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           # github-runner is latest-only: exactly one version in the bake set.
@@ -2899,7 +2985,7 @@ jobs:
       - name: Prepare build contexts (github-runner agent cache)
         if: contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           versions=$(printf '%s' "$BAKE_BUILDS_JSON" \
@@ -2943,7 +3029,7 @@ jobs:
           done
 
       - name: Install skopeo (extension final-build self-heal fallback)
-        if: needs.detect-containers.outputs.bake_final_builds != '[]'
+        if: needs.select-builds.outputs.bake_final_builds != '[]'
         timeout-minutes: 10
         uses: ./.github/actions/install-skopeo
 
@@ -2959,7 +3045,7 @@ jobs:
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
           DRY_RUN: ${{ env.DRY_RUN }}
           DOCKER_NO_CACHE: ${{ env.DOCKER_NO_CACHE }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           PR_TAG_SUFFIX: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && format('-pr{0}', github.event.pull_request.number) || '' }}
           REBUILD: ${{ (inputs.rebuild != '' && inputs.rebuild != 'none' && inputs.rebuild) || (inputs.force_rebuild == true && 'all') || 'none' }}
         run: |
@@ -3066,7 +3152,7 @@ jobs:
           BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
           RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_GENERATE_FINAL_BUILD: ${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
+          BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
         run: |
           set -euo pipefail
@@ -3130,14 +3216,15 @@ jobs:
 
   bake-test:
     name: Run bats tests (bake) ${{ matrix.build.container }}:${{ matrix.build.tag }}
-    needs: [detect-containers, bake-build-amd64]
+    needs: [detect-containers, select-builds, bake-build-amd64]
     if: |
       always() &&
       github.event_name != 'pull_request' &&
       inputs.dry_run != true &&
       inputs.run_tests == true &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       needs.bake-build-amd64.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -3145,7 +3232,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.bake_builds || '[]') }}
+        build: ${{ fromJson(needs.select-builds.outputs.bake_builds || '[]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3211,13 +3298,14 @@ jobs:
   # ---------------------------------------------------------------------------
   bake-trivy:
     name: Trivy scan (bake) ${{ matrix.build.container }}:${{ matrix.build.tag }} (${{ matrix.arch }})
-    needs: [detect-containers, bake-build-amd64, bake-build-arm64]
+    needs: [detect-containers, select-builds, bake-build-amd64, bake-build-arm64]
     if: |
       always() &&
       github.event_name != 'pull_request' &&
       inputs.dry_run != true &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       needs.bake-build-amd64.result == 'success' &&
       needs.bake-build-arm64.result == 'success'
     runs-on: ubuntu-latest
@@ -3229,7 +3317,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.bake_builds || '[]') }}
+        build: ${{ fromJson(needs.select-builds.outputs.bake_builds || '[]') }}
         arch: [amd64, arm64]
     steps:
       - name: Checkout repository
@@ -3393,14 +3481,15 @@ jobs:
   # ---------------------------------------------------------------------------
   test-images-amd64:
     name: Test images (amd64)
-    needs: [detect-containers, bake-build-amd64, bake-build-arm64]
+    needs: [detect-containers, select-builds, bake-build-amd64, bake-build-arm64]
     if: |
       !cancelled() &&
       github.event_name != 'pull_request' &&
       inputs.dry_run != true &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure') &&
       (needs.bake-build-arm64.result == 'success' || needs.bake-build-arm64.result == 'failure') &&
       needs.bake-build-amd64.outputs.pushed_cells != '' &&
@@ -3450,14 +3539,15 @@ jobs:
 
   test-images-arm64:
     name: Test images (arm64)
-    needs: [detect-containers, bake-build-amd64, bake-build-arm64]
+    needs: [detect-containers, select-builds, bake-build-amd64, bake-build-arm64]
     if: |
       !cancelled() &&
       github.event_name != 'pull_request' &&
       inputs.dry_run != true &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure') &&
       (needs.bake-build-arm64.result == 'success' || needs.bake-build-arm64.result == 'failure') &&
       needs.bake-build-arm64.outputs.pushed_cells != '' &&
@@ -3510,13 +3600,14 @@ jobs:
     # architecture tag names another digest when it reads it, and publishes the
     # others by the digests that were tested.
     name: Bake merge manifests + DockerHub mirror
-    needs: [detect-containers, bake-build-amd64, bake-build-arm64, test-images-amd64, test-images-arm64]
+    needs: [detect-containers, select-builds, bake-build-amd64, bake-build-arm64, test-images-amd64, test-images-arm64]
     if: |
       !cancelled() &&
       github.event_name != 'pull_request' &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure') &&
       (needs.bake-build-arm64.result == 'success' || needs.bake-build-arm64.result == 'failure')
     # NOTE: No job-level concurrency here — a cell admitted to retained-bake
@@ -3571,7 +3662,7 @@ jobs:
       - name: Resolve bake container names
         id: bake-containers
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
@@ -3580,12 +3671,12 @@ jobs:
       - name: Canonical GHCR manifest merge (strict, fail-closed)
         id: bake-merge-step
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
           BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
           RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           DRY_RUN: ${{ env.DRY_RUN }}
           BAKE_TESTED_AMD64: ${{ needs.test-images-amd64.outputs.passed_cells }}
@@ -3667,12 +3758,12 @@ jobs:
         if: always() && (steps.bake-merge-step.outcome == 'success' || steps.bake-merge-step.outcome == 'failure')
         continue-on-error: true
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
           BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
           RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_GENERATE_FINAL_BUILD: ${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
+          BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           BAKE_MERGE_PUBLISHED_TAGS_FILE: .bake-merge-published-tags.jsonl
@@ -3708,7 +3799,7 @@ jobs:
           BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
           RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           MERGE_OUTCOME: ${{ steps.bake-merge-step.outcome }}
           BAKE_MERGE_PUBLISHED_TAGS_FILE: .bake-merge-published-tags.jsonl
         run: |
@@ -3812,13 +3903,14 @@ jobs:
   # ---------------------------------------------------------------------------
   bake-attest:
     name: Attest SBOM (bake) ${{ matrix.build.container }}:${{ matrix.build.tag }}
-    needs: [detect-containers, bake-build-amd64]
+    needs: [detect-containers, select-builds, bake-build-amd64]
     if: |
       always() &&
       github.event_name != 'pull_request' &&
       inputs.dry_run != true &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -3830,7 +3922,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.bake_builds || '[]') }}
+        build: ${{ fromJson(needs.select-builds.outputs.bake_builds || '[]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3924,7 +4016,7 @@ jobs:
   #     next run via the carry-forward logic in detect-containers.
   publish-coverage-checkpoint:
     name: Publish coverage checkpoint tag
-    needs: [detect-containers, build-extensions, merge-extension-manifests, build-and-push, create-manifest, bake-plan, bake-build-amd64, bake-build-arm64, bake-merge]
+    needs: [detect-containers, plan-extension-legs, build-extensions, merge-extension-manifests, select-builds, build-and-push, create-manifest, bake-plan, bake-build-amd64, bake-build-arm64, bake-merge]
     # Advance on every completed master push, even when build jobs failed.
     # A cancelled run or a failed detect-containers job blocks advancement.
     if: |
@@ -3967,7 +4059,9 @@ jobs:
           MATRIX_CONTAINERS: ${{ needs.detect-containers.outputs.containers }}
           # The run had bake images to build, and its plan or a build is not green,
           # skipped included.
-          BAKE_INCOMPLETE: ${{ inputs.rebuild != 'sync' && fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null && toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' && !(needs.bake-plan.result == 'success' && needs.bake-build-amd64.result == 'success' && needs.bake-build-arm64.result == 'success') && 'true' || 'false' }}
+          BAKE_INCOMPLETE: ${{ inputs.rebuild != 'sync' && fromJson(needs.select-builds.outputs.bake_builds || '[]') != null && toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' && !(needs.bake-plan.result == 'success' && needs.bake-build-amd64.result == 'success' && needs.bake-build-arm64.result == 'success') && 'true' || 'false' }}
+          # An extension job failed, or the lists of images were not computed.
+          EXTENSIONS_INCOMPLETE: ${{ (contains(fromJson('["failure", "cancelled"]'), needs.plan-extension-legs.result) || contains(fromJson('["failure", "cancelled"]'), needs.build-extensions.result) || contains(fromJson('["failure", "cancelled"]'), needs.merge-extension-manifests.result) || needs.select-builds.result != 'success') && 'true' || 'false' }}
           # github.repository is owner/repo format (trusted context, no user content).
           GH_REPOSITORY: ${{ github.repository }}
           # Required by open-dep-failure-issue.sh source-time :? guards (per-container issue loops).
@@ -4035,6 +4129,12 @@ jobs:
           # each container: keep them all, like an unattributed failure.
           if [[ "$BAKE_INCOMPLETE" == "true" ]]; then
             echo "::warning::the bake plan or a bake build is not green: every container of this run stays to be rebuilt"
+            unmapped=true
+          fi
+          # The same when the extensions failed: the record of a red extension job can
+          # be absent, and its container was left out of the builds.
+          if [[ "$EXTENSIONS_INCOMPLETE" == "true" ]]; then
+            echo "::warning::an extension job failed or the lists of images were not computed: every container of this run stays to be rebuilt"
             unmapped=true
           fi
 
@@ -4185,7 +4285,7 @@ jobs:
           echo "failed_this_run=${ftr_safe}" >> "$GITHUB_OUTPUT"
 
   summary:
-    needs: [detect-containers, build-extensions, merge-extension-manifests, build-and-push, create-manifest, sync-registries, publish-coverage-checkpoint, bake-plan, bake-build-amd64, bake-build-arm64, test-images-amd64, test-images-arm64, bake-merge, bake-attest, e2e-gate]
+    needs: [detect-containers, plan-extension-legs, build-extensions, merge-extension-manifests, select-builds, build-and-push, create-manifest, sync-registries, publish-coverage-checkpoint, bake-plan, bake-build-amd64, bake-build-arm64, test-images-amd64, test-images-arm64, bake-merge, bake-attest, e2e-gate]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -4215,8 +4315,9 @@ jobs:
           # ---------------------------------------------------------------
           # Step A — compute both machine signals up front, branch-free.
           #
-          # build-and-push is SKIPPED (not failed) when build-extensions or
-          # merge-extension-manifests fail, so we must check all three jobs.
+          # After a failed extension job, the images of its containers are left out
+          # of the builds and the other jobs can all be green, so the three
+          # extension jobs are checked.
           # create-manifest is included: it publishes the multi-arch manifest
           # and has no job-level continue-on-error; its failure means the
           # image was not fully published.
@@ -4233,6 +4334,7 @@ jobs:
           # ---------------------------------------------------------------
           detect_result="${{ needs.detect-containers.result }}"
           bap_result="${{ needs.build-and-push.result }}"
+          pel_result="${{ needs.plan-extension-legs.result }}"
           bex_result="${{ needs.build-extensions.result }}"
           mem_result="${{ needs.merge-extension-manifests.result }}"
           cm_result="${{ needs.create-manifest.result }}"
@@ -4247,7 +4349,7 @@ jobs:
           # build_failed: any monitored pipeline job failed or cancelled.
           # Includes bake jobs so a bake-only master run surfaces failures correctly.
           build_failed=false
-          for _r in "$detect_result" "$bap_result" "$bex_result" "$mem_result" "$cm_result" \
+          for _r in "$detect_result" "$bap_result" "$pel_result" "$bex_result" "$mem_result" "$cm_result" \
                     "$bake_amd64_result" "$bake_arm64_result" \
                     "$test_images_amd64_result" "$test_images_arm64_result" \
                     "$bake_merge_result" "$e2egate_result"; do
@@ -4255,9 +4357,14 @@ jobs:
               build_failed=true
             fi
           done
+          # Without the lists the jobs that work on these images do not start: a skipped
+          # job is a failure here too.
+          if [ "${{ needs.select-builds.result }}" != "success" ]; then
+            build_failed=true
+          fi
           # A bake plan that is not green leaves its builds skipped, which is no
           # failure by itself: with bake images to build, it is one.
-          bake_incomplete="${{ inputs.rebuild != 'sync' && fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null && toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' && !(needs.bake-plan.result == 'success' && needs.bake-build-amd64.result == 'success' && needs.bake-build-arm64.result == 'success') && 'true' || 'false' }}"
+          bake_incomplete="${{ inputs.rebuild != 'sync' && fromJson(needs.select-builds.outputs.bake_builds || '[]') != null && toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' && !(needs.bake-plan.result == 'success' && needs.bake-build-amd64.result == 'success' && needs.bake-build-arm64.result == 'success') && 'true' || 'false' }}"
           if [ "$bake_incomplete" = "true" ]; then
             build_failed=true
           fi
@@ -4713,7 +4820,7 @@ jobs:
           fi
           case "$BUILD_FAILED" in
             false) echo "build-gate PASS (no failed or cancelled build job)" ;;
-            true)  echo "build-gate FAIL: a build, bake or e2e job failed or was cancelled"; exit 1 ;;
+            true)  echo "build-gate FAIL: the summary reports a run that failed or is incomplete; read it"; exit 1 ;;
             *)     echo "build-gate FAIL (build_failed='$BUILD_FAILED')"; exit 1 ;;
           esac
 

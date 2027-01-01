@@ -2,17 +2,21 @@
 """Evaluate GitHub Actions expressions, for the tests that run workflow parts.
 
   gha_expression.py if '<condition>' < context.json     prints true or false
+  gha_expression.py starts '<job as JSON>' < context.json     prints true or false
   gha_expression.py render < {"text": ..., "context": ...}
 
 The context holds the objects an expression reads (needs, steps, inputs, github,
-env) and "status" (success, failure or cancelled) for the status functions.
+env) and "status" (success, failure or cancelled) for the status functions. For a
+job, the status comes from the results of its `needs`, and "cancelled": true is a run
+that was cancelled.
 As on GitHub, a name that does not exist gives an empty value.
 """
+import glob
 import json
 import re
 import sys
 
-TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|(\d+)|([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)|\.([A-Za-z_][\w-]*))")
+TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|>(?!=)|!|\(|\)|,)|'((?:[^']|'')*)'|(\d+)|([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)|\.([A-Za-z_][\w-]*))")
 STATUS = ("always", "success", "failure", "cancelled")
 
 
@@ -52,6 +56,12 @@ def equal(left, right):
     if isinstance(left, (dict, list)) or isinstance(right, (dict, list)):
         return left is right
     return number(left) == number(right)
+
+
+def greater(left, right):
+    if any(isinstance(value, (dict, list)) for value in (left, right)) or isinstance(left, str) and isinstance(right, str):
+        raise SystemExit("unsupported comparison: > is for numbers here")
+    return number(left) > number(right)
 
 
 def true(value):
@@ -115,6 +125,8 @@ class Expression:
                 value = (lambda left, right: lambda: equal(left(), right()))(value, self.unary())
             elif self.take("!="):
                 value = (lambda left, right: lambda: not equal(left(), right()))(value, self.unary())
+            elif self.take(">"):
+                value = (lambda left, right: lambda: greater(left(), right()))(value, self.unary())
             else:
                 return value
 
@@ -165,6 +177,10 @@ class Expression:
             return json.loads(arguments[0])
         if name == "tojson":
             return json.dumps(arguments[0])
+        if name == "hashfiles":
+            return "a hash" if any(glob.glob(pattern) for pattern in arguments) else ""
+        if name == "format":
+            return re.sub(r"\{(\d+)\}", lambda place: shown(arguments[int(place[1]) + 1]), arguments[0])
         raise SystemExit(f"unsupported function: {name}")
 
 
@@ -173,6 +189,18 @@ def condition(text, context):
     if not re.search(r"\b(%s)\s*\(" % "|".join(STATUS), text):
         text = f"success() && ({text})"
     return true(Expression(text, context).result())
+
+
+def before_job(job, context):
+    """What the condition of a job reads: the jobs of its `needs` only, and a status.
+    After a skipped job, neither success() nor failure() holds."""
+    declared = job.get("needs", [])
+    declared = [declared] if isinstance(declared, str) else declared
+    needs = {name: given for name, given in context["needs"].items() if name in declared}
+    results = [given["result"] for given in needs.values()]
+    status = "cancelled" if context.get("cancelled") else "failure" if "failure" in results \
+        else "success" if all(result == "success" for result in results) else "skipped"
+    return {**context, "needs": needs, "status": status}
 
 
 def shown(value):
@@ -190,6 +218,9 @@ def render(text, context):
 if __name__ == "__main__":
     if sys.argv[1] == "if":
         print(str(condition(sys.argv[2], json.load(sys.stdin))).lower())
+    elif sys.argv[1] == "starts":
+        declared = json.loads(sys.argv[2])
+        print(str(condition(str(declared.get("if", "")), before_job(declared, json.load(sys.stdin)))).lower())
     else:
         request = json.load(sys.stdin)
         print(render(request["text"], request["context"]))

@@ -14,6 +14,8 @@
 #             of its file
 #   other-sbom  the digests of the images for which syft describes another image
 #   left/     files that an earlier attempt left in .build-lineage
+# An image whose cell is "final" is in the plan only when the final images are asked
+# for, and plans has a line for each plan: true when they were.
 # An image has a letter: index_digest and image_digest give its digests, and the
 # tests read a letter for each digest that has one.
 # The bake refuses to build for another platform than the one of the job.
@@ -73,17 +75,19 @@ setup_bake_job() {
 
     cat > scripts/generate-bake-hcl.sh <<'EOF'
 #!/usr/bin/env bash
-cells=false containers=()
+cells=false containers=() final="${BAKE_GENERATE_FINAL_BUILD:-false}"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --cells) cells=true ;;
+        --include-final-build) final=true ;;
         --scope*|--container-scopes) shift ;;
         --*) ;;
         *) containers+=("$1") ;;
     esac
     shift
 done
-jq -c --argjson cells "$cells" 'map(select(.container as $c | $ARGS.positional | index($c)))
+echo "$final" >> "$STAND_IN/plans"
+jq -c --argjson cells "$cells" --argjson final "$final" 'map(select((.container as $c | $ARGS.positional | index($c)) and ($final or .final != true)))
     | if $cells then . else {target: (map({(.target_id): {}}) + [{base_dep: {}}] | add),
         group: {default: {targets: map(.target_id)}}} end' "$STAND_IN/cells.json" --args "${containers[@]}"
 EOF
@@ -206,25 +210,25 @@ base_answers() {
 # machine, with the same checkout, and fails when its condition does not let it start.
 # Gives RESULT, its description, and $output, its log.
 run_job() {
-    local context starts
+    local context
     export JOB_PLATFORM="linux/${1##*-}"
     rm -rf .build-lineage .bake-plan .sbom-attest bake-plan.json bake-base-descriptors.json "$TEST_TEMP_DIR/temp"
     mkdir -p "$TEST_TEMP_DIR/temp"
     [[ ! -d "$STAND_IN/left" ]] || cp -r "$STAND_IN/left" .build-lineage
     context=$(jq -cn --arg builds "$BAKE_BUILDS" '{github: {event_name: "push", run_id: "77", run_attempt: "1",
             repository: "me/repo", repository_owner: "me", event: {}}, inputs: {},
-        needs: {"detect-containers": {result: "success", outputs: {bake_builds: $builds, bake_final_builds: "[]", container_scopes: ""}},
+        needs: {"detect-containers": {result: "success", outputs: {bake_final_builds: "[\"postgres\"]", container_scopes: "",
+                bake_builds: ($builds | fromjson + [{container: "postgres", tag: "18", version: "18", is_latest_version: true}] | tojson)}},
+            "select-builds": {result: "success", outputs: {bake_builds: $builds, bake_final_builds: "[]"}},
             "build-extensions": {result: "skipped", outputs: {}}, "merge-extension-manifests": {result: "skipped", outputs: {}},
             "sync-base-images": {result: "success"}, "bake-plan": {result: "success"}}}' | jq -c "${2:-.}")
-    starts=$(jq -c '.status = if any(.needs[]; .result == "failure") then "failure" else "success" end' <<< "$context" \
-        | python3 "$TESTS_DIR/gha_expression.py" if "$(jq -r --arg job "$1" '.jobs[$job].if // ""' "$TEST_TEMP_DIR/workflow.json")")
-    [[ "$starts" == true ]] || { echo "$1 does not start"; return 1; }
     RESULT=$(jq -cn --argjson context "$context" --arg artifacts "$ARTIFACTS" --arg temp "$TEST_TEMP_DIR/temp" \
         --argjson fail "$FAILED_ACTIONS" '{context: $context, artifacts: $artifacts, temp: $temp, fail: $fail}' \
         | python3 "$TESTS_DIR/gha_job.py" "$TEST_TEMP_DIR/workflow.json" "$1" 2> "$TEST_TEMP_DIR/log") || {
         cat "$TEST_TEMP_DIR/log"
         return 1
     }
+    [[ "$(color)" != skipped ]] || { echo "$1 does not start"; return 1; }
     # shellcheck disable=SC2034  # read by the tests, like the one of bats
     output=$(< "$TEST_TEMP_DIR/log")
 }
@@ -268,4 +272,82 @@ asked() {
 attempts_made() {
     [[ -e "$STAND_IN/docker-calls" ]] || { echo 0; return 0; }
     grep -c '^buildx bake' "$STAND_IN/docker-calls" || true
+}
+
+# run_context [<jq change>]: what the jobs of a push to master read, after green
+# extension jobs. The detection selected, for bake, openresty:new and postgres:18,
+# and for the matrix openresty:old, postgres:17 and the Windows image of github-runner.
+run_context() {
+    jq -cn 'def cell(c; t; v; latest): {container: c, tag: t, version: t, full_version: t, variant: v, flavor: v,
+            build_flavor: "", dockerfile: "Dockerfile", os: "linux", is_default: true, is_latest_version: latest};
+        [cell("openresty"; "new"; ""; true), cell("postgres"; "18"; "base"; true)] as $bake
+        | [cell("openresty"; "old"; ""; false), cell("postgres"; "17"; "base"; true),
+            cell("github-runner"; "3-windows-ltsc2022"; "windows-ltsc2022-base"; true)
+            + {os: "windows", version: "3", flavor: "windows-ltsc2022", build_flavor: "base", dockerfile: "Dockerfile.windows", is_default: false}] as $matrix
+        | {inputs: {}, secrets: {GITHUB_TOKEN: "token", DOCKERHUB_USERNAME: "me", DOCKERHUB_TOKEN: "token"},
+        github: {event_name: "push", ref: "refs/heads/master", repository: "me/repo", repository_owner: "me", actor: "me",
+            run_id: "77", run_attempt: "1", event: {}},
+        needs: {"detect-containers": {result: "success", outputs: {count: "3", builds_count: "5", containers: "[\"github-runner\",\"openresty\",\"postgres\"]",
+                builds: ($bake + $matrix | tojson), bake_builds: ($bake | tojson), matrix_builds: ($matrix | tojson),
+                bake_final_builds: "[\"postgres\"]", extension_builds: "[\"postgres\"]", force_extension_builds: "false", container_scopes: "",
+                e2e_builds: "[]"}},
+            "plan-extension-legs": {result: "success"}, "build-extensions": {result: "success"},
+            "merge-extension-manifests": {result: "success", outputs: {published_extension_digests: ""}},
+            "sync-base-images": {result: "success"}}}' | jq -c "${1:-.}"
+}
+
+# An extension build that failed, as a change to run_context.
+# shellcheck disable=SC2034  # read by the tests
+EXTENSION_FAILED='.needs."build-extensions".result = "failure"
+    | .needs."merge-extension-manifests" = {result: "skipped", outputs: {}}'
+
+# An extension merge that failed, or was cancelled, after it gave its list.
+# shellcheck disable=SC2034  # read by the tests
+MERGE_FAILED='.needs."merge-extension-manifests" = {result: "failure", outputs: {published_extension_digests: "pgvector"}}'
+# shellcheck disable=SC2034  # read by the tests
+MERGE_CANCELLED='.needs."merge-extension-manifests" = {result: "cancelled", outputs: {published_extension_digests: "pgvector"}}'
+
+# An extension merge that gave its list, and where it leaves their records.
+# shellcheck disable=SC2034  # read by the tests
+MERGE_GREEN='.needs."merge-extension-manifests".outputs.published_extension_digests = "pgvector"'
+extension_records() {
+    mkdir -p "$TEST_TEMP_DIR/play-artifacts/ext-lineage-77"
+    touch "$TEST_TEMP_DIR/play-artifacts/ext-lineage-77/ext-pgvector-pg17-versionset.json"
+}
+
+# played_workflow: the file of the workflow, as JSON.
+played_workflow() {
+    local workflow="$TEST_TEMP_DIR/played-workflow.json"
+    [[ -s "$workflow" ]] || yq -o=json "$PROJECT_ROOT/.github/workflows/auto-build.yaml" > "$workflow"
+    echo "$workflow"
+}
+
+# own_needs <job> <context>: the context as this job sees it: on GitHub, a job sees
+# only the jobs of its own `needs`.
+own_needs() {
+    jq -c --slurpfile workflow "$(played_workflow)" --arg job "$1" '([$workflow[0].jobs[$job].needs // []] | flatten) as $needs
+        | .needs |= with_entries(select(.key as $key | $needs | index($key)))' <<< "$2"
+}
+
+# starts <job> <context>: whether the condition of this job lets it start.
+starts() {
+    python3 "$TESTS_DIR/gha_expression.py" starts "$(jq -ec --arg job "$1" '.jobs[$job]' "$(played_workflow)")" <<< "$2"
+}
+
+# play_job <job> <context> [<jq change to the scenario of gha_job.py>]: runs a job in
+# the current directory if its condition holds, and prints its result and outputs.
+# $TEST_TEMP_DIR/play-log has the logs of the jobs.
+play_job() {
+    rm -rf "$TEST_TEMP_DIR/play-temp"
+    mkdir -p "$TEST_TEMP_DIR/play-temp"
+    jq -cn --argjson context "$2" --arg at "$TEST_TEMP_DIR" \
+        '{context: $context, artifacts: "\($at)/play-artifacts", temp: "\($at)/play-temp"}' | jq -c "${3:-.}" \
+        | python3 "$TESTS_DIR/gha_job.py" "$(played_workflow)" "$1" 2>> "$TEST_TEMP_DIR/play-log"
+}
+
+# with_lists <context>: the context once the job that computes the lists has run.
+with_lists() {
+    local lists
+    lists=$(play_job select-builds "$1") || return 1
+    jq -c --argjson lists "$lists" '.needs."select-builds" = ($lists | {result, outputs})' <<< "$1"
 }
