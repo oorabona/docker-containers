@@ -183,7 +183,6 @@ PHP-FPM for production applications with Composer.
 | Argument | Default | Description |
 |----------|---------|-------------|
 | `VERSION` | (required) | PHP version |
-| `COMPOSER_AUTH` | `""` | Composer authentication JSON |
 
 ### Environment Variables
 
@@ -192,7 +191,7 @@ PHP-FPM for production applications with Composer.
 | `APP_ENV` | `prod` | Application environment |
 | `APP_DEBUG` | `0` | Debug mode (0/1) |
 | `APP_BASE_PATH` | `/var/www/app/` | Application root |
-| `COMPOSER_AUTH` | `""` | Composer auth config |
+| `COMPOSER_AUTH` | (not set) | Composer authentication JSON, read by `composer` at run time |
 | `COMPOSER_CACHE_DIR` | `/var/www/.composer/` | Composer cache location |
 
 ### Ports
