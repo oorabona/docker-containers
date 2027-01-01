@@ -20,16 +20,35 @@ teardown() {
 
 # runs <job> <jq change to the context of a normal push>: prints true or false.
 runs() {
-    local context condition
-    context=$(jq -cn '{status: "success", github: {event_name: "push", repository: "me/repo"}, inputs: {},
+    starts "$1" "$(jq -cn '{github: {event_name: "push", repository: "me/repo"}, inputs: {},
         needs: {"detect-containers": {result: "success", outputs: {bake_builds: "[{\"container\":\"detected\"}]", e2e_builds: "[{}]"}},
             "select-builds": {result: "success", outputs: {bake_builds: "[{\"container\":\"sslh\"}]"}},
             "build-extensions": {result: "skipped"}, "merge-extension-manifests": {result: "skipped"}, "sync-base-images": {result: "success"},
             "bake-build-amd64": {result: "success", outputs: {pushed_cells: "[{\"container\":\"sslh\"}]"}},
             "bake-build-arm64": {result: "success", outputs: {pushed_cells: "[{\"container\":\"sslh\"}]"}},
-            "test-images-amd64": {result: "success"}, "test-images-arm64": {result: "success"}}}' | jq -c "$2")
-    condition=$(jq -er --arg job "$1" '.jobs[$job].if' <<< "$WORKFLOW") || return 1
-    python3 tests/gha_expression.py if "$condition" <<< "$(own_needs "$1" "$context")"
+            "test-images-amd64": {result: "success"}, "test-images-arm64": {result: "success"}}}' | jq -c "$2")"
+}
+
+@test "a job whose condition names no status function does not start after a job that was skipped" {
+    local result cancelled condition expected
+    while read -r result cancelled condition expected; do
+        [ "$(python3 tests/gha_expression.py starts "$(jq -cn --arg condition "$condition" '{needs: ["a", "b"], if: $condition}')" \
+            <<< "{\"cancelled\":$cancelled,\"needs\":{\"a\":{\"result\":\"success\"},\"b\":{\"result\":\"$result\"},\"c\":{\"result\":\"failure\"}}}")" = "$expected" ] \
+            || { echo "$result $cancelled $condition"; return 1; }
+    done <<'EOF'
+success false true true
+skipped false true false
+cancelled false true false
+failure false true false
+success true true false
+skipped false always() true
+skipped true always() true
+skipped false !cancelled() true
+cancelled false !cancelled() true
+skipped true !cancelled() false
+skipped false failure() false
+failure false failure() true
+EOF
 }
 
 @test "the image test jobs start for a build that publishes, and only then" {
@@ -41,7 +60,7 @@ runs() {
         [ "$(runs "$job" '.github.event_name = "pull_request"')" = false ]
         [ "$(runs "$job" '.inputs.rebuild = "sync"')" = false ]
         [ "$(runs "$job" '.needs."select-builds".outputs.bake_builds = "[]"')" = false ]
-        [ "$(runs "$job" '.status = "cancelled"')" = false ]
+        [ "$(runs "$job" '.cancelled = true')" = false ]
     done
 }
 
@@ -49,21 +68,21 @@ runs() {
     local arch red list stopped built
     for arch in amd64 arm64; do
         for red in amd64 arm64; do
-            [ "$(runs "test-images-$arch" ".status = \"failure\" | .needs.\"bake-build-$red\".result = \"failure\"")" = true ]
+            [ "$(runs "test-images-$arch" ".needs.\"bake-build-$red\".result = \"failure\"")" = true ]
             # A build that did not end gives no list to trust, whatever it says.
             for stopped in cancelled skipped; do
-                [ "$(runs "test-images-$arch" ".status = \"failure\" | .needs.\"bake-build-$red\".result = \"$stopped\"")" = false ]
+                [ "$(runs "test-images-$arch" ".needs.\"bake-build-$red\".result = \"$stopped\"")" = false ]
             done
         done
-        [ "$(runs "test-images-$arch" '.status = "failure" | .needs."bake-build-amd64".result = "failure" | .needs."bake-build-arm64".result = "failure"')" = true ]
+        [ "$(runs "test-images-$arch" '.needs."bake-build-amd64".result = "failure" | .needs."bake-build-arm64".result = "failure"')" = true ]
         # No output at all, an output never written, and an empty list.
         for list in 'del(.needs."bake-build-ARCH".outputs)' '.needs."bake-build-ARCH".outputs.pushed_cells = ""' \
             '.needs."bake-build-ARCH".outputs.pushed_cells = "[]"'; do
             for built in failure success; do
-                [ "$(runs "test-images-$arch" ".status = \"$built\" | .needs.\"bake-build-$arch\".result = \"$built\" | ${list//ARCH/$arch}")" = false ]
+                [ "$(runs "test-images-$arch" ".needs.\"bake-build-$arch\".result = \"$built\" | ${list//ARCH/$arch}")" = false ]
                 # The other architecture has its list.
                 [ "$(runs "test-images-$([[ "$arch" == amd64 ]] && echo arm64 || echo amd64)" \
-                    ".status = \"$built\" | .needs.\"bake-build-$arch\".result = \"$built\" | ${list//ARCH/$arch}")" = true ]
+                    ".needs.\"bake-build-$arch\".result = \"$built\" | ${list//ARCH/$arch}")" = true ]
             done
         done
     done
@@ -77,7 +96,7 @@ runs() {
             [[ "$amd64$arm64" != *cancelled* && "$amd64$arm64" != *skipped* ]] || expected=false
             # An architecture without a list has its tests skipped.
             for tests in 'success success' 'success skipped' 'skipped success' 'skipped skipped'; do
-                [ "$(runs bake-merge ".status = \"failure\" | .needs.\"bake-build-amd64\".result = \"$amd64\"
+                [ "$(runs bake-merge ".needs.\"bake-build-amd64\".result = \"$amd64\"
                     | .needs.\"bake-build-arm64\".result = \"$arm64\" | .needs.\"test-images-amd64\".result = \"${tests% *}\"
                     | .needs.\"test-images-arm64\".result = \"${tests#* }\"")" = "$expected" ]
             done
@@ -88,13 +107,13 @@ runs() {
 }
 
 @test "the signatures start after a red amd64 build" {
-    [ "$(runs bake-attest '.status = "failure" | .needs."bake-build-amd64".result = "failure"')" = true ]
+    [ "$(runs bake-attest '.needs."bake-build-amd64".result = "failure"')" = true ]
 }
 
 @test "a run cancelled before its end publishes no coverage checkpoint" {
     local push='.github = {event_name: "push", ref: "refs/heads/master"}'
-    [ "$(runs publish-coverage-checkpoint "$push | .status = \"failure\" | .needs.\"bake-build-amd64\".result = \"failure\"")" = true ]
-    [ "$(runs publish-coverage-checkpoint "$push | .status = \"cancelled\"")" = false ]
+    [ "$(runs publish-coverage-checkpoint "$push | .needs.\"bake-build-amd64\".result = \"failure\"")" = true ]
+    [ "$(runs publish-coverage-checkpoint "$push | .cancelled = true")" = false ]
 }
 
 @test "the merge runs whatever the image tests gave, except in a cancelled run" {
@@ -105,12 +124,12 @@ runs() {
         for result in failure cancelled; do
             for event in '.github.event_name = "push"' \
                 '.github.event_name = "workflow_dispatch" | .inputs = {dry_run: false, rebuild: "changed"}'; do
-                [ "$(runs bake-merge "$event | .status = \"failure\" | .needs.\"test-images-$arch\".result = \"$result\"")" = true ]
+                [ "$(runs bake-merge "$event | .needs.\"test-images-$arch\".result = \"$result\"")" = true ]
             done
         done
     done
     [ "$(runs bake-merge '.inputs.dry_run = true | .needs."test-images-amd64".result = "skipped" | .needs."test-images-arm64".result = "skipped"')" = true ]
-    [ "$(runs bake-merge '.status = "cancelled"')" = false ]
+    [ "$(runs bake-merge '.cancelled = true')" = false ]
 }
 
 @test "the merge waits for both image test jobs and reads the list of each" {
@@ -149,13 +168,11 @@ gate() {
     context=$(jq -c --argjson results "$1" --arg builds "$builds" --argjson inputs "${3:-null}" \
         '{github: {event_name: (if $inputs == "pull_request" then $inputs elif $inputs then "workflow_dispatch" else "push" end)},
         inputs: ($inputs | objects // {}), env: {DRY_RUN: "false"},
-        status: (if any($results[]; . == "failure" or . == "cancelled") then "failure" else "success" end),
-        needs: (.jobs.summary.needs | map({(.): {result: ($results[.] // "success"),
+        needs: ({summary: {result: "success"}} + (.jobs.summary.needs | map({(.): {result: ($results[.] // "success"),
             outputs: (if . == "detect-containers" then {count: "1", containers: "[\"sslh\"]", bake_builds: "[{\"container\":\"detected\"}]"}
-                elif . == "select-builds" then {bake_builds: $builds} else {} end)}}) | add)}' <<< "$WORKFLOW")
+                elif . == "select-builds" then {bake_builds: $builds} else {} end)}}) | add))}' <<< "$WORKFLOW")
     for job in summary build-gate; do
-        [ "$(python3 tests/gha_expression.py if "$(jq -r --arg job "$job" '.jobs[$job].if // ""' <<< "$WORKFLOW")" <<< "$context")" = true ] \
-            || { echo "$job does not run"; return 91; }
+        [ "$(starts "$job" "$context")" = true ] || { echo "$job does not run"; return 91; }
     done
     script=$(jq -c --argjson context "$context" '{context: $context,
         text: (.jobs.summary.steps[] | select(.id == "summary") | .run)}' <<< "$WORKFLOW" \
@@ -250,7 +267,7 @@ _selected() {
     for job in plan-extension-legs build-extensions merge-extension-manifests; do
         for result in failure cancelled; do
             # The jobs after a red one are skipped, the jobs before it are green.
-            [ "$(_selected "$(run_context "$two | .status = \"failure\" | .needs.\"$job\".result = \"$result\"
+            [ "$(_selected "$(run_context "$two | .needs.\"$job\".result = \"$result\"
                 | if \"$job\" == \"plan-extension-legs\" then .needs.\"build-extensions\".result = \"skipped\" else . end
                 | if \"$job\" != \"merge-extension-manifests\" then .needs.\"merge-extension-manifests\".result = \"skipped\" else . end")")" = \
                 'success | openresty:new | openresty:old github-runner:3-windows-ltsc2022 | ' ]
@@ -264,7 +281,7 @@ _selected() {
     cell=$(jq -cn '{container: "app", tag: "1", note: "$(touch ran) `touch ran` \"a\" \u0027b\u0027\nbake_builds=[] %0A<<EOF"}')
     cd "$TEST_TEMP_DIR"
     given=$(play_job select-builds "$(run_context "$EXTENSION_FAILED" | jq -c --argjson cell "$cell" '
-        .needs."detect-containers".outputs += {extension_builds: "[\"search\",\"graph db\"]", bake_final_builds: "[\"search\",\"postgres\"]",
+        .needs."detect-containers".outputs += {extension_builds: "[\"search\",\"graph db\"]", bake_final_builds: "[\"search\",\"postgres\",\"graph db\"]",
             bake_builds: ([$cell, {container: "search", tag: "1"}, {container: "postgres", tag: "18"}] | tojson),
             matrix_builds: ([{container: "graph db", tag: "1"}, $cell, {container: "research", tag: "1"}] | tojson)}')")
     [ "$(jq -r .result <<< "$given")" = success ]
@@ -276,12 +293,16 @@ _selected() {
 
 @test "without a failed extension job the lists are those of the detection" {
     local change skipped='.needs."build-extensions".result = "skipped" | .needs."merge-extension-manifests".result = "skipped"'
+    local fork='.github.event_name = "pull_request" | .github.event.pull_request = {number: 1, head: {repo: {fork: true, full_name: "other/repo"}}}'
     # Green extensions, skip_extensions, and the pull request of a fork.
     for change in . "$skipped | .needs.\"plan-extension-legs\".result = \"skipped\" | .inputs.skip_extensions = true" \
-        "$skipped | .github.event_name = \"pull_request\""; do
+        "$skipped | $fork"; do
         [ "$(_selected "$(run_context "$change")")" = \
             'success | openresty:new postgres:18 | openresty:old postgres:17 github-runner:3-windows-ltsc2022 | postgres' ]
     done
+    # On a fork too, a plan that failed leaves PostgreSQL out.
+    [ "$(_selected "$(run_context "$skipped | $fork | .needs.\"plan-extension-legs\".result = \"failure\"")")" = \
+        'success | openresty:new | openresty:old github-runner:3-windows-ltsc2022 | ' ]
 }
 
 @test "the job of the lists fails, and gives none, when an input is absent or is not a list" {
@@ -297,7 +318,7 @@ _selected() {
             done
         done
         given=$(play_job select-builds "$(run_context "del(.needs.\"detect-containers\".outputs.$list)")")
-        [ "$(jq -r .result <<< "$given")" = failure ]
+        [ "$(jq -r '"\(.result) \(.outputs | map(select(. != "")) | length)"' <<< "$given")" = 'failure 0' ]
     done
 }
 
@@ -325,6 +346,33 @@ _read_by() {
         <<< "$WORKFLOW" | python3 tests/gha_expression.py render
 }
 
+# _given_by <job> <context>: the images of the matrix of the job, and what its variables
+# say of the images, each value once.
+_given_by() {
+    jq -c --arg job "$1" --argjson context "$(own_needs "$1" "$2")" '.jobs[$job] | {context: $context,
+        text: ([(.strategy.matrix.build | strings | "matrix \(.)"), (.env, .steps[]?.env | objects | to_entries[]
+            | select(.key | IN("BAKE_BUILDS_JSON", "BAKE_FINAL_BUILDS", "BAKE_GENERATE_FINAL_BUILD")) | "\(.key) \(.value)")] | join("\n"))}' \
+        <<< "$WORKFLOW" | python3 tests/gha_expression.py render | LC_ALL=C sort -u | paste -sd'|'
+}
+
+@test "each job of the images has the images of its list in its matrix and in all its steps" {
+    local job expected context
+    context=$(run_context '.needs."select-builds" = {result: "success", outputs: {bake_builds: "[\"b\"]", matrix_builds: "[\"m\"]", bake_final_builds: "[\"f\"]"}}')
+    while read -r job expected; do
+        [ "$(_given_by "$job" "$context")" = "$expected" ] || { echo "$job: $(_given_by "$job" "$context")"; return 1; }
+    done <<'EOF'
+build-and-push matrix ["m"]
+create-manifest matrix ["m"]
+bake-plan BAKE_BUILDS_JSON ["b"]|BAKE_FINAL_BUILDS ["f"]
+bake-build-amd64 BAKE_BUILDS_JSON ["b"]|BAKE_FINAL_BUILDS ["f"]|BAKE_GENERATE_FINAL_BUILD true
+bake-build-arm64 BAKE_BUILDS_JSON ["b"]|BAKE_FINAL_BUILDS ["f"]|BAKE_GENERATE_FINAL_BUILD true
+bake-test matrix ["b"]
+bake-trivy matrix ["b"]
+bake-merge BAKE_BUILDS_JSON ["b"]|BAKE_FINAL_BUILDS ["f"]|BAKE_GENERATE_FINAL_BUILD true
+bake-attest matrix ["b"]
+EOF
+}
+
 @test "every job reads the lists of images after the extension jobs, and none of those of the detection" {
     local job list other context result
     for result in success failure; do
@@ -346,7 +394,7 @@ _read_by() {
             list=bake_builds
             [[ " $MATRIX_JOBS " != *" $job "* ]] || list=matrix_builds
             _read_by "$job" "$context" > "$TEST_TEMP_DIR/with"
-            _read_by "$job" "$(jq -c --arg list "$list" '.needs."select-builds".outputs[$list] = "[]"' <<< "$context")" > "$TEST_TEMP_DIR/without"
+            _read_by "$job" "$(jq -c --arg list "$list" '.needs."select-builds".outputs[$list] = "[]"' <<< "$context")" > "$TEST_TEMP_DIR/without" || return 1
             ! cmp -s "$TEST_TEMP_DIR/with" "$TEST_TEMP_DIR/without" || { echo "$job does not read $list"; return 1; }
             # A job of the images does not read the list of the other path.
             [[ "$result" == success ]] || continue
@@ -366,28 +414,49 @@ _started() {
         | .needs += (["bake-plan", "bake-build-amd64", "bake-build-arm64", "build-and-push"]
             | map({(.): {result: "success", outputs: {pushed_cells: "[{}]"}}}) | add)' <<< "$1")
     for job in $BAKE_JOBS $MATRIX_JOBS; do
-        [[ "$(runs "$job" "$context")" != true ]] || echo "$job"
+        case "$(starts "$job" "$context")" in
+            true) echo "$job" ;;
+            false) ;;
+            *) echo "$job cannot be read" ;;
+        esac
     done | paste -sd' '
 }
 
 @test "no job of the images starts when the lists were not computed" {
-    local context result
+    local context result change
     context=$(with_lists "$(run_context)")
     [ "$(_started "$context")" = "$BAKE_JOBS $MATRIX_JOBS" ]
     for result in failure cancelled skipped; do
-        [ "$(_started "$(jq -c --arg result "$result" '.status = "failure" | .needs."select-builds".result = $result' <<< "$context")")" = '' ]
+        [ "$(_started "$(jq -c --arg result "$result" '.needs."select-builds".result = $result' <<< "$context")")" = '' ]
     done
-    # In a run cancelled before it, or after a detection that failed, that job does not start.
-    [ "$(with_lists "$(run_context '.status = "cancelled"')" | jq -c '.needs."select-builds"')" = '{"result":"skipped","outputs":{}}' ]
-    [ "$(with_lists "$(run_context '.status = "failure" | .needs."detect-containers".result = "failure"')" | jq -r '.needs."select-builds".result')" = skipped ]
+    # That job fails on an absent list, and does not start in a run cancelled before it or
+    # after a detection that failed: it gives no list.
+    while read -r result change; do
+        context=$(with_lists "$(run_context "$change")")
+        [ "$(jq -r '.needs."select-builds" | "\(.result) \(.outputs | map(select(. != "")) | length)"' <<< "$context")" = "$result 0" ]
+        [ "$(_started "$context")" = '' ]
+        # The same absent lists, should the job be green.
+        [ "$(_started "$(jq -c 'del(.cancelled) | .needs."select-builds".result = "success"' <<< "$context")")" = '' ]
+    done <<'EOF'
+failure .needs."detect-containers".outputs.extension_builds = ""
+skipped .cancelled = true
+skipped .needs."detect-containers".result = "failure"
+EOF
 }
 
 @test "a job of the images starts only when its own list has an image" {
+    local job result
     local only='.needs."detect-containers".outputs |= (.bake_builds |= (fromjson | map(select(.container == "postgres")) | tojson)
         | .matrix_builds |= (fromjson | map(select(.container == "postgres")) | tojson))'
     # PostgreSQL alone, with extensions that failed, then with green ones.
     [ "$(_started "$(with_lists "$(run_context "$EXTENSION_FAILED | $only")")")" = '' ]
     [ "$(_started "$(with_lists "$(run_context "$only")")")" = "$BAKE_JOBS $MATRIX_JOBS" ]
+    # Beside other images, whatever the extension job that failed.
+    for job in plan-extension-legs build-extensions merge-extension-manifests; do
+        for result in failure cancelled; do
+            [ "$(_started "$(with_lists "$(run_context ".needs.\"$job\".result = \"$result\"")")")" = "$BAKE_JOBS $MATRIX_JOBS" ]
+        done
+    done
     # Another container in one of the two lists.
     [ "$(_started "$(with_lists "$(run_context "$EXTENSION_FAILED | $only
         | .needs.\"detect-containers\".outputs.matrix_builds = \"[{\\\"container\\\":\\\"openresty\\\"}]\"")")")" = "$MATRIX_JOBS" ]
@@ -398,14 +467,17 @@ _started() {
 @test "the builds start after a sync of the base images that ended success or skipped, and only then" {
     local job result expected change
     for change in . "$EXTENSION_FAILED"; do
-        for result in success skipped failure cancelled; do
-            expected=true
-            [[ "$result" == success || "$result" == skipped ]] || expected=false
+        while read -r result expected; do
             for job in build-and-push bake-plan bake-build-amd64 bake-build-arm64; do
-                [ "$(runs "$job" "$(with_lists "$(run_context "$change | .needs.\"sync-base-images\".result = \"$result\"")" \
+                [ "$(starts "$job" "$(with_lists "$(run_context "$change | .needs.\"sync-base-images\".result = \"$result\"")" \
                     | jq -c '.needs."bake-plan".result = "success"')")" = "$expected" ]
             done
-        done
+        done <<'EOF'
+success true
+skipped true
+failure false
+cancelled false
+EOF
     done
 }
 
@@ -416,21 +488,22 @@ _started() {
         [[ "$change" == . ]] || expected=false
         context=$(with_lists "$(run_context "$change")")
         for arch in amd64 arm64; do
-            [ "$(runs "bake-build-$arch" "$(jq -c '.needs."bake-plan".result = "success"' <<< "$context")")" = true ]
+            [ "$(starts "bake-build-$arch" "$(jq -c '.needs."bake-plan".result = "success"' <<< "$context")")" = true ]
             condition=$(jq -r --arg job "bake-build-$arch" '.jobs[$job].steps[] | select(.uses == "./.github/actions/install-skopeo") | .if' <<< "$WORKFLOW")
             [ "$(own_needs "bake-build-$arch" "$(jq -c '.status = "success"' <<< "$context")" | python3 tests/gha_expression.py if "$condition")" = "$expected" ]
         done
     done
 }
 
-# _extensions_given <context>: what the jobs that build receive about the extensions,
-# "<digests> / <forced>", when they all receive the same.
-_extensions_given() {
-    local job
+# _assert_extensions_given <context> <expected>: what each job that builds receives
+# about the extensions, "<digests> / <forced>".
+_assert_extensions_given() {
+    local job given
     for job in build-and-push bake-plan bake-build-amd64 bake-build-arm64; do
-        jq -c --arg job "$job" --argjson context "$(own_needs "$job" "$1")" '{text: (.jobs[$job].env | "\(.PUBLISHED_EXTENSION_DIGESTS) / \(.FORCE_SCOPED_EXTENSION_REFS)"),
-            context: $context}' <<< "$WORKFLOW" | python3 tests/gha_expression.py render
-    done | sort -u
+        given=$(jq -c --arg job "$job" --argjson context "$(own_needs "$job" "$1")" '{text: (.jobs[$job].env | "\(.PUBLISHED_EXTENSION_DIGESTS) / \(.FORCE_SCOPED_EXTENSION_REFS)"),
+            context: $context}' <<< "$WORKFLOW" | python3 tests/gha_expression.py render) || { echo "$job cannot be read"; return 1; }
+        [[ "$given" == "$2" ]] || { echo "$job receives $given"; return 1; }
+    done
 }
 
 @test "the builds receive the extensions of a green merge, and the forced ones only when the detection asks for them" {
@@ -438,19 +511,19 @@ _extensions_given() {
     local merged='.needs."merge-extension-manifests".outputs.published_extension_digests = "pgvector,timescaledb"'
     local scope='.needs."detect-containers".outputs.container_scopes = "{\"postgres\":{\"extensions\":\"pgvector\"}}"'
     local force='.needs."detect-containers".outputs.force_extension_builds = "true"'
-    [ "$(_extensions_given "$(run_context "$merged | $scope")")" = 'pgvector,timescaledb / ' ]
-    [ "$(_extensions_given "$(run_context "$merged | $scope | $force")")" = 'pgvector,timescaledb / pgvector' ]
-    [ "$(_extensions_given "$(run_context "$merged | $force")")" = 'pgvector,timescaledb / *' ]
+    _assert_extensions_given "$(run_context "$merged | $scope")" 'pgvector,timescaledb / '
+    _assert_extensions_given "$(run_context "$merged | $scope | $force")" 'pgvector,timescaledb / pgvector'
+    _assert_extensions_given "$(run_context "$merged | $force")" 'pgvector,timescaledb / *'
 }
 
 @test "the builds receive nothing of an extension merge that is not green, whatever it gave" {
     local result force
     for result in failure cancelled skipped; do
         for force in true false; do
-            [ "$(_extensions_given "$(run_context ".needs.\"merge-extension-manifests\" = {result: \"$result\",
+            _assert_extensions_given "$(run_context ".needs.\"merge-extension-manifests\" = {result: \"$result\",
                 outputs: {published_extension_digests: \"pgvector,timescaledb\"}}
                 | .needs.\"detect-containers\".outputs += {force_extension_builds: \"$force\",
-                    container_scopes: \"{\\\"postgres\\\":{\\\"extensions\\\":\\\"pgvector\\\"}}\"}")")" = ' / ' ]
+                    container_scopes: \"{\\\"postgres\\\":{\\\"extensions\\\":\\\"pgvector\\\"}}\"}")" ' / '
         done
     done
 }
@@ -471,7 +544,7 @@ _extensions_given() {
             for builds in '[{"container":"sslh"}]' '[]'; do
                 gate "{\"$job\":\"$result\"}" "$builds"
                 [ "$status" -eq 1 ]
-                [[ "$output" == *"build-gate FAIL"* ]]
+                [ "$output" = 'build-gate FAIL: the summary reports a run that failed or is incomplete; read it' ]
             done
         done
         # A run without extensions.
@@ -486,7 +559,7 @@ _extensions_given() {
         for builds in '[{"container":"sslh"}]' '[]' ''; do
             gate "{\"select-builds\":\"$result\"}" "$builds"
             [ "$status" -eq 1 ]
-            [[ "$output" == *"build-gate FAIL"* ]]
+            [ "$output" = 'build-gate FAIL: the summary reports a run that failed or is incomplete; read it' ]
         done
     done
 }
@@ -503,8 +576,7 @@ _extensions_given() {
     local job result
     for job in plan-extension-legs build-extensions merge-extension-manifests select-builds; do
         for result in failure cancelled; do
-            [ "$(runs publish-coverage-checkpoint ".github = {event_name: \"push\", ref: \"refs/heads/master\"}
-                | .status = \"failure\" | .needs.\"$job\".result = \"$result\"")" = true ]
+            [ "$(runs publish-coverage-checkpoint ".github = {event_name: \"push\", ref: \"refs/heads/master\"} | .needs.\"$job\".result = \"$result\"")" = true ]
         done
     done
 }

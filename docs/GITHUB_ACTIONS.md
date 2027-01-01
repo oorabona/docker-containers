@@ -130,6 +130,7 @@ Fix the extension, or choose "Re-run failed jobs" for a passing problem: the lis
 In a re-run, `build-and-push` and `create-manifest` read the branch or tag of the run once, when they start, and
 `bake-merge` before it publishes. They refuse, and ask for a new run, when it points to another commit or cannot be
 read. A branch that moves later does not stop them. Pull requests, dry runs and `rebuild=sync` are not checked.
+A Git tag that moved or was deleted stops these jobs earlier, at their checkout and with its message: start a new run.
 
 **Features:**
 - Native multi-architecture builds (separate amd64/arm64 runners, no QEMU)

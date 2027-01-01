@@ -201,6 +201,7 @@ What to do when an image is not published:
 read. The merge reads it once before the latest versions, and once before the older ones. Outside pull requests
 and dry runs, `build-and-push` and `create-manifest` read it once, when they start, and stop before they write to
 a registry. A branch that moves after it was read does not stop a job. The copy of `rebuild=sync` does not read it.
+For a Git tag that moved or was deleted, the checkout of these jobs fails first, with its own message: start a new run.
 
 ### 2. upstream-monitor.yaml
 

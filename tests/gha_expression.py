@@ -2,10 +2,13 @@
 """Evaluate GitHub Actions expressions, for the tests that run workflow parts.
 
   gha_expression.py if '<condition>' < context.json     prints true or false
+  gha_expression.py starts '<job as JSON>' < context.json     prints true or false
   gha_expression.py render < {"text": ..., "context": ...}
 
 The context holds the objects an expression reads (needs, steps, inputs, github,
-env) and "status" (success, failure or cancelled) for the status functions.
+env) and "status" (success, failure or cancelled) for the status functions. For a
+job, the status comes from the results of its `needs`, and "cancelled": true is a run
+that was cancelled.
 As on GitHub, a name that does not exist gives an empty value.
 """
 import glob
@@ -188,6 +191,16 @@ def condition(text, context):
     return true(Expression(text, context).result())
 
 
+def before_job(job, context):
+    """What the condition of a job reads: the jobs of its `needs` only, and a status.
+    After a skipped job, neither success() nor failure() holds."""
+    needs = {name: given for name, given in context["needs"].items() if name in job.get("needs", [])}
+    results = [given["result"] for given in needs.values()]
+    status = "cancelled" if context.get("cancelled") else "failure" if "failure" in results \
+        else "success" if all(result == "success" for result in results) else "skipped"
+    return {**context, "needs": needs, "status": status}
+
+
 def shown(value):
     if value is None:
         return ""
@@ -203,6 +216,9 @@ def render(text, context):
 if __name__ == "__main__":
     if sys.argv[1] == "if":
         print(str(condition(sys.argv[2], json.load(sys.stdin))).lower())
+    elif sys.argv[1] == "starts":
+        declared = json.loads(sys.argv[2])
+        print(str(condition(str(declared.get("if", "")), before_job(declared, json.load(sys.stdin)))).lower())
     else:
         request = json.load(sys.stdin)
         print(render(request["text"], request["context"]))

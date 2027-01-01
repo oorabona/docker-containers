@@ -977,7 +977,8 @@ EOF
 # the jobs before it gave. The plan can have openresty:new, sslh:new and, when the final
 # images are asked for, postgres:18. $STAND_IN/refused lists the images that a test job
 # refuses, as <arch> <container>.
-# BAKE_PLAYED has the result of each job, BAKE_TAGS the tags that were written.
+# BAKE_PLAYED has the result of each job, BAKE_PUSHED the jobs that pushed an image of
+# an architecture, and BAKE_TAGS the tags that were written.
 _play_bake() {
     local context job given arch calls="$TEST_OUT_DIR/calls"
     setup_bake_job
@@ -987,6 +988,7 @@ _play_bake() {
     : > "$STAND_IN/served"
     rm -rf "$TEST_TEMP_DIR/play-artifacts"
     touch "$STAND_IN/refused"
+    extension_records
     jq -c 'def cell(c; t): (.[0] | .container = c | .tag = t | .target_id = "\(c)_\(t)" | .version = t | .matrix_version = t
             | . + {full_version: "", os: "linux", intermediate_ref: "ghcr.io/me/\(c):\(t)"});
         [cell("openresty"; "new"), cell("sslh"; "new"), cell("postgres"; "18") + {final: true}]' "$STAND_IN/cells.json" > "$STAND_IN/cells"
@@ -1013,6 +1015,7 @@ EOF
     PATH="$TEST_OUT_DIR/registry-bin:$PATH"
     context=$(with_lists "$1") || return 1
     BAKE_PLAYED=''
+    BAKE_PUSHED=''
     for job in bake-plan bake-build-amd64 bake-build-arm64 test-images-amd64 test-images-arm64 bake-merge; do
         rm -rf .build-lineage .bake-plan .sbom-attest bake-plan.json bake-base-descriptors.json
         arch="${job##*-}"
@@ -1020,6 +1023,8 @@ EOF
         bake_attempts "$([[ "$arch" == arm64 ]] && echo 'openresty_new=d sslh_new=e postgres_18=f' || echo 'openresty_new=a sslh_new=b postgres_18=c')"
         given=$(play_job "$job" "$context" '.prepared = ["Ensure /dev/net/tun"]') || return 1
         BAKE_PLAYED+=" $(jq -r .result <<< "$given")"
+        # The next job clears this file.
+        [[ ! -s "$STAND_IN/writes" ]] || BAKE_PUSHED+=" $job"
         context=$(jq -c --arg job "$job" --argjson given "$given" '.needs[$job] = ($given | {result, outputs})' <<< "$context")
         [[ "$job" != bake-build-* ]] || jq -r --arg arch "$arch" '.outputs.pushed_cells // "" | if . == "" then "[]" else . end | fromjson[]
             | "ghcr.io/me/\(.container):\(.tag)-\($arch) {\"digest\":\"\(.digest)\"}"' <<< "$given" >> "$STAND_IN/served"
@@ -1030,14 +1035,18 @@ EOF
 OPENRESTY_TAGS='docker.io/me/openresty:latest docker.io/me/openresty:new ghcr.io/me/openresty:latest ghcr.io/me/openresty:new'
 
 @test "bake: after a failed extension job openresty is built, tested and published, and nothing is written for PostgreSQL" {
-    _play_bake "$(run_context "$EXTENSION_FAILED")"
-    [ "$BAKE_PLAYED" = ' success success success success success success' ]
-    [ "$BAKE_TAGS" = "$OPENRESTY_TAGS" ]
-    [ "$(grep -c postgres "$TEST_OUT_DIR/calls")" -eq 0 ]
-    # The last tags join what the two builds pushed.
-    [[ "$(grep -- '-t ghcr.io/me/openresty:new' "$TEST_OUT_DIR/calls")" == *" ghcr.io/me/openresty@$(index_digest a) ghcr.io/me/openresty@$(index_digest d)" ]]
-    # No job asks for the final images of the containers that have extensions.
-    [ "$(sort -u "$STAND_IN/plans")" = false ]
+    local change
+    for change in "$EXTENSION_FAILED" "$MERGE_FAILED" "$MERGE_CANCELLED"; do
+        _play_bake "$(run_context "$change")"
+        [ "$BAKE_PLAYED" = ' success success success success success success' ]
+        [ "$BAKE_PUSHED" = ' bake-build-amd64 bake-build-arm64' ]
+        [ "$BAKE_TAGS" = "$OPENRESTY_TAGS" ]
+        [ "$(grep -c postgres "$TEST_OUT_DIR/calls")" -eq 0 ]
+        # The last tags join what the two builds pushed.
+        [[ "$(grep -- '-t ghcr.io/me/openresty:new' "$TEST_OUT_DIR/calls")" == *" ghcr.io/me/openresty@$(index_digest a) ghcr.io/me/openresty@$(index_digest d)" ]]
+        # No job asks for the final images of the containers that have extensions.
+        [ "$(sort -u "$STAND_IN/plans")" = false ]
+    done
 }
 
 @test "bake: beside a PostgreSQL held back, an image that the test of one architecture refuses is not published" {
@@ -1053,7 +1062,7 @@ OPENRESTY_TAGS='docker.io/me/openresty:latest docker.io/me/openresty:new ghcr.io
 }
 
 @test "bake: PostgreSQL alone with green extensions is built, tested and published" {
-    _play_bake "$(run_context '.needs."detect-containers".outputs |= (.bake_builds |= (fromjson | map(select(.container == "postgres")) | tojson))')"
+    _play_bake "$(run_context "$MERGE_GREEN"' | .needs."detect-containers".outputs |= (.bake_builds |= (fromjson | map(select(.container == "postgres")) | tojson))')"
     [ "$BAKE_PLAYED" = ' success success success success success success' ]
     [ "$BAKE_TAGS" = 'docker.io/me/postgres:18 docker.io/me/postgres:latest ghcr.io/me/postgres:18 ghcr.io/me/postgres:latest' ]
     # Each job asks for the final images.
@@ -1066,7 +1075,7 @@ OPENRESTY_TAGS='docker.io/me/openresty:latest docker.io/me/openresty:new ghcr.io
         _play_bake "$(run_context "$change | .github.event_name = \"workflow_dispatch\" | .inputs = {dry_run: true, rebuild: \"force\"}")"
         [ "$BAKE_PLAYED" = ' success success success skipped skipped success' ]
         [ ! -s "$TEST_OUT_DIR/calls" ]
-        [ ! -e "$STAND_IN/writes" ]
+        [ "$BAKE_PUSHED" = '' ]
     done
 }
 

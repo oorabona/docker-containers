@@ -284,7 +284,7 @@ run_context() {
         | [cell("openresty"; "old"; ""; false), cell("postgres"; "17"; "base"; true),
             cell("github-runner"; "3-windows-ltsc2022"; "windows-ltsc2022-base"; true)
             + {os: "windows", version: "3", flavor: "windows-ltsc2022", build_flavor: "base", dockerfile: "Dockerfile.windows", is_default: false}] as $matrix
-        | {status: "success", inputs: {}, secrets: {GITHUB_TOKEN: "token", DOCKERHUB_USERNAME: "me", DOCKERHUB_TOKEN: "token"},
+        | {inputs: {}, secrets: {GITHUB_TOKEN: "token", DOCKERHUB_USERNAME: "me", DOCKERHUB_TOKEN: "token"},
         github: {event_name: "push", ref: "refs/heads/master", repository: "me/repo", repository_owner: "me", actor: "me",
             run_id: "77", run_attempt: "1", event: {}},
         needs: {"detect-containers": {result: "success", outputs: {count: "3", builds_count: "5", containers: "[\"github-runner\",\"openresty\",\"postgres\"]",
@@ -298,8 +298,22 @@ run_context() {
 
 # An extension build that failed, as a change to run_context.
 # shellcheck disable=SC2034  # read by the tests
-EXTENSION_FAILED='.status = "failure" | .needs."build-extensions".result = "failure"
+EXTENSION_FAILED='.needs."build-extensions".result = "failure"
     | .needs."merge-extension-manifests" = {result: "skipped", outputs: {}}'
+
+# An extension merge that failed, or was cancelled, after it gave its list.
+# shellcheck disable=SC2034  # read by the tests
+MERGE_FAILED='.needs."merge-extension-manifests" = {result: "failure", outputs: {published_extension_digests: "pgvector"}}'
+# shellcheck disable=SC2034  # read by the tests
+MERGE_CANCELLED='.needs."merge-extension-manifests" = {result: "cancelled", outputs: {published_extension_digests: "pgvector"}}'
+
+# An extension merge that gave its list, and where it leaves their records.
+# shellcheck disable=SC2034  # read by the tests
+MERGE_GREEN='.needs."merge-extension-manifests".outputs.published_extension_digests = "pgvector"'
+extension_records() {
+    mkdir -p "$TEST_TEMP_DIR/play-artifacts/ext-lineage-77"
+    touch "$TEST_TEMP_DIR/play-artifacts/ext-lineage-77/ext-pgvector-pg17-versionset.json"
+}
 
 # played_workflow: the file of the workflow, as JSON.
 played_workflow() {
@@ -313,6 +327,11 @@ played_workflow() {
 own_needs() {
     jq -c --slurpfile workflow "$(played_workflow)" --arg job "$1" '($workflow[0].jobs[$job].needs // []) as $needs
         | .needs |= with_entries(select(.key as $key | $needs | index($key)))' <<< "$2"
+}
+
+# starts <job> <context>: whether the condition of this job lets it start.
+starts() {
+    python3 "$TESTS_DIR/gha_expression.py" starts "$(jq -ec --arg job "$1" '.jobs[$job]' "$(played_workflow)")" <<< "$2"
 }
 
 # play_job <job> <context> [<jq change to the scenario of gha_job.py>]: runs a job in

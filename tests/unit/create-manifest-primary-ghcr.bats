@@ -241,26 +241,31 @@ _cells_of() {
 }
 
 # _play <context> [<job>...]: runs these jobs, or the three of the path, once the lists
-# are computed, for each cell that their matrix gives. PLAYED has the result of each,
-# "skipped" for one that did not start.
+# are computed, unless the context has them, for each cell that their matrix gives.
+# PLAYED has the result of each: "skipped" when its condition, which GitHub reads before
+# the matrix, does not hold, and "failure" when it starts without a cell.
 _play() {
     local context job cell result given cells
-    context=$(with_lists "$1") || return 1
+    context="$1"
+    jq -e '.needs | has("select-builds")' <<< "$context" > /dev/null || context=$(with_lists "$context") || return 1
     shift
     [[ $# -gt 0 ]] || set -- build-and-push create-manifest sync-registries
     PLAYED=''
     for job in "$@"; do
         result=skipped
-        cells=$(_cells_of "$job" "$context") || return 1
+        cells=''
+        given=$(starts "$job" "$context") || return 1
+        if [[ "$given" == true ]]; then
+            cells=$(_cells_of "$job" "$context") || return 1
+            [[ -n "$cells" ]] && result=success || result=failure
+        fi
         while read -r cell; do
+            [[ -n "$cell" ]] || continue
             given=$(play_job "$job" "$(jq -c --argjson cell "$cell" '.matrix = $cell
                 | .runner.os = (if $cell.build.os == "windows" then "Windows" else "Linux" end)' <<< "$context")" \
                 '.inside = ["build-container"] | .prepared = ["Install yq (Windows)", "Set up Docker Buildx (Windows)", "Flatten image layers",
                     "Generate SBOM", "Generate SBOM (Windows)"]') || return 1
-            case "$result $(jq -r .result <<< "$given")" in
-                failure\ *|*\ failure) result=failure ;;
-                *\ success) result=success ;;
-            esac
+            [[ "$(jq -r .result <<< "$given")" == success ]] || result=failure
         done <<< "$cells"
         PLAYED+=" $job=$result"
         context=$(jq -c --arg job "$job" --arg result "$result" '.needs[$job] = {result: $result, outputs: {}}' <<< "$context")
@@ -285,19 +290,34 @@ PUSHED="ghcr.io/me/openresty:old-amd64 ghcr.io/me/openresty:old-arm64 ghcr.io/me
 WINDOWS_GHCR="ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-runner:latest-windows-ltsc2022 ghcr.io/me/github-runner:latest-windows-ltsc2022-base"
 
 @test "matrix: after a failed extension job the other images reach their last tags, and nothing is written for PostgreSQL" {
+    local change
     _matrix_checkout
-    _play "$(run_context "$EXTENSION_FAILED")"
-    [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
-    [ "$(_written)" = "$WINDOWS $OPENRESTY $WINDOWS_GHCR $OPENRESTY_GHCR" ]
-    [ "$(grep -c postgres "$WRITES")" -eq 0 ]
-    [ "$(_pushed)" = "$PUSHED" ]
-    # The last tag of openresty joins the two architectures.
-    [ "$(grep "^tag $OPENRESTY_GHCR " "$WRITES" | tail -n 1)" = "tag $OPENRESTY_GHCR $OPENRESTY_GHCR-amd64 $OPENRESTY_GHCR-arm64" ]
+    for change in "$EXTENSION_FAILED" "$MERGE_FAILED" "$MERGE_CANCELLED"; do
+        : > "$WRITES"
+        _play "$(run_context "$change")"
+        [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
+        [ "$(_written)" = "$WINDOWS $OPENRESTY $WINDOWS_GHCR $OPENRESTY_GHCR" ]
+        [ "$(grep -c postgres "$WRITES")" -eq 0 ]
+        [ "$(_pushed)" = "$PUSHED" ]
+        # The last tag of openresty joins the two architectures.
+        [ "$(grep "^tag $OPENRESTY_GHCR " "$WRITES" | tail -n 1)" = "tag $OPENRESTY_GHCR $OPENRESTY_GHCR-amd64 $OPENRESTY_GHCR-arm64" ]
+    done
+}
+
+@test "matrix: without an image in the list, or without the list, no job starts and nothing is written" {
+    local outputs
+    _matrix_checkout
+    for outputs in '{matrix_builds: "[]"}' '{matrix_builds: ""}' '{}'; do
+        _play "$(run_context ".needs.\"select-builds\" = {result: \"success\", outputs: $outputs}")"
+        [ "$PLAYED" = 'build-and-push=skipped create-manifest=skipped sync-registries=skipped' ]
+        [ ! -s "$WRITES" ]
+    done
 }
 
 @test "matrix: PostgreSQL alone with green extensions is built and published" {
     _matrix_checkout
-    _play "$(run_context '.needs."detect-containers".outputs |= (.matrix_builds |= (fromjson | map(select(.container == "postgres")) | tojson))')"
+    extension_records
+    _play "$(run_context "$MERGE_GREEN"' | .needs."detect-containers".outputs |= (.matrix_builds |= (fromjson | map(select(.container == "postgres")) | tojson))')"
     [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
     [ "$(_written)" = 'docker.io/me/postgres:17 docker.io/me/postgres:latest ghcr.io/me/postgres:17 ghcr.io/me/postgres:latest' ]
     [ "$(_pushed)" = 'ghcr.io/me/postgres:17-amd64 ghcr.io/me/postgres:17-arm64' ]
@@ -341,6 +361,10 @@ _origin() {
     ON_ORIGIN=".github += {server_url: \"file://$TEST_TEMP_DIR\", sha: \"$RUN_SHA\"}"
 }
 
+# What create-manifest writes: the third tag of Windows comes from the build.
+FROM_MANIFEST="docker.io/me/github-runner:3-windows-ltsc2022 docker.io/me/github-runner:latest-windows-ltsc2022-base $OPENRESTY"
+FROM_MANIFEST+=" ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-runner:latest-windows-ltsc2022-base $OPENRESTY_GHCR"
+
 @test "matrix: a re-run publishes only while its branch or tag points to its commit, and says to start a new run" {
     local attempt ref at expected jobs run change='.needs."build-and-push" = {result: "success", outputs: {}}'
     _matrix_checkout
@@ -359,14 +383,13 @@ _origin() {
             _play "$(run_context "$EXTENSION_FAILED | $change | $ON_ORIGIN | $run")" $jobs
             if [[ "$expected" == published ]]; then
                 [ "$PLAYED" = "$(printf '%s=success ' $jobs | sed 's/ $//')" ]
-                [[ " $(_written) " == *" ghcr.io/me/github-runner:3-windows-ltsc2022 "*" $OPENRESTY_GHCR " ]]
+                [ "$(_written)" = "$([[ "$jobs" == create-manifest ]] && echo "$FROM_MANIFEST" || echo "$WINDOWS $OPENRESTY $WINDOWS_GHCR $OPENRESTY_GHCR")" ]
                 [ "$(_pushed)" = "$([[ "$jobs" == create-manifest ]] || echo "$PUSHED")" ]
             else
                 [ "$PLAYED" = "$(printf '%s=failure ' $jobs | sed 's/ $//')" ]
                 [ ! -s "$WRITES" ]
-                [ "$(grep -c "^::error::.*refs/$ref.*Start a new run" "$TEST_TEMP_DIR/play-log")" \
+                [ "$(grep "^::error::.*refs/$ref.*Start a new run" "$TEST_TEMP_DIR/play-log" | grep -c "$expected")" \
                     -eq "$([[ "$jobs" == create-manifest ]] && echo 2 || echo 5)" ]
-                [ "$(grep -c "$expected" "$TEST_TEMP_DIR/play-log")" -gt 0 ]
             fi
         done
     done <<'EOF'

@@ -4802,7 +4802,7 @@ jobs:
           fi
           case "$BUILD_FAILED" in
             false) echo "build-gate PASS (no failed or cancelled build job)" ;;
-            true)  echo "build-gate FAIL: a build, bake or e2e job failed or was cancelled"; exit 1 ;;
+            true)  echo "build-gate FAIL: the summary reports a run that failed or is incomplete; read it"; exit 1 ;;
             *)     echo "build-gate FAIL (build_failed='$BUILD_FAILED')"; exit 1 ;;
           esac
 

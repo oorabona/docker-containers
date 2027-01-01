@@ -12,7 +12,8 @@ The steps of the actions of this repository that the scenario names are executed
 The scenario holds:
 
   context    github, inputs, needs, matrix and runner, as the expressions read them,
-             and the status of the run before the job. The job sees only its `needs`.
+             and "cancelled": true for a run that was cancelled. The job sees only
+             its `needs`.
   artifacts  the directory of the artifacts, kept from one attempt to the next
   temp       the temporary directory of the machine
   fail       the names of the actions that fail
@@ -34,7 +35,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from gha_expression import condition, render  # noqa: E402
+from gha_expression import before_job, condition, render  # noqa: E402
 
 # What a runner gives to the steps of each entry of the github context that they read.
 GITHUB = ("actor", "event_name", "ref", "ref_name", "repository", "repository_owner", "run_attempt", "run_id", "server_url", "sha")
@@ -88,9 +89,7 @@ def outputs_of(path):
 def main():
     workflow, job_name = json.loads(pathlib.Path(sys.argv[1]).read_text()), sys.argv[2]
     scenario, job = json.load(sys.stdin), workflow["jobs"][sys.argv[2]]
-    needs = {name: given for name, given in scenario["context"]["needs"].items() if name in job.get("needs", [])}
-    before = {**scenario["context"], "needs": needs}
-    before.setdefault("status", "failure" if any(given["result"] == "failure" for given in needs.values()) else "success")
+    before = before_job(job, scenario["context"])
     if not condition(str(job.get("if", "")), before):
         print(json.dumps({"job": job_name, "result": "skipped", "outputs": {}, "steps": {}, "given": {}, "calls": []}))
         return
