@@ -21,14 +21,14 @@ Ready-to-run Docker Compose stacks built from containers in this project. Most c
 cd examples/<stack-name>
 docker compose up -d
 
-# Run integration tests
-bash examples/<stack-name>/test.sh
-
-# Stop and clean up
+# Stop it and delete its data
 docker compose down -v
+
+# Run its integration test, with the stack stopped
+bash test.sh
 ```
 
-The stacks with OpenResty need Docker Compose 2.17.0 or later. Their tests need 2.35.0 or later: older versions may replace the OpenResty container or restart it without being asked to, and the tests refuse the first case and cannot detect the second.
+The stacks with OpenResty need Docker Compose 2.17.0 or later. Their tests need 2.35.0 or later, the first version where `up` restarts a dependent service only when the stack asks for it.
 
 ## Updating a container behind OpenResty
 

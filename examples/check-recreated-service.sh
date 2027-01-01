@@ -25,8 +25,8 @@ check_recreated_service() (
     network=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$openresty_id" | head -n 1)
     old_address=$(container_address "$old_id" "$network")
 
-    # Docker gives the lowest free address, here the old one, so another container takes
-    # it. If it got another one, the comparison below fails instead of checking nothing.
+    # Docker usually gives the same address again, so another container is there to take
+    # it. The comparison below refuses an unchanged address.
     docker compose -f "$COMPOSE_FILE" stop "$service"
     holder=$(docker run -d --rm --label autoclean=true --network "$network" --entrypoint sleep \
         "$(docker inspect -f '{{.Image}}' "$old_id")" 600)
