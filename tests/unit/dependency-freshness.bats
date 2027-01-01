@@ -351,18 +351,15 @@ SH
 
 @test "apk repository URLs skip tagged repositories and reject untrusted fetch targets" {
     local repos expected
-    repos=$'@edgecommunity https://dl-cdn.alpinelinux.org/alpine/edge/community\nhttps://dl-cdn.alpinelinux.org/alpine/v3.20/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.20/main\nhttps://example.invalid/not-alpine\nhttps://evil.invalid/alpine/v3.20/main'
-    expected="https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/APKINDEX.tar.gz"
+    repos=$'@edgecommunity https://dl-cdn.alpinelinux.org/alpine/edge/community\nhttps://dl-cdn.alpinelinux.org/alpine/v3.20/main\nhttp://dl-cdn.alpinelinux.org/alpine/v3.20/main\nhttps://cdn.alpinelinux.org/v3.25/main\nhttps://example.invalid/not-alpine\nhttps://evil.invalid/alpine/v3.20/main\nhttps://cdn.alpinelinux.org.evil.invalid/v3.25/main\nhttps://evilalpinelinux.org/v3.25/main'
+    # Alpine images name their repositories under /alpine/ up to 3.24, and without it since 3.25.
+    expected=$'https://cdn.alpinelinux.org/v3.25/main/x86_64/APKINDEX.tar.gz\nhttps://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/APKINDEX.tar.gz'
 
     run bash -c 'source "$1"; _freshness_apk_index_urls "x86_64" "$2" 2>/dev/null' \
         _ "$RESOLVER" "$repos"
 
     [[ "$status" -eq 0 ]]
-    [[ "$output" == *"$expected"* ]]
-    [[ "$output" != *"/edge/community/"* ]]
-    [[ "$output" != *"http://dl-cdn"* ]]
-    [[ "$output" != *"example.invalid"* ]]
-    [[ "$output" != *"evil.invalid"* ]]
+    [[ "$output" == "$expected" ]]
 }
 
 @test "apk latest selection keeps highest version across multiple repositories" {

@@ -370,7 +370,7 @@ _freshness_apk_repositories() {
 
 _freshness_apk_repo_url_allowed() {
     local url="$1"
-    local allow_regex="${DEPENDENCY_FRESHNESS_APK_REPOSITORY_ALLOW_REGEX:-^https://([A-Za-z0-9-]+\.)*alpinelinux\.org/alpine(/|$)}"
+    local allow_regex="${DEPENDENCY_FRESHNESS_APK_REPOSITORY_ALLOW_REGEX:-^https://([A-Za-z0-9-]+\.)*alpinelinux\.org/}"
     [[ "$url" =~ $allow_regex ]]
 }
 
