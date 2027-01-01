@@ -441,6 +441,8 @@ dashboard_text=$(python3 "${EXTRACTOR}" text "${DASHBOARD_PAGE}") \
   || fail 'could not extract dashboard text'
 [[ ${dashboard_text} == *'Hub 328.7K · GHCR 434.3K '* ]] \
   || fail 'dashboard page does not contain both download counts'
+assert_says "${dashboard_text}" 'for an image that has a signed SBOM, its packages and the command that checks the signature'
+assert_silent "${dashboard_text}" 'build commit'
 if grep -Eq '🛡[[:space:]]*[0-9]' <<<"${dashboard_text}"; then
   classify_grep_status 0 'dashboard Trivy badge renders a severity count for an unrecognized evidence source' absent
 else
