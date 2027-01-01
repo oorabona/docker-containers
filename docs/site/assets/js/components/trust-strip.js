@@ -58,9 +58,9 @@
         el.style.display = '';
         el.removeAttribute('href');
         el.classList.add('is-pending');
-        el.title = 'SBOM attestation not yet generated. Will populate on next successful build with cosign attestation.';
-        el.setAttribute('aria-label', 'SBOM attestation pending for ' + imageRef);
-        el.textContent = isCardSurface ? '📋 SBOM' : '📋 SBOM PENDING';
+        el.title = 'No signed SBOM for this image. One is made when the image is built again.';
+        el.setAttribute('aria-label', 'No signed SBOM for ' + imageRef);
+        el.textContent = isCardSurface ? '📋 SBOM' : '📋 NO SIGNED SBOM';
       }
     }
 

@@ -452,6 +452,48 @@ NODE
 
 echo 'PASS: dashboard registry controls are absent'
 
+# The command that checks a signature is given by digest, on the page of an image
+# and as the one example of the guide. Every other text sends to them.
+python3 - "${SITE_DIR}" <<'PY' || fail 'a page gives a wrong verification command'
+import pathlib
+import re
+import sys
+
+import html5lib
+
+site = pathlib.Path(sys.argv[1])
+by_digest = re.compile(
+    r"gh attestation verify oci://ghcr\.io/[a-z0-9./_-]+(<container>)?@sha256:([a-f0-9]{64}|<digest>)"
+    r" --repo [a-z0-9-]+/docker-containers --predicate-type https://spdx\.dev/Document/v2\.3(?![^\s\"'])"
+)
+
+
+def refuse(path, claim):
+    sys.exit(f"{path.relative_to(site)}: {claim}")
+
+
+for path in sorted(site.rglob("*.html")):
+    page = html5lib.parse(path.read_text(encoding="utf-8"), namespaceHTMLElements=False)
+    words = " ".join("".join(page.itertext()).split())
+    if "cosign verify" in words:
+        refuse(path, "gives `cosign verify`")
+    commands = words.count("gh attestation verify oci:")
+    if commands != len(by_digest.findall(words)):
+        refuse(path, "gives a verification command that is not by digest with its document type")
+    place = path.relative_to(site).parts[0]
+    if commands and place not in ("container", "verify-images"):
+        refuse(path, "gives a verification command instead of a link to the guide")
+    if place == "verify-images":
+        example = next((e for e in page.iter() if e.get("id") == "verify-example"), None)
+        if example is None or commands != 1:
+            refuse(path, f"gives {commands} verification commands instead of one example")
+        if " ".join("".join(example.find("pre").itertext()).split()) != "$ " + example.get("data-copy"):
+            refuse(path, "the example copied is not the example shown")
+    for element in page.iter():
+        if element.get("id") == "readme" and "gh attestation verify" in "".join(element.itertext()):
+            refuse(path, "the README gives a verification command")
+PY
+
 if [[ ${WITH_CONTAINERS} == true ]]; then
   # docs/site/_data/containers.yml is generated and gitignored, so the required
   # check's dataless build renders no cards. Keep this positive control with the

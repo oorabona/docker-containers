@@ -373,8 +373,7 @@ _ghcr_fetch_index() {
         fi
     fi
 
-    # Full Accept union satisfying both ghcr_get_manifest_sizes (needs body with .manifests)
-    # and ghcr_get_multi_arch_digests (needs Docker-Content-Digest header + body).
+    # Every form that a tag can have: an index or a single manifest, OCI or Docker.
     local accept="application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"
 
     # Use _ghcr_temp_file for body/hdrs so curl writes raw bytes directly to
@@ -556,7 +555,8 @@ _ghcr_fetch_by_digest() {
             echo "::warning::GHCR per-arch cannot allocate temp file for ${image_path}@sha256:${digest_hash}" >&2
             return 1
         }
-        if ! curl -sS -fL --connect-timeout 5 --max-time "${CURL_MAX_TIME:-30}" \
+        if ! curl -sS -fL --proto '=https' --max-redirs 5 --max-filesize 33554432 \
+                --connect-timeout 5 --max-time "${CURL_MAX_TIME:-30}" \
                 -H "Authorization: Bearer $token" \
                 -H "Accept: application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json" \
                 -o "$pa_tmp" \
@@ -750,94 +750,6 @@ ghcr_get_platforms() {
     done <<<"$entries"
 
     jq -cs . <<<"$platforms"
-}
-
-# Get multi-arch index digest + per-platform manifest digests for a GHCR image.
-# Usage: ghcr_get_multi_arch_digests "<owner>/<image>" "<tag>"
-# Output (JSON to stdout):
-#   {
-#     "index_digest": "sha256:...",          // index manifest digest
-#     "manifest_digest_amd64": "sha256:...", // null if not present in index
-#     "manifest_digest_arm64": "sha256:..."  // null if not present in index
-#   }
-# For single-arch images (no .manifests array), emits:
-#   {"index_digest": "<digest>", "manifest_digest_amd64": null, "manifest_digest_arm64": null}
-# On API failure: emits all-null JSON. Never exits non-zero. Always emits valid JSON.
-ghcr_get_multi_arch_digests() {
-    local image="$1"  # e.g. "oorabona/postgres"
-    local tag="$2"    # e.g. "18-alpine"
-
-    local token
-    token=$(ghcr_get_token "$image" 2>/dev/null)
-
-    if [[ -z "$token" ]]; then
-        echo '{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-        return 0
-    fi
-
-    # Fetch the index manifest via shared file-memoized helper.
-    # _ghcr_fetch_index populates _GHCR_IDX_BODY and _GHCR_IDX_HDRS.
-    # On failure (auth error, network error): one-shot recovery — invalidate token+cache,
-    # re-fetch token, retry once.  Mirrors ghcr_get_manifest_sizes recovery sequence.
-    if ! _ghcr_fetch_index "$image" "$tag" "$token" 2>/dev/null; then
-        ghcr_invalidate_token "$image"
-        _ghcr_invalidate_index "$image" "$tag"
-        token=$(ghcr_get_token "$image" 2>/dev/null)
-        if [[ -z "$token" ]] || ! _ghcr_fetch_index "$image" "$tag" "$token" 2>/dev/null; then
-            echo '{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-            return 0
-        fi
-    fi
-
-    local body="$_GHCR_IDX_BODY"
-    local headers="$_GHCR_IDX_HDRS"
-
-    if [[ -z "$body" ]]; then
-        echo '{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-        return 0
-    fi
-
-    # Validate body is a JSON object before deriving any field.
-    # A non-JSON body (truncated/error text) or a registry .errors envelope
-    # must produce the all-null result — never derive header or body fields
-    # from an invalid payload.
-    if ! printf '%s' "$body" | jq -e 'type=="object"' >/dev/null 2>&1; then
-        echo '{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-        return 0
-    fi
-    if printf '%s' "$body" | jq -e 'has("errors")' >/dev/null 2>&1; then
-        echo '{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-        return 0
-    fi
-
-    # Index digest from the Docker-Content-Digest header.
-    local index_digest index_digest_hex
-    if index_digest_hex=$(_ghcr_extract_content_digest_hex "$headers"); then
-        index_digest="sha256:${index_digest_hex}"
-    else
-        index_digest="null"
-    fi
-
-    # Per-arch manifest digests from the body (.manifests[].{platform.architecture, digest}).
-    # jq returns empty output (not "null") when the key is absent, so we test with [[ -z ]].
-    # For single-manifest images (no .manifests, but a real manifest with .config/.layers/.mediaType),
-    # per-arch digests are null — only index_digest is emitted (from the header above).
-    local amd64_digest arm64_digest
-    amd64_digest=$(printf '%s' "$body" | jq -r 'if .manifests then (.manifests[] | select(.platform.architecture == "amd64" and .platform.os == "linux") | .digest) else empty end' 2>/dev/null | head -1 || true)
-    arm64_digest=$(printf '%s' "$body" | jq -r 'if .manifests then (.manifests[] | select(.platform.architecture == "arm64" and .platform.os == "linux") | .digest) else empty end' 2>/dev/null | head -1 || true)
-    [[ -z "$amd64_digest" ]] && amd64_digest="null"
-    [[ -z "$arm64_digest" ]] && arm64_digest="null"
-
-    # Emit compact JSON. jq maps the sentinel "null" string → JSON null.
-    jq -nc \
-        --arg idx "$index_digest" \
-        --arg amd "$amd64_digest" \
-        --arg arm "$arm64_digest" \
-        '{
-            index_digest: (if $idx == "null" then null else $idx end),
-            manifest_digest_amd64: (if $amd == "null" then null else $amd end),
-            manifest_digest_arm64: (if $arm == "null" then null else $arm end)
-        }' 2>/dev/null || echo '{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
 }
 
 # --- Docker Hub ---

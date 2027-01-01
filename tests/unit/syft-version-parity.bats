@@ -67,7 +67,7 @@ syft_workflow_sites() {
         done <<< "$workflow_output"
     done
 
-    if [ "${#workflow_sites[@]}" -ne 4 ]; then
+    if [ "${#workflow_sites[@]}" -ne 3 ]; then
         if [ "${#workflow_sites[@]}" -eq 0 ]; then
             discovered_sites='none'
         else
@@ -76,7 +76,7 @@ syft_workflow_sites() {
                 discovered_sites+="${discovered_sites:+, }${site%%$'\t'*}"
             done
         fi
-        printf 'expected exactly four download-syft workflow sites, found %s; discovered: %s\n' \
+        printf 'expected exactly three download-syft workflow sites, found %s; discovered: %s\n' \
             "${#workflow_sites[@]}" "$discovered_sites" >&2
         return 1
     fi

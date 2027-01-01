@@ -1,16 +1,18 @@
 #!/usr/bin/env bats
 
-# Integration smoke tests for the base_image truth pipeline (issue #530).
-# Tests the full chain: _prepare_build_args → _resolve_base_image → _emit_build_lineage
-# → resolve_lineage_file (dashboard read).
+# Integration smoke tests of what the site is made from.
 #
-# Covers:
+# The build record (issue #530): _prepare_build_args → _resolve_base_image →
+# _emit_build_lineage. Covers:
 #   - Monolithic fixture (sslh-style): build_args substitution via _BUILD_ARGS_RESOLVED
 #   - Template fixture (web-shell-style): post-template-generation FROM is authoritative
-#   - Dashboard read fast-path: network helpers are NOT called
 #   - Mutation guard: disabling A1 substitution pass causes base_image_ref to leak ${...}
+#
+# The site: generate-dashboard.sh runs as a program against stand-ins of GHCR,
+# GitHub and the online site (fixtures/site-services).
 
 load "../test_helper"
+load "../fixtures/site-services/site"
 
 PROJECT_ROOT_REAL="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 FIXTURE_MONO="$PROJECT_ROOT_REAL/tests/fixtures/dashboard-530/monolithic"
@@ -20,7 +22,7 @@ setup() {
     setup_temp_dir
     export ORIG_DIR="$PWD"
 
-    # Build-container.sh and dashboard source into separate workspaces below.
+    # Build-container.sh is sourced into a separate workspace below.
     # Keep global TEST_TEMP_DIR for assertions.
 }
 
@@ -44,23 +46,6 @@ source_build_container() {
     # shellcheck source=/dev/null
     source "./build-container.sh"
     popd > /dev/null 2>&1
-}
-
-# ---------------------------------------------------------------------------
-# Helper: extract dashboard functions without propagating set -euo pipefail.
-# ---------------------------------------------------------------------------
-source_dashboard_fns() {
-    local _fn_defs
-    _fn_defs=$(
-        cd "$PROJECT_ROOT_REAL" 2>/dev/null
-        # shellcheck source=/dev/null
-        source "$PROJECT_ROOT_REAL/generate-dashboard.sh" 2>/dev/null || true
-        declare -f resolve_lineage_file
-        declare -f get_build_lineage_field
-        declare -f resolve_variant_lineage_file
-        declare -f resolve_variant_lineage_json
-    )
-    eval "$_fn_defs"
 }
 
 # ---------------------------------------------------------------------------
@@ -223,70 +208,6 @@ source_dashboard_fns() {
 }
 
 # ---------------------------------------------------------------------------
-# Smoke 5 — Dashboard read fast-path (Fix B)
-# resolve_lineage_file must NOT call any network helpers
-# ---------------------------------------------------------------------------
-@test "Dashboard resolve_lineage_file does NOT invoke network helpers" {
-    local work="$TEST_TEMP_DIR/dash"
-    local lineage_dir="$work/.build-lineage"
-    local container_dir="$work/test-container"
-    mkdir -p "$lineage_dir" "$container_dir"
-
-    # Write a v2 lineage file for a versioned container
-    jq -n \
-        '{lineage_schema_version:2, container:"test-container", base_image_ref:"alpine:3.21",
-          version:"1.0", tag:"1.0-alpine", multi_arch_index_digest:"sha256:mock-idx"}' \
-        > "$lineage_dir/test-container-1.0-alpine.json"
-
-    # Write variants.yaml: version 1.0, default variant = alpine
-    printf 'versions:\n  - tag: "1.0"\n    variants:\n      - name: alpine\n        default: true\n' \
-        > "$container_dir/variants.yaml"
-
-    # Extract dashboard functions without set -euo pipefail propagation
-    export SCRIPT_DIR="$work"
-    source_dashboard_fns
-
-    # Declare network helpers that increment a counter
-    local network_calls=0
-    ghcr_get_token()   { (( network_calls++ )) || true; echo "mock-token"; }
-    _ghcr_fetch_index() { (( network_calls++ )) || true; echo "{}"; }
-    export -f ghcr_get_token _ghcr_fetch_index
-
-    run resolve_lineage_file "test-container"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"test-container-1.0-alpine.json" ]]
-
-    # Network helpers must NOT have been called
-    [ "$network_calls" -eq 0 ]
-}
-
-@test "Dashboard resolves multi_arch_index_digest enriched field from lineage" {
-    local work="$TEST_TEMP_DIR/dash2"
-    local lineage_dir="$work/.build-lineage"
-    local container_dir="$work/enrich-test"
-    mkdir -p "$lineage_dir" "$container_dir"
-
-    jq -n \
-        '{lineage_schema_version:2, container:"enrich-test", base_image_ref:"alpine:3.21",
-          version:"2.0", tag:"2.0-alpine", multi_arch_index_digest:"sha256:abc123"}' \
-        > "$lineage_dir/enrich-test-2.0-alpine.json"
-
-    printf 'versions:\n  - tag: "2.0"\n    variants:\n      - name: alpine\n        default: true\n' \
-        > "$container_dir/variants.yaml"
-
-    export SCRIPT_DIR="$work"
-    source_dashboard_fns
-
-    run resolve_lineage_file "enrich-test"
-    [ "$status" -eq 0 ]
-    [ -n "$output" ]
-
-    local midx
-    midx=$(jq -r '.multi_arch_index_digest // "missing"' "$output")
-    [[ "$midx" == "sha256:abc123" ]]
-}
-
-# ---------------------------------------------------------------------------
 # Mutation guard: disabling A1 substitution pass causes ${...} to survive
 # ---------------------------------------------------------------------------
 @test "Mutation guard — disabling A1 substitution pass leaks placeholder" {
@@ -316,94 +237,6 @@ source_dashboard_fns() {
     # because the Dockerfile ARG lines have no defaults (ARG OS_IMAGE_BASE, not ARG OS_IMAGE_BASE=alpine)
     # The mutation guard: _BASE_IMAGE_REF must still contain ${ when A1 is disabled
     [[ "$_BASE_IMAGE_REF" == *'${'* ]]
-}
-
-# ---------------------------------------------------------------------------
-# Regression: Finding #3 — resolve_variant_lineage_json must sanitize
-# base_image_ref containing ${...} (copilot HIGH finding)
-# Pre-v2 lineage files with leaked placeholders survive in multi-variant path.
-# ---------------------------------------------------------------------------
-@test "resolve_variant_lineage_json sanitizes pre-v2 leaked base_image_ref" {
-    local work="$TEST_TEMP_DIR/f3"
-    local lineage_dir="$work/.build-lineage"
-    local container_dir="$work/web-shell"
-    mkdir -p "$lineage_dir" "$container_dir"
-
-    # Write a pre-v2 lineage file (no lineage_schema_version) with leaked placeholder
-    # This simulates a web-shell variant lineage written before Fix E was applied.
-    jq -n \
-        '{container:"web-shell", base_image_ref:"${DEBIAN_TAG}", version:"1.7.7", tag:"1.7.7-debian"}' \
-        > "$lineage_dir/web-shell-1.7.7-debian.json"
-
-    export SCRIPT_DIR="$work"
-    source_dashboard_fns
-
-    # Invoke resolve_variant_lineage_json as the dashboard does for multi-variant containers
-    local result
-    result=$(resolve_variant_lineage_json "web-shell" "1.7.7-debian" "1.7.7" "unknown" "debian")
-
-    # The base_image field in the output must NOT contain ${ (sanitize-at-read)
-    local base_image_out
-    base_image_out=$(echo "$result" | jq -r '.base_image // ""')
-
-    [[ "$base_image_out" != *'${'* ]] || {
-        echo "FAIL: pre-v2 placeholder leaked into per-variant output: '$base_image_out'"
-        echo "Full output: $result"
-        return 1
-    }
-
-    # The value must be empty or "unknown" (not the leaked literal)
-    [[ -z "$base_image_out" || "$base_image_out" == "unknown" ]] || {
-        echo "FAIL: expected empty or 'unknown', got: '$base_image_out'"
-        echo "Full output: $result"
-        return 1
-    }
-}
-
-# ---------------------------------------------------------------------------
-# Regression: sanitize-at-read must key on placeholder presence, NOT on the
-# absence of lineage_schema_version (#530).
-# A v1 lineage file (no lineage_schema_version) with a CONCRETE base_image_ref
-# must be preserved, not blanked to "unknown".
-# ---------------------------------------------------------------------------
-@test "v1 lineage file with concrete base_image_ref is preserved, not blanked" {
-    local work="$TEST_TEMP_DIR/f1-concrete"
-    local lineage_dir="$work/.build-lineage"
-    local container_dir="$work/mycontainer"
-    mkdir -p "$lineage_dir" "$container_dir"
-
-    # Write a v1 lineage file (no lineage_schema_version field) with a CONCRETE base_image_ref.
-    # This simulates every cached lineage file that existed before #530 — they have concrete
-    # values and must NOT be downgraded to "unknown" just because the schema version field is absent.
-    jq -n \
-        '{container:"mycontainer", base_image_ref:"alpine:3.21", version:"1.0", tag:"1.0-alpine"}' \
-        > "$lineage_dir/mycontainer-1.0-alpine.json"
-
-    # Verify no lineage_schema_version is present in the fixture
-    local schema_ver
-    schema_ver=$(jq -r '.lineage_schema_version // "absent"' "$lineage_dir/mycontainer-1.0-alpine.json")
-    [[ "$schema_ver" == "absent" ]]
-
-    printf 'versions:\n  - tag: "1.0"\n    variants:\n      - name: alpine\n        default: true\n' \
-        > "$container_dir/variants.yaml"
-
-    export SCRIPT_DIR="$work"
-    source_dashboard_fns
-
-    # Invoke resolve_variant_lineage_json as the dashboard does
-    local result
-    result=$(resolve_variant_lineage_json "mycontainer" "1.0-alpine" "1.0" "unknown" "alpine")
-
-    local base_image_out
-    base_image_out=$(echo "$result" | jq -r '.base_image // ""')
-
-    # v1 file with concrete value must be preserved AS-IS ("alpine:3.21").
-    # Bug: the absent-schema-version check blanks it to "unknown" even when the value is concrete.
-    [[ "$base_image_out" == "alpine:3.21" ]] || {
-        echo "FAIL: expected 'alpine:3.21' (v1 concrete value preserved), got: '$base_image_out'"
-        echo "Full output: $result"
-        return 1
-    }
 }
 
 # ---------------------------------------------------------------------------
@@ -468,48 +301,657 @@ DOCKERFILE
     }
 }
 
-# ---------------------------------------------------------------------------
-# Finding #8: lineage_schema_version=2 consumer audit
-# Non-dashboard consumers (enrich-lineage.sh, extension-duration-utils.sh,
-# build-container action) read only fields that pre-date schema v2 and use
-# jq "// default" guards.  A v2 lineage file with the new fields must not
-# cause any consumer to error or silently skip.
-# ---------------------------------------------------------------------------
-@test "enrich-lineage and extension-duration consumers do not error on v2 lineage" {
-    local work="$TEST_TEMP_DIR/schema-v2-audit"
-    local lineage_dir="$work/.build-lineage"
-    mkdir -p "$lineage_dir"
+# ===========================================================================
+# The site describes the image that GHCR serves
+# ===========================================================================
 
-    # Write a schema-v2 lineage file (adds lineage_schema_version + base_image_ref
-    # fields that did not exist in v1).
-    jq -n '{
-        lineage_schema_version: 2,
-        container: "test-container",
-        version: "1.0",
-        tag: "1.0-alpine",
-        base_image_ref: "alpine:3.21",
-        base_image_digest: "sha256:aaaa",
-        multi_arch_index_digest: "sha256:bbbb",
-        duration_seconds: 42,
-        built_at: "2026-01-01T00:00:00+00:00"
-    }' > "$lineage_dir/test-container-1.0-alpine.json"
+COMMIT_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+COMMIT_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+BASE_DIGEST="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-    # Simulate enrich-lineage.sh read path: reads .container, .tag, .multi_arch_index_digest
-    local container_field tag_field midx_field
-    container_field=$(jq -re '.container // empty' "$lineage_dir/test-container-1.0-alpine.json" 2>/dev/null)
-    tag_field=$(jq -r '.tag // empty' "$lineage_dir/test-container-1.0-alpine.json" 2>/dev/null) || tag_field=""
-    midx_field=$(jq -r '.multi_arch_index_digest // empty' "$lineage_dir/test-container-1.0-alpine.json" 2>/dev/null) || midx_field=""
+# One container, alpha, with one version and no variant.
+site_alpha() {
+    site_setup
+    site_container alpha 1.0 'versions:' '  - tag: "1.0"'
+}
+ALPHA='.versions[0].variants[0]'
 
-    [[ "$container_field" == "test-container" ]] || { echo "FAIL: enrich-lineage .container read failed"; return 1; }
-    [[ "$tag_field" == "1.0-alpine" ]] || { echo "FAIL: enrich-lineage .tag read failed"; return 1; }
-    [[ "$midx_field" == "sha256:bbbb" ]] || { echo "FAIL: enrich-lineage .multi_arch_index_digest read failed"; return 1; }
+@test "site: a tag is read once, and everything shown comes from that read" {
+    site_alpha
+    local first second first_record second_record first_index
+    first=$(put_image 2026-12-01T10:00:00Z)
+    second=$(put_image 2026-12-02T10:00:00Z)
+    first_record=$(put_record "$first" "$COMMIT_A" '{"PLUGIN":"1.1"}')
+    second_record=$(put_record "$second" "$COMMIT_B" '{"PLUGIN":"2.2"}')
+    first_index=$(put_index "linux/amd64=$first" "record:$first=$first_record")
+    # The tag moves to another image right after the first read.
+    serve alpha 1.0 "$first_index" "$(put_index "linux/amd64=$second" "record:$second=$second_record")"
+    sign "$first" 11 2026-12-01T11:00:00Z "$first" musl@1.0@apk
+    sign "$second" 22 2026-12-02T11:00:00Z "$second" musl@2.0@apk zlib@1@apk
 
-    # Simulate extension-duration-utils.sh read path: reads .duration_seconds
-    local duration_field
-    duration_field=$(jq -r '.duration_seconds // 0' "$lineage_dir/test-container-1.0-alpine.json" 2>/dev/null || echo 0)
-    [[ "$duration_field" == "42" ]] || { echo "FAIL: extension-duration .duration_seconds read failed"; return 1; }
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 
-    # The new fields (lineage_schema_version, base_image_ref) are additive.
-    # Consumers using '// default' guards tolerate unknown fields transparently.
-    true
+    [ "$(grep -c '/alpha/manifests/1.0$' "$SERVICES/requests")" -eq 1 ]
+    [ "$(site_value alpha "$ALPHA.multi_arch_index_digest")" = "sha256:$first_index" ]
+    [ "$(site_value alpha "$ALPHA.image_digest")" = "sha256:$first" ]
+    [ "$(site_value alpha "$ALPHA.last_build_iso")" = "2026-12-01T10:00:00Z" ]
+    [ "$(site_value alpha "$ALPHA.build_commit")" = "$COMMIT_A" ]
+    [ "$(site_value alpha "$ALPHA.build_args | tojson")" = '[{"name":"PLUGIN","value":"1.1"}]' ]
+    [ "$(site_value alpha "$ALPHA.sbom_summary | tojson")" = '{"apk":1,"total":1}' ]
+    [ "$(site_value alpha "$ALPHA.sbom_packages | tojson")" = '{"apk":[{"n":"musl","v":"1.0"}]}' ]
+    [ "$(site_value alpha "$ALPHA.attestation_url")" = "https://github.com/oorabona/docker-containers/attestations/11" ]
+    [ "$(site_value alpha "$ALPHA.verify_command")" = "gh attestation verify oci://ghcr.io/oorabona/alpha@sha256:$first --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3" ]
+    [ "$(site_history alpha:1.0 '.[0].digest')" = "sha256:$first" ]
+}
+
+@test "site: a build record is neither a platform nor a size" {
+    site_alpha
+    local amd64 arm64 record
+    amd64=$(put_image 2026-12-01T10:00:00Z)
+    arm64=$(put_image 2026-12-01T10:00:00Z linux arm64)
+    record=$(put_record "$amd64" "$COMMIT_A")
+    serve alpha 1.0 "$(put_index "record:$amd64=$record" "linux/arm64=$arm64" "linux/amd64=$amd64")"
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha "$ALPHA.multi_arch_platforms | tojson")" = '["amd64","arm64"]' ]
+    [ "$(site_value alpha "$ALPHA.size_amd64")" = "3.0MB" ]
+    [ "$(site_value alpha "$ALPHA.size_arm64")" = "3.0MB" ]
+    [ "$(site_value alpha "$ALPHA.image_platform")" = "linux/amd64" ]
+    [ "$(site_value alpha "$ALPHA.manifest_digest_arm64")" = "sha256:$arm64" ]
+}
+
+@test "site: an index made again around the same image keeps what belongs to the image" {
+    site_alpha
+    local image record index
+    image=$(put_image 2026-12-01T10:00:00Z linux amd64 "{\"org.opencontainers.image.base.digest\":\"$BASE_DIGEST\"}")
+    record=$(put_record "$image" "$COMMIT_A" '{"PLUGIN":"1.1"}')
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" musl@1.0@apk
+    serve alpha 1.0 "$(put_index "linux/amd64=$image" "record:$image=$record")"
+    run site_generate
+    [ "$status" -eq 0 ]
+    [ "$(site_value alpha "$ALPHA.base_images | tojson")" = "[{\"ref\":\"ghcr.io/oorabona/library/alpine:3.21\",\"digest\":\"$BASE_DIGEST\"}]" ]
+    [ "$(site_value alpha "$ALPHA.base_image_digest")" = null ]
+    site_deploy
+
+    # The same image, without its record: what the record alone said is unknown.
+    index=$(put_index "linux/amd64=$image")
+    serve alpha 1.0 "$index"
+    run site_generate
+    [ "$status" -eq 0 ]
+    [ "$(site_value alpha "$ALPHA.multi_arch_index_digest")" = "sha256:$index" ]
+    [ "$(site_value alpha "$ALPHA.image_digest")" = "sha256:$image" ]
+    [ "$(site_value alpha "$ALPHA.sbom_summary.total")" = 1 ]
+    [ "$(site_value alpha "$ALPHA | has(\"build_commit\") or has(\"build_args\") or has(\"base_images\")")" = false ]
+    [ "$(site_value alpha "$ALPHA.base_image_digest")" = "$BASE_DIGEST" ]
+    [ "$(site_history alpha:1.0 length)" = 1 ]
+}
+
+@test "site: a tag that names an image directly is described from its configuration" {
+    site_alpha
+    local image
+    image=$(put_image 2026-12-01T10:00:00Z windows)
+    serve alpha 1.0 "$image"
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" shell@7@nuget
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha "$ALPHA.image_platform")" = "windows/amd64" ]
+    [ "$(site_value alpha "$ALPHA.image_digest")" = "sha256:$image" ]
+    [ "$(site_value alpha "$ALPHA.size_amd64")" = "3.0MB" ]
+    [ "$(site_value alpha "$ALPHA | has(\"multi_arch_index_digest\")")" = false ]
+    [ "$(site_value alpha "$ALPHA.publication_observation.index_digest")" = "sha256:$image" ]
+    [ "$(site_value alpha "$ALPHA.sbom_summary.nuget")" = 1 ]
+}
+
+@test "site: an arm64-only tag has sizes and digests, and no details" {
+    site_alpha
+    local image
+    image=$(put_image 2026-12-01T10:00:00Z linux arm64)
+    serve alpha 1.0 "$(put_index "linux/arm64=$image")"
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" musl@1.0@apk
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha "$ALPHA.published")" = true ]
+    [ "$(site_value alpha "$ALPHA.size_arm64")" = "3.0MB" ]
+    [ "$(site_value alpha "$ALPHA.manifest_digest_arm64")" = "sha256:$image" ]
+    [ "$(site_value alpha "$ALPHA | [has(\"image_digest\"), has(\"sbom_summary\"), has(\"verify_command\"), has(\"build_history\")] | any")" = false ]
+}
+
+@test "site: a build record about another image is not used" {
+    site_alpha
+    local image other record
+    image=$(put_image 2026-12-01T10:00:00Z linux amd64 "{\"org.opencontainers.image.base.digest\":\"$BASE_DIGEST\"}")
+    other=$(put_image 2026-12-02T10:00:00Z)
+    record=$(put_record "$other" "$COMMIT_B" '{"PLUGIN":"2.2"}')
+    serve alpha 1.0 "$(put_index "linux/amd64=$image" "record:$image=$record")"
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha "$ALPHA | has(\"build_commit\") or has(\"build_args\")")" = false ]
+    [ "$(site_value alpha "$ALPHA.base_image_digest")" = "$BASE_DIGEST" ]
+}
+
+@test "site: the document signed first is used, among those that describe the image" {
+    site_alpha
+    local image other
+    image=$(put_image 2026-12-01T10:00:00Z)
+    other=$(put_image 2026-12-02T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    # The first one signed is about another image; then the newest comes first.
+    sign "$image" 10 2026-12-01T09:00:00Z "$other" wrong@1@apk
+    sign "$image" 33 2026-12-03T11:00:00Z "$image" musl@1.0@apk again@1@apk
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" musl@1.0@apk
+    # GitHub lists one more, that the command refuses.
+    list_document "$image" 5
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha "$ALPHA.attestation_id")" = 11 ]
+    [ "$(site_value alpha "$ALPHA.sbom_packages | tojson")" = '{"apk":[{"n":"musl","v":"1.0"}]}' ]
+}
+
+@test "site: documents that all describe another image give no packages, and a warning" {
+    site_alpha
+    local image other
+    image=$(put_image 2026-12-01T10:00:00Z)
+    other=$(put_image 2026-12-02T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    sign "$image" 10 2026-12-01T09:00:00Z "$other" "image@1@oci" wrong@1@apk
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [[ "$output" == *"::warning::"*"oorabona/alpha@sha256:$image"* ]]
+    [ "$(site_value alpha "$ALPHA | has(\"sbom_summary\") or has(\"verify_command\") or has(\"attestation_url\")")" = false ]
+    [ "$(site_history alpha:1.0 '.[0].packages')" = null ]
+}
+
+@test "site: an image without a document has no packages and no command" {
+    site_alpha
+    serve alpha 1.0 "$(put_index "linux/amd64=$(put_image 2026-12-01T10:00:00Z)")"
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha "$ALPHA.published")" = true ]
+    [ "$(site_value alpha "$ALPHA | has(\"sbom_summary\") or has(\"verify_command\") or has(\"attestation_url\")")" = false ]
+}
+
+@test "site: a document that lists only the image gives zero packages, a known number" {
+    site_alpha
+    local image
+    image=$(put_image 2026-12-01T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    sign "$image" 11 2026-12-01T11:00:00Z "$image"
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha "$ALPHA.sbom_summary | tojson")" = '{"total":0}' ]
+    [ "$(site_value alpha "$ALPHA.sbom_packages | tojson")" = '{}' ]
+    [ "$(site_value alpha "$ALPHA.build_history[0].packages")" = 0 ]
+    [ "$(site_history alpha:1.0 '.[0].packages')" = 0 ]
+}
+
+@test "site: the number and the list hold the same packages, one without a type included" {
+    site_alpha
+    local image
+    image=$(put_image 2026-12-01T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" musl@1.0@apk "it's <b>@2@npm" untyped@3 bare
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha "$ALPHA.sbom_summary | tojson")" = '{"apk":1,"npm":1,"other":2,"total":4}' ]
+    [ "$(site_value alpha "$ALPHA.sbom_packages | tojson")" = '{"apk":[{"n":"musl","v":"1.0"}],"npm":[{"n":"it'"'"'s <b>","v":"2"}],"other":[{"n":"untyped","v":"3"},{"n":"bare","v":""}]}' ]
+}
+
+@test "site: the arguments shown are those of the build record, not those of the repository" {
+    site_alpha
+    printf 'build_args:\n  PLUGIN: "9.9"\n' > "$SITE/alpha/config.yaml"
+    local image record
+    image=$(put_image 2026-12-01T10:00:00Z)
+    record=$(put_record "$image" "$COMMIT_A" '{"PLUGIN":"1.1"}')
+    serve alpha 1.0 "$(put_index "linux/amd64=$image" "record:$image=$record")"
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(site_value alpha "$ALPHA.build_args | tojson")" = '[{"name":"PLUGIN","value":"1.1"}]' ]
+
+    # Without a record they are unknown.
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    run site_generate
+    [ "$status" -eq 0 ]
+    [ "$(site_value alpha "$ALPHA | has(\"build_args\")")" = false ]
+}
+
+@test "site: a container without variants shows the same facts on the container itself" {
+    site_setup
+    site_container beta 2.0
+    local image record index latest
+    image=$(put_image 2026-12-01T10:00:00Z)
+    latest=$(put_image 2026-12-02T10:00:00Z)
+    record=$(put_record "$image" "$COMMIT_A" '{"PLUGIN":"1.1"}')
+    index=$(put_index "linux/amd64=$image" "record:$image=$record")
+    serve beta 2.0 "$index"
+    serve beta latest "$(put_index "linux/amd64=$latest" "linux/arm64=$(put_image 2026-12-02T10:00:00Z linux arm64)")"
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" musl@1.0@apk
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value beta .has_variants)" = false ]
+    [ "$(site_value beta .ghcr_image)" = "ghcr.io/oorabona/beta:2.0" ]
+    [ "$(site_value beta .image_digest)" = "sha256:$image" ]
+    [ "$(site_value beta .build_commit)" = "$COMMIT_A" ]
+    [ "$(site_value beta .sbom_summary.total)" = 1 ]
+    [ "$(site_value beta '.build_history | length')" = 1 ]
+    [ "$(site_value beta .publication_observation.index_digest)" = "sha256:$index" ]
+    # Those of the address shown beside them, never those of latest.
+    [ "$(site_value beta '.multi_arch_platforms | tojson')" = '["amd64"]' ]
+    [ "$(site_value beta .size_arm64)" = "" ]
+    run grep -c '/beta/manifests/latest' "$SERVICES/requests"
+    [ "$output" -eq 0 ]
+}
+
+@test "site: with variants, the figures of the container are those of its address" {
+    site_setup
+    site_container gamma 3.0-alpine 'versions:' '  - tag: "3.0-alpine"' '    variants:' '      - name: base' '        suffix: ""' '        default: true' '      - name: full' '        suffix: "-full"'
+    local base full
+    base=$(put_image 2026-12-01T10:00:00Z)
+    full=$(put_image 2026-12-02T10:00:00Z linux arm64)
+    serve gamma 3.0-alpine "$(put_index "linux/amd64=$base")"
+    serve gamma 3.0-alpine-full "$(put_index "linux/arm64=$full")"
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value gamma .ghcr_image)" = "ghcr.io/oorabona/gamma:3.0-alpine" ]
+    [ "$(site_value gamma .size_amd64)" = "3.0MB" ]
+    [ "$(site_value gamma .size_arm64)" = "" ]
+    [ "$(site_value gamma '.versions[0].variants | map([.name, .tag, (.multi_arch_platforms | join("+"))]) | tojson')" \
+        = '[["base","3.0-alpine","amd64"],["full","3.0-alpine-full","arm64"]]' ]
+}
+
+@test "site: a declared tag that GHCR does not have is not published, and has no details" {
+    site_setup
+    site_container alpha 1.0 'versions:' '  - tag: "1.0"' '  - tag: "0.9"'
+    serve alpha 1.0 "$(put_index "linux/amd64=$(put_image 2026-12-01T10:00:00Z)")"
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha '.versions[1].variants[0] | del(.trivy_summary) | tojson')" \
+        = '{"name":"","tag":"0.9","description":"","is_default":false,"variant_deps":[],"published":false}' ]
+    [ "$(site_value alpha .build_status)" = warning ]
+    [ "$(site_history 'alpha:0.9' .)" = null ]
+}
+
+@test "site: a listed version whose index is absent is not shown as published" {
+    site_alpha
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+
+    [ "$(site_value alpha .current_version_confirmed)" = false ]
+    [ "$(site_value alpha .ghcr_image)" = "" ]
+    [ "$(site_value alpha "$ALPHA.published")" = false ]
+}
+
+# A failure is red, names what failed, and leaves no site to deploy.
+assert_red() { # <text that the log must hold>
+    run site_generate
+    [ "$status" -ne 0 ] || { echo "the generation is green"; return 1; }
+    [[ "$output" == *"$1"* ]] || { echo "$output"; return 1; }
+    [ ! -e "$SITE/docs/site/image-history.json" ]
+    rm -f "$SERVICES"/broken/*
+}
+
+@test "site: what a service fails to give is red and names the tag" {
+    site_alpha
+    local image manifest_config record record_blob index
+    image=$(put_image 2026-12-01T10:00:00Z)
+    manifest_config=$(jq -r '.config.digest | ltrimstr("sha256:")' "$SERVICES/objects/$image")
+    record=$(put_record "$image" "$COMMIT_A")
+    record_blob=$(jq -r '.layers[0].digest | ltrimstr("sha256:")' "$SERVICES/objects/$record")
+    index=$(put_index "linux/amd64=$image" "record:$image=$record")
+    serve alpha 1.0 "$index"
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" musl@1.0@apk
+
+    local object how
+    for object in 1.0 "$image" "$manifest_config" "$record" "$record_blob"; do
+        for how in silent truncated absent; do
+            # Absence of the tag is an answer; absence of a named object is not.
+            [[ "$object/$how" != 1.0/absent ]] || continue
+            echo "$how" > "$SERVICES/broken/$object"
+            assert_red "alpha:1.0" || { echo "object $object $how"; return 1; }
+        done
+    done
+    for how in silent truncated; do
+        echo "$how" > "$SERVICES/broken/gh-$image"
+        assert_red "alpha:1.0" || { echo "document $how"; return 1; }
+    done
+    run site_generate
+    [ "$status" -eq 0 ]
+}
+
+@test "site: a listed document that the command refuses is red" {
+    site_alpha
+    local image
+    image=$(put_image 2026-12-01T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    list_document "$image" 12
+    assert_red "alpha:1.0"
+
+    # Nor is one that the command accepts and that the list does not name.
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" musl@1.0@apk
+    rm "$SERVICES/listed/$image"
+    list_document "$image" 12
+    assert_red "alpha:1.0"
+}
+
+@test "site: a short failure is read again" {
+    site_alpha
+    local image index
+    image=$(put_image 2026-12-01T10:00:00Z)
+    index=$(put_index "linux/amd64=$image")
+    # An answer whose body does not match its digest, then the right one.
+    printf '{}' > "$SERVICES/objects/$(printf '%064d' 0)"
+    serve alpha 1.0 "$(printf '%064d' 0)" "$index"
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(site_value alpha "$ALPHA.multi_arch_index_digest")" = "sha256:$index" ]
+}
+
+@test "site: signed addresses and tokens stay out of the log" {
+    site_alpha
+    local image
+    image=$(put_image 2026-12-01T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    sign "$image" 11 2026-12-01T11:00:00Z "$image" musl@1.0@apk
+
+    run site_generate
+    [ "$status" -eq 0 ]
+    [[ "$output" != *SECRET* && "$output" != *pull-token* ]]
+    run grep -rl "SECRET\|pull-token\|storage.example" "$SITE/docs"
+    [ -z "$output" ]
+}
+
+@test "site: a repository that GHCR refuses is new only when the history shows it" {
+    site_alpha
+    touch "$SERVICES/refused/alpha"
+    rm "$SERVICES/versions/alpha"
+
+    # No history says which containers are known.
+    assert_red "alpha"
+
+    # The history knows this one.
+    printf '{"format":1,"tags":{"alpha:1.0":[{"digest":"%s","created":null,"packages":1,"changes":null}]}}' "$BASE_DIGEST" > "$SERVICES/history"
+    assert_red "alpha"
+
+    # The history knows others only.
+    sed -i 's/alpha:1.0/other:1.0/' "$SERVICES/history"
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(site_value alpha .status_text)" = "Never published" ]
+    [ "$(site_value alpha "$ALPHA.published")" = false ]
+    [ "$(site_history other:1.0 length)" = 1 ]
+}
+
+@test "site: a list of versions that cannot be read is red" {
+    site_alpha
+    rm "$SERVICES/versions/alpha"
+    assert_red "alpha"
+}
+
+# ===========================================================================
+# The history of a tag
+# ===========================================================================
+
+# next_image <number> [package]...: alpha:1.0 serves another image, whose signed
+# document lists these packages; without any package it has no document.
+next_image() {
+    local number="$1" image
+    shift
+    image=$(put_image "2026-12-$(printf '%02d' "$number")T10:00:00Z")
+    (( $# == 0 )) || sign "$image" "$number" "2026-12-$(printf '%02d' "$number")T11:00:00Z" "$image" "$@"
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    printf 'sha256:%s\n' "$image"
+}
+
+generate_and_deploy() {
+    site_generate > "$TEST_TEMP_DIR/log" 2>&1 || { cat "$TEST_TEMP_DIR/log"; return 1; }
+    site_deploy
+}
+
+changes_of() { # <row>
+    site_history alpha:1.0 ".[$1].changes | if . == null then \"unknown\" else \"+\(.summary.added) -\(.summary.removed) ~\(.summary.updated)\" end"
+}
+
+@test "history: a row is added when the image changes, and keeps its changes" {
+    site_alpha
+    local first second
+    first=$(next_image 1 musl@1.0@apk zlib@1@apk nameless)
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 'map([.digest, .created, .packages]) | tojson')" = "[[\"$first\",\"2026-12-01T10:00:00Z\",3]]" ]
+    [ "$(changes_of 0)" = unknown ]
+    [ "$(site_value alpha "$ALPHA | has(\"changelog\")")" = false ]
+
+    second=$(next_image 2 musl@1.1@apk curl@8@apk unnamed)
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 'map(.digest) | tojson')" = "[\"$second\",\"$first\"]" ]
+    [ "$(changes_of 0)" = "+2 -2 ~1" ]
+    # The newer versions are asked to the image just read, not to what its tag names.
+    run grep "^create " "$SERVICES/docker-requests"
+    [ "$(sort -u <<< "$output")" = "create --platform linux/amd64 ghcr.io/oorabona/alpha@$second" ]
+    [ "$(site_value alpha "$ALPHA.changelog.changes | map(.name) | sort | tojson")" = '["curl","musl","nameless","unnamed","zlib"]' ]
+    [ "$(site_value alpha "$ALPHA.build_history | map(.packages) | tojson")" = "[3,3]" ]
+
+    # No change: the same rows, and the changes are not computed again.
+    : > "$SERVICES/gh-requests"
+    generate_and_deploy
+    cmp "$SITE/docs/site/image-history.json" "$SERVICES/history"
+    [ "$(site_history alpha:1.0 length)" = 2 ]
+    [ "$(changes_of 0)" = "+2 -2 ~1" ]
+    run grep -c "attestation verify.*${first#sha256:}" "$SERVICES/gh-requests"
+    [ "$output" -eq 0 ]
+}
+
+@test "history: a change of the arm64 image alone adds no row" {
+    site_alpha
+    local amd64
+    amd64=$(put_image 2026-12-01T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$amd64" "linux/arm64=$(put_image 2026-12-01T10:00:00Z linux arm64)")"
+    generate_and_deploy
+    serve alpha 1.0 "$(put_index "linux/amd64=$amd64" "linux/arm64=$(put_image 2026-12-02T10:00:00Z linux arm64)")"
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 length)" = 1 ]
+}
+
+@test "history: going back to an earlier image adds a row" {
+    site_alpha
+    local first second
+    first=$(next_image 1 musl@1.0@apk)
+    generate_and_deploy
+    second=$(next_image 2 musl@1.1@apk)
+    generate_and_deploy
+    serve alpha 1.0 "$(put_index "linux/amd64=${first#sha256:}")"
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 'map(.digest) | tojson')" = "[\"$first\",\"$second\",\"$first\"]" ]
+    [ "$(changes_of 0)" = "+0 -0 ~1" ]
+    [ "$(site_history alpha:1.0 '.[0].changes.changes[0] | [.from, .to] | tojson')" = '["1.1","1.0"]' ]
+}
+
+@test "history: a missing document leaves the changes unknown, never zero" {
+    site_alpha
+    next_image 1 musl@1.0@apk
+    generate_and_deploy
+    next_image 2
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 '.[0].packages')" = null ]
+    [ "$(changes_of 0)" = unknown ]
+    next_image 3 musl@1.0@apk
+    generate_and_deploy
+    [ "$(changes_of 0)" = unknown ]
+    [ "$(site_history alpha:1.0 'map(.packages) | tojson')" = "[1,null,1]" ]
+    [ "$(site_value alpha "$ALPHA.build_history | map([.packages, .changes]) | tojson")" = "[[1,null],[null,null],[1,null]]" ]
+}
+
+@test "history: a document signed later completes the last row" {
+    site_alpha
+    local second
+    next_image 1 musl@1.0@apk
+    generate_and_deploy
+    second=$(next_image 2)
+    generate_and_deploy
+    sign "${second#sha256:}" 99 2026-12-03T11:00:00Z "${second#sha256:}" musl@1.1@apk zlib@1@apk
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 length)" = 2 ]
+    [ "$(site_history alpha:1.0 '.[0].packages')" = 2 ]
+    [ "$(changes_of 0)" = "+1 -0 ~1" ]
+}
+
+@test "history: the image itself is not one of its changes" {
+    site_alpha
+    # The package that stands for the image has the number of the image as version.
+    next_image 1 musl@1.0@apk
+    generate_and_deploy
+    next_image 2 musl@1.0@apk
+    generate_and_deploy
+    [ "$(changes_of 0)" = "+0 -0 ~0" ]
+}
+
+@test "history: each tag compares with its own previous image" {
+    site_setup
+    site_container alpha 1.0 'versions:' '  - tag: "1.0"' '  - tag: "2.0"'
+    local one two three
+    one=$(put_image 2026-12-01T10:00:00Z)
+    two=$(put_image 2026-12-02T10:00:00Z)
+    three=$(put_image 2026-12-03T10:00:00Z)
+    sign "$one" 1 2026-12-01T11:00:00Z "$one" musl@1.0@apk
+    sign "$two" 2 2026-12-02T11:00:00Z "$two" musl@1.0@apk zlib@1@apk curl@8@apk
+    sign "$three" 3 2026-12-03T11:00:00Z "$three" musl@1.0@apk zlib@1@apk
+    serve alpha 1.0 "$(put_index "linux/amd64=$one")"
+    serve alpha 2.0 "$(put_index "linux/amd64=$two")"
+    generate_and_deploy
+    serve alpha 1.0 "$(put_index "linux/amd64=$three")"
+    serve alpha 2.0 "$(put_index "linux/amd64=$three")"
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 '.[0].changes.summary | [.added, .removed] | tojson')" = "[1,0]" ]
+    [ "$(site_history alpha:2.0 '.[0].changes.summary | [.added, .removed] | tojson')" = "[0,1]" ]
+}
+
+@test "history: the last ten images are kept" {
+    site_alpha
+    local number
+    for number in 1 2 3 4 5 6 7 8 9 10; do
+        printf '{"digest":"sha256:%064d","created":"2026-11-%02dT10:00:00Z","packages":%d,"changes":null}\n' "$number" "$number" "$number"
+    done | jq -sc '{format: 1, tags: {"alpha:1.0": reverse, "retired:0.1": [.[0]]}}' > "$SERVICES/history"
+    next_image 1
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 'map(.packages) | tojson')" = "[null,10,9,8,7,6,5,4,3,2]" ]
+    # A tag that the site no longer shows keeps its rows.
+    [ "$(site_history retired:0.1 '.[0].packages')" = 1 ]
+}
+
+@test "history: a red generation changes nothing, and the next one catches up" {
+    site_alpha
+    local first second
+    first=$(next_image 1 musl@1.0@apk)
+    generate_and_deploy
+    second=$(next_image 2 musl@1.1@apk)
+    rm "$SITE/docs/site/image-history.json"
+    # The document of the earlier image cannot be read.
+    echo silent > "$SERVICES/broken/gh-${first#sha256:}"
+    assert_red "alpha:1.0"
+    generate_and_deploy
+    [ "$(site_history alpha:1.0 'map(.digest) | tojson')" = "[\"$second\",\"$first\"]" ]
+    [ "$(changes_of 0)" = "+0 -0 ~1" ]
+}
+
+@test "history: an online answer that is not the history is red" {
+    site_alpha
+    serve alpha 1.0 "$(put_index "linux/amd64=$(put_image 2026-12-01T10:00:00Z)")"
+    local answer
+    for answer in '<html>down</html>' '' '{}' '{"format":2,"tags":{}}' \
+        '{"format":1,"tags":{"alpha:1.0":[]}}' \
+        '{"format":1,"tags":{"../x:1":[{"digest":"'"$BASE_DIGEST"'","created":null,"packages":1,"changes":null}]}}' \
+        '{"format":1,"tags":{"alpha:1.0":[{"digest":"x; id","created":null,"packages":1,"changes":null}]}}'; do
+        printf '%s' "$answer" > "$SERVICES/history"
+        assert_red "image history" || { echo "answer: $answer"; return 1; }
+    done
+    rm "$SERVICES/history"
+    echo silent > "$SERVICES/broken/history"
+    assert_red "image history"
+}
+
+@test "site: a document of several megabytes goes through the generator" {
+    site_alpha
+    local image
+    image=$(put_image 2026-12-01T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    sign "$image" 11 2026-12-01T11:00:00Z "$image"
+    jq -c '.[0].verificationResult.statement.predicate.packages += [range(20000) | {
+        SPDXID: "SPDXRef-p\(.)", name: "package-number-\(.)", versionInfo: "1.\(.)",
+        externalRefs: [{referenceCategory: "PACKAGE-MANAGER", referenceType: "purl",
+                        referenceLocator: "pkg:nuget/package-number-\(.)@1.\(.)"}]}]' \
+        "$SERVICES/accepted/$image" > "$SERVICES/accepted/large"
+    mv "$SERVICES/accepted/large" "$SERVICES/accepted/$image"
+    [ "$(wc -c < "$SERVICES/accepted/$image")" -gt 4000000 ]
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output" | tail; return 1; }
+    [ "$(site_value alpha "$ALPHA.sbom_summary.total")" = 20000 ]
+    [ "$(site_value alpha "$ALPHA.sbom_packages.nuget | length")" = 20000 ]
+}
+
+# ===========================================================================
+# When the site is made and published
+# ===========================================================================
+
+# site_job_runs <build | deploy> <event> <jq change to the context>
+site_job_runs() {
+    local condition context
+    condition=$(JOB="$1" yq -r '.jobs[strenv(JOB)].if' "$PROJECT_ROOT/.github/workflows/update-dashboard.yaml")
+    context=$(jq -nc --arg event "$2" '{status: "success", github: {event_name: $event, ref: "refs/heads/master",
+        event: {workflow_run: {conclusion: "success", event: "push", head_branch: "master"}}}}' | jq -c "$3")
+    (cd "$PROJECT_ROOT" && python3 tests/gha_expression.py if "$condition" <<< "$context")
+}
+
+@test "the site is made and published after a green or a red build on master, and no other" {
+    local job conclusion
+    for job in build deploy; do
+        for conclusion in success failure; do
+            [ "$(site_job_runs "$job" workflow_run ".github.event.workflow_run.conclusion = \"$conclusion\"")" = true ] \
+                || { echo "$job does not run after $conclusion"; return 1; }
+            [ "$(site_job_runs "$job" workflow_run ".github.event.workflow_run |= (.conclusion = \"$conclusion\" | .event = \"pull_request\")")" = false ]
+            [ "$(site_job_runs "$job" workflow_run ".github.event.workflow_run |= (.conclusion = \"$conclusion\" | .head_branch = \"fix/x\")")" = false ]
+        done
+        for conclusion in cancelled skipped timed_out; do
+            [ "$(site_job_runs "$job" workflow_run ".github.event.workflow_run.conclusion = \"$conclusion\"")" = false ]
+        done
+        [ "$(site_job_runs "$job" push .)" = true ]
+        [ "$(site_job_runs "$job" schedule .)" = true ]
+    done
+    # A site that could not be made is never published.
+    [ "$(yq -r '.jobs.deploy.needs' "$PROJECT_ROOT/.github/workflows/update-dashboard.yaml")" = build ]
+    [ "$(site_job_runs deploy workflow_run '.status = "failure"')" = false ]
+}
+
+@test "the statistics jobs still wait for a green build" {
+    local job
+    for job in collect-stats-snapshot commit-stats-snapshot; do
+        [ "$(site_job_runs "$job" workflow_run '.needs."collect-stats-snapshot".result = "success"')" = true ]
+        [ "$(site_job_runs "$job" workflow_run '.needs."collect-stats-snapshot".result = "success" | .github.event.workflow_run.conclusion = "failure"')" = false ]
+    done
 }

@@ -119,13 +119,7 @@ All reproducible — the versions live in `terraform/config.yaml`, the upstream 
 
 ## Reproducibility & provenance
 
-Every push to GHCR and Docker Hub is signed with a Sigstore attestation referencing the SBOM. To verify:
-
-```bash
-gh attestation verify \
-  oci://ghcr.io/oorabona/terraform:1.14.9-aws \
-  --repo oorabona/docker-containers
-```
+The SBOM of an image is signed via Sigstore for the digest of that image. The [verification guide]({{ '/verify-images/' | relative_url }}) explains where the page of an image gives the command that checks it.
 
 The SBOM (SPDX JSON) lists every APK package, Go module, and bundled binary with its version and license. Works with `syft`, `grype`, and your preferred CVE scanner.
 

@@ -45,8 +45,8 @@
            title="View Sigstore attestation for this image's SBOM"
            aria-label="View SBOM attestation for {{ default_image_ref | escape }}"
          {% else %}
-           title="SBOM attestation not yet generated. Will populate on next successful build with cosign attestation."
-           aria-label="SBOM attestation pending for {{ default_image_ref | escape }}"
+           title="No signed SBOM for this image. One is made when the image is built again."
+           aria-label="No signed SBOM for {{ default_image_ref | escape }}"
          {% endif %}
          rel="noopener"
          >{% if default_variant.attestation_url and default_variant.attestation_id %}📋 SBOM{% else %}📋 SBOM{% endif %}</a>
@@ -208,11 +208,11 @@
                 <span class="variant-tag{% if forloop.first and forloop.parentloop.first %} selected{% endif %}"
                       {%- if synthetic %} style="display: none" aria-hidden="true"{% endif %}
                       title="{{ variant.when_to_use | default: variant.description | escape }} — Click to select"
-                      data-tag="{{ variant.tag }}"
+                      data-tag="{{ variant.tag | escape }}"
                       data-size-amd64="{{ variant.size_amd64 | default: '' }}"
                       data-size-arm64="{{ variant.size_arm64 | default: '' }}"
-                      {%- if variant.attestation_url %} data-attestation-url="{{ variant.attestation_url }}"{% endif %}
-                      {%- if variant.attestation_id %} data-attestation-id="{{ variant.attestation_id }}"{% endif %}
+                      {%- if variant.attestation_url %} data-attestation-url="{{ variant.attestation_url | escape }}"{% endif %}
+                      {%- if variant.attestation_id %} data-attestation-id="{{ variant.attestation_id | escape }}"{% endif %}
                       {%- if variant.trivy_summary %} data-trivy-summary='{{ variant.trivy_summary | jsonify | escape }}'{% endif %}
                       {%- if variant.multi_arch_platforms %} data-multi-arch-platforms='{{ variant.multi_arch_platforms | jsonify | escape }}'{% endif %}
                       role="button"
@@ -233,11 +233,11 @@
               {%- assign variant_label = variant.tag | default: variant.name -%}
               <span class="variant-tag{% if forloop.first %} selected{% endif %}"
                     title="{{ variant.when_to_use | default: variant.description | escape }} — Click to select"
-                    data-tag="{{ variant.tag }}"
+                    data-tag="{{ variant.tag | escape }}"
                     data-size-amd64="{{ variant.size_amd64 | default: '' }}"
                     data-size-arm64="{{ variant.size_arm64 | default: '' }}"
-                    {%- if variant.attestation_url %} data-attestation-url="{{ variant.attestation_url }}"{% endif %}
-                    {%- if variant.attestation_id %} data-attestation-id="{{ variant.attestation_id }}"{% endif %}
+                    {%- if variant.attestation_url %} data-attestation-url="{{ variant.attestation_url | escape }}"{% endif %}
+                    {%- if variant.attestation_id %} data-attestation-id="{{ variant.attestation_id | escape }}"{% endif %}
                     {%- if variant.trivy_summary %} data-trivy-summary='{{ variant.trivy_summary | jsonify | escape }}'{% endif %}
                     {%- if variant.multi_arch_platforms %} data-multi-arch-platforms='{{ variant.multi_arch_platforms | jsonify | escape }}'{% endif %}
                     role="button"

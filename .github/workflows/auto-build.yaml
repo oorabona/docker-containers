@@ -1492,6 +1492,7 @@ jobs:
           BUILD_VARIANT: ${{ matrix.build.variant }}
           BUILD_TAG: ${{ matrix.build.tag }}
           BUILD_ARCH: ${{ matrix.arch }}
+          PUSHED_DIGEST: ${{ steps.build.outputs.pushed_digest }}
         run: |
           result="failure"
           [[ "$JOB_STATUS" == "success" ]] && result="success"
@@ -1502,7 +1503,9 @@ jobs:
             --arg t "$BUILD_TAG" \
             --arg a "$BUILD_ARCH" \
             --arg r "$result" \
-            '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}' \
+            --arg d "$PUSHED_DIGEST" \
+            '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}
+             + (if $d == "" then {} else {pushed_digest:$d} end)' \
             > ".build-lineage/build-result-$BUILD_CONTAINER-$BUILD_TAG-$BUILD_ARCH.json" || true
 
       - name: Upload build-result artifact
@@ -1688,51 +1691,12 @@ jobs:
           source ./helpers/logging.sh
           source ./helpers/retry.sh
           source ./helpers/sbom-utils.sh
-          image_ref="ghcr.io/${GITHUB_USERNAME}/${CONTAINER}:${TAG}-amd64"
+          repository="ghcr.io/${GITHUB_USERNAME}/${CONTAINER}"
           sbom_file=".build-lineage/${CONTAINER}-${TAG}.sbom.json"
-          generate_sbom "$image_ref" "$sbom_file"
-          echo "sbom_file=$sbom_file" >> "$GITHUB_OUTPUT"
-
-          # Capture digest for attestation. Hash the raw manifest content from
-          # the registry — this is what `actions/attest-sbom` signs internally
-          # and what the GitHub attestations API is keyed on. Same approach as
-          # `.github/actions/build-container/action.yaml`'s "Capture OCI subject
-          # digest" step, so attestation subject and dashboard lookup match.
-          # `--format '{{.Digest}}'` proved unreliable in CI (empty output);
-          # `docker inspect ... RepoDigests` returns the LOCAL pre-flatten
-          # digest, which would mismatch the post-flatten registry artifact.
-          raw_manifest=$(retry_with_backoff 3 10 docker buildx imagetools inspect "$image_ref" --raw 2>/dev/null || true)
-          if [[ -n "$raw_manifest" ]]; then
-            digest="sha256:$(printf '%s' "$raw_manifest" | sha256sum | awk '{print $1}')"
-          else
-            # Fallback: local-inspect (pre-flatten) — last-resort, may mismatch
-            digest=$(docker inspect --format='{{range .RepoDigests}}{{.}}{{end}}' "$image_ref" 2>/dev/null | head -1 | sed 's/.*@//' || echo "")
-          fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          # The tag was rewritten by this job when the layers were flattened, so
+          # the digest is read after that step and not taken from the build.
+          generate_signable_sbom "${repository}:${TAG}-amd64" linux "$sbom_file"
         continue-on-error: true
-
-      - name: Upload SBOM artifact
-        id: upload_sbom_artifact
-        if: steps.sbom.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: sbom-${{ matrix.build.container }}-${{ matrix.build.tag }}
-          path: ${{ steps.sbom.outputs.sbom_file }}
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 1
-
-      - name: Upload SBOM artifact (retry on transient failure)
-        if: always() && steps.upload_sbom_artifact.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: sbom-${{ matrix.build.container }}-${{ matrix.build.tag }}
-          path: ${{ steps.sbom.outputs.sbom_file }}
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
 
       - name: Attest SBOM
         if: steps.sbom.outcome == 'success' && steps.sbom.outputs.digest != ''
@@ -1910,6 +1874,15 @@ jobs:
         with:
           syft-version: v1.51.0
 
+      - name: Download the build result (Windows)
+        id: windows-build-result
+        if: steps.install-syft-windows.outcome == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          name: build-result-${{ matrix.build.container }}-${{ matrix.build.tag }}-amd64
+          path: .windows-build-result/
+        continue-on-error: true
+
       - name: Generate SBOM (Windows)
         id: sbom-windows
         if: steps.install-syft-windows.outcome == 'success'
@@ -1921,44 +1894,16 @@ jobs:
           source ./helpers/logging.sh
           source ./helpers/retry.sh
           source ./helpers/sbom-utils.sh
-          image_ref="ghcr.io/${GITHUB_USERNAME}/${CONTAINER}:${TAG}-amd64"
+          repository="ghcr.io/${GITHUB_USERNAME}/${CONTAINER}"
           sbom_file=".build-lineage/${CONTAINER}-${TAG}.sbom.json"
-          mkdir -p .build-lineage
-          generate_sbom "$image_ref" "$sbom_file"
-          echo "sbom_file=$sbom_file" >> "$GITHUB_OUTPUT"
-
-          # Capture digest for attestation
-          digest=$(retry_with_backoff 3 10 docker buildx imagetools inspect --format '{{json .Manifest}}' "$image_ref" 2>/dev/null \
-            | jq -r '.digest // empty' || echo "")
-          if [[ -z "$digest" ]]; then
-            digest=$(docker inspect --format='{{range .RepoDigests}}{{.}}{{end}}' "$image_ref" 2>/dev/null \
-              | head -1 | sed 's/.*@//' || echo "")
+          # The digest that the build job pushed: the tag may have moved since.
+          result_file=".windows-build-result/build-result-${CONTAINER}-${TAG}-amd64.json"
+          if ! pushed_digest=$(jq -er '.pushed_digest | strings | select(test("^sha256:[a-f0-9]{64}$"))' "$result_file"); then
+            echo "::warning::No SBOM for ${CONTAINER}:${TAG}: the build job gave no image digest"
+            exit 1
           fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          generate_signable_sbom "${repository}@${pushed_digest}" windows "$sbom_file"
         continue-on-error: true
-
-      - name: Upload SBOM artifact (Windows)
-        id: upload_sbom_artifact_windows
-        if: steps.sbom-windows.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: sbom-${{ matrix.build.container }}-${{ matrix.build.tag }}
-          path: ${{ steps.sbom-windows.outputs.sbom_file }}
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 1
-
-      - name: Upload SBOM artifact (Windows) (retry on transient failure)
-        if: always() && steps.upload_sbom_artifact_windows.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: sbom-${{ matrix.build.container }}-${{ matrix.build.tag }}
-          path: ${{ steps.sbom-windows.outputs.sbom_file }}
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
 
       - name: Attest SBOM (Windows)
         if: steps.sbom-windows.outcome == 'success' && steps.sbom-windows.outputs.digest != ''
@@ -2554,9 +2499,8 @@ jobs:
           retention-days: 1
           overwrite: true
 
-      # Write complete lineage before publishing SBOM material. A refused record
-      # fails this job, while bake-attest deliberately still runs after an amd64
-      # failure; suppressing that attestation is outside this change.
+      # A refused record fails this job. bake-attest still runs then: it signs the
+      # images that this build pushed, whose records do not matter to it.
       - name: Write bake lineage records (amd64)
         id: write-bake-lineage
         if: steps.bake-build.outcome == 'success' && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
@@ -2730,6 +2674,7 @@ jobs:
         if: steps.install-syft-bake.outcome == 'success' && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
         env:
           BAKE_PLAN_FILE: .bake-plan/bake-plan.json
+          BAKE_METADATA_FILE: ${{ runner.temp }}/bake-metadata-amd64.json
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
         run: |
           set -euo pipefail
@@ -2746,18 +2691,21 @@ jobs:
             cell=$(jq -c ".[$i]" "$BAKE_PLAN_FILE")
             container=$(jq -r '.container'       <<< "$cell")
             tag=$(jq -r '.tag'                   <<< "$cell")
-            iref=$(jq -r '.intermediate_ref'     <<< "$cell")
-            image_ref="${iref//\$\{REMOTE_CR\}/${REMOTE_CR}}-amd64"
+            target_id=$(jq -r '.target_id'       <<< "$cell")
 
             echo "::group::SBOM for ${container}:${tag} (amd64)"
 
-            # SBOM
+            # The upload below uses a broad glob: a failed cell must leave no file.
             sbom_file=".build-lineage/${container}-${tag}.sbom.json"
-            if ! generate_sbom "$image_ref" "$sbom_file"; then
-              # The following upload uses a broad glob.  A failed current producer
-              # must not leave a prior cell's SBOM eligible for attestation.
+            rm -f -- "$sbom_file"
+            # The index that this build pushed, not the one its tag names now.
+            if ! index_digest=$(jq -er --arg target_id "$target_id" \
+                '.[$target_id]["containerimage.digest"] | strings | select(test("^sha256:[a-f0-9]{64}$"))' \
+                "$BAKE_METADATA_FILE"); then
+              echo "::warning::No SBOM for ${container}:${tag}: the build metadata has no digest for ${target_id}"
+            elif ! GITHUB_OUTPUT=/dev/null generate_signable_sbom "${REMOTE_CR}/${container}@${index_digest}" linux "$sbom_file"; then
               rm -f -- "$sbom_file"
-              echo "::warning::SBOM generation failed for ${container}:${tag} — removed failed-cell output and continuing"
+              echo "::warning::No SBOM for ${container}:${tag}"
             fi
 
             echo "::endgroup::"
@@ -2798,8 +2746,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
           name: build-lineage-bake-amd64-${{ github.run_id }}
-          # Lineage sidecars only — exclude build-result records and SBOMs so the
-          # cache-lineage enrichment/drift logic does not ingest them as lineage.
+          # Lineage sidecars only — exclude build-result records and SBOMs so
+          # cache-lineage does not ingest them as lineage.
           path: |
             .build-lineage/*.json
             !.build-lineage/build-result-*.json
@@ -2813,8 +2761,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
           name: build-lineage-bake-amd64-${{ github.run_id }}
-          # Lineage sidecars only — exclude build-result records and SBOMs so the
-          # cache-lineage enrichment/drift logic does not ingest them as lineage.
+          # Lineage sidecars only — exclude build-result records and SBOMs so
+          # cache-lineage does not ingest them as lineage.
           path: |
             .build-lineage/*.json
             !.build-lineage/build-result-*.json
@@ -3825,8 +3773,9 @@ jobs:
   # Bake SBOM attestation — per-cell matrix job (parity with flat matrix).
   #
   # Runs once per bake cell (container × tag) on amd64 only (attestation is per
-  # container image, same as the flat matrix build-and-push job which attests the
-  # amd64 intermediate).  Advisory only: never gates bake-merge or publish.
+  # container image, same as the flat matrix build-and-push job).  The subject is
+  # the amd64 image in the index that the build pushed, never the index.
+  # Advisory only: never gates bake-merge or publish.
   # Skipped on pull_request (nothing pushed) and dry_run (no canonical artifact).
   # ---------------------------------------------------------------------------
   bake-attest:
@@ -3876,42 +3825,45 @@ jobs:
           path: .sbom-attest/
         continue-on-error: true  # SBOM upload may have failed — advisory, never gates
 
-      - name: Derive amd64 OCI digest and attest SBOM
+      - name: Check that the SBOM describes the image of this build
         id: attest-setup
-        if: steps.download-sbom.outcome == 'success'
         env:
           MATRIX_CONTAINER: ${{ matrix.build.container }}
           MATRIX_TAG: ${{ matrix.build.tag }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
+          # The digests that the amd64 build pushed. An SBOM artifact left by an
+          # earlier attempt of the run does not describe them.
+          PUSHED_CELLS: ${{ needs.bake-build-amd64.outputs.pushed_cells }}
         run: |
           set -euo pipefail
           source ./helpers/logging.sh
           source ./helpers/retry.sh
+          source ./helpers/sbom-utils.sh
 
-          image_ref="${REMOTE_CR}/${MATRIX_CONTAINER}:${MATRIX_TAG}-amd64"
-
-          # Derive digest via raw-manifest hash (same method as bake-build-amd64 so
-          # subject digest matches what was captured during the build).
-          raw_manifest=$(retry_with_backoff 3 10 docker buildx imagetools inspect "$image_ref" --raw 2>/dev/null || true)
-          if [[ -z "$raw_manifest" ]]; then
-            echo "::warning::Cannot inspect ${image_ref} — skipping attestation for ${MATRIX_CONTAINER}:${MATRIX_TAG}"
+          image="${MATRIX_CONTAINER}:${MATRIX_TAG}"
+          skip() {
+            echo "::warning::No signature for ${image}: $1"
             echo "has_digest=false" >> "$GITHUB_OUTPUT"
             exit 0
-          fi
+          }
 
-          digest="sha256:$(printf '%s' "$raw_manifest" | sha256sum | awk '{print $1}')"
-          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          index_digest=$(jq -r --arg c "$MATRIX_CONTAINER" --arg t "$MATRIX_TAG" \
+            '[.[] | select(.container == $c and .tag == $t) | .digest] | first // empty' \
+            <<< "${PUSHED_CELLS:-[]}")
+          [[ -n "$index_digest" ]] || skip "the amd64 build pushed no such image"
 
-          # Locate this cell's SBOM file by its known name convention
-          # (<container>-<tag>.sbom.json, matching bake-sbom generation above).
           sbom_file=".sbom-attest/${MATRIX_CONTAINER}-${MATRIX_TAG}.sbom.json"
-          if [[ ! -f "$sbom_file" ]]; then
-            echo "::warning::SBOM file missing for ${MATRIX_CONTAINER}:${MATRIX_TAG} — skipping attestation"
-            echo "has_digest=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "sbom_file=${sbom_file}" >> "$GITHUB_OUTPUT"
-          echo "has_digest=true" >> "$GITHUB_OUTPUT"
+          [[ -f "$sbom_file" ]] || skip "its SBOM is missing"
+
+          digest=$(registry_image_digest "${REMOTE_CR}/${MATRIX_CONTAINER}@${index_digest}" linux) \
+            || skip "the image of ${index_digest} could not be read"
+          sbom_describes_image "$sbom_file" "$digest" || skip "its SBOM does not describe ${digest}"
+
+          {
+            echo "digest=${digest}"
+            echo "sbom_file=${sbom_file}"
+            echo "has_digest=true"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Attest SBOM (bake)
         if: steps.attest-setup.outputs.has_digest == 'true'
@@ -4779,8 +4731,7 @@ jobs:
     concurrency:
       group: build-lineage-cache
       cancel-in-progress: false
-    # Headroom above the 25-min SBOM step budget so the save steps always run.
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -4806,9 +4757,19 @@ jobs:
       - name: Download current build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
         with:
-          pattern: build-lineage-*
+          pattern: 'build-lineage-!(bake-*)'
           path: .build-lineage-artifacts/
           merge-multiple: false
+
+      # The merge step below applies the publication checks to this directory. An
+      # artifact that is the only match of its pattern is extracted without a
+      # directory of its own name, so the path is set here.
+      - name: Download current bake build records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          pattern: build-lineage-bake-*
+          path: .build-lineage-artifacts/build-lineage-bake-amd64/
+          merge-multiple: true
 
       - name: Download bake merge receipts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
@@ -4931,108 +4892,14 @@ jobs:
             echo "has_files=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Enrich lineage with multi-arch manifest data
-        if: steps.merge.outputs.has_files == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          chmod +x scripts/enrich-lineage.sh
-          ./scripts/enrich-lineage.sh --owner "${{ github.repository_owner }}"
-
-      - name: Download SBOM artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
-        with:
-          pattern: sbom-*
-          path: .build-lineage-sbom-artifacts/
-          merge-multiple: false
-        continue-on-error: true
-
-      - name: Download bake SBOM artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
-        with:
-          pattern: bake-sboms-*
-          path: .build-lineage-sbom-artifacts/
-          merge-multiple: false
-        continue-on-error: true
-
-      - name: Process SBOMs (compare + history)
-        id: process-sboms
-        # Bounded on its own so a slow pass can never consume the whole job
-        # budget: on overrun this step is stopped, the steps below (derived
-        # upload, lineage cache save) still run, and any SBOM not processed keeps
-        # its previous cached copy, so the next build compares against it and
-        # catches up. Without this bound a full-rebuild burst (several base-digest
-        # rebases merged together) hit the job timeout and the cache save was lost.
-        timeout-minutes: 25
-        continue-on-error: true
-        run: |
-          source helpers/sbom-utils.sh
-          source helpers/dependency-freshness.sh
-
-          if [[ ! -d ".build-lineage-sbom-artifacts" ]]; then
-            echo "No SBOM artifacts found — skipping processing"
-            echo "sbom_count=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Each SBOM is independent (own cache/changelog/history files) and the
-          # freshness enrichment is network-bound, so process them in parallel.
-          # SBOMs of one Alpine release/arch share the same APKINDEX downloads:
-          # keep them in a run-wide cache so each index is fetched once, not once
-          # per SBOM.
-          sbom_failed_dir=$(mktemp -d)
-          export SBOM_FAILED_DIR="$sbom_failed_dir"
-          DEPENDENCY_FRESHNESS_DOWNLOAD_CACHE_DIR=$(mktemp -d)
-          export DEPENDENCY_FRESHNESS_DOWNLOAD_CACHE_DIR
-          sbom_count=$(find .build-lineage-sbom-artifacts -name '*.sbom.json' | wc -l)
-          echo "sbom_count=$sbom_count" >> "$GITHUB_OUTPUT"
-          find .build-lineage-sbom-artifacts -name '*.sbom.json' -print0 \
-            | xargs -0 -r -n1 -P 6 scripts/process-sbom.sh
-          sbom_failed=$(find "$sbom_failed_dir" -type f | wc -l)
-
-          echo "::notice::Processed $sbom_count SBOM(s); $sbom_failed processing error(s)"
-
-      - name: Report SBOM processing overrun
-        if: steps.process-sboms.outcome == 'failure' || steps.process-sboms.outcome == 'cancelled'
-        run: |
-          echo "::warning::SBOM processing did not finish within its time budget; unprocessed SBOMs keep their previous cached copy and are re-compared on the next build. Lineage cache is still saved."
-
-      - name: Upload derived lineage files (changelog + history)
-        id: upload_derived_lineage
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: lineage-derived-${{ github.run_id }}
-          path: |
-            .build-lineage/*.changelog.json
-            .build-lineage/*.history.json
-          if-no-files-found: ignore
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
-
-      - name: Upload derived lineage files (changelog + history) (retry on transient failure)
-        if: always() && steps.upload_derived_lineage.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: lineage-derived-${{ github.run_id }}
-          path: |
-            .build-lineage/*.changelog.json
-            .build-lineage/*.history.json
-          if-no-files-found: ignore
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
+      # Package data that an older version of this job kept beside the records.
+      - name: Remove unused package data
+        run: find .build-lineage -type f \( -name '*.sbom.json' -o -name '*.changelog.json' -o -name '*.history.json' \) -delete
 
       - name: Log lineage cache diagnostic summary
         run: |
-          lineage_count=$(find .build-lineage -name '*.json' -not -name '*.sbom.json' -not -name '*.history.json' -not -name '*.changelog.json' 2>/dev/null | wc -l)
-          sbom_count=$(find .build-lineage -name '*.sbom.json' 2>/dev/null | wc -l)
-          changelog_count=$(find .build-lineage -name '*.changelog.json' 2>/dev/null | wc -l)
-          history_count=$(find .build-lineage -name '*.history.json' 2>/dev/null | wc -l)
-          echo "::notice::Lineage cache contents — lineage: $lineage_count, SBOMs: $sbom_count, changelogs: $changelog_count, histories: $history_count"
+          lineage_count=$(find .build-lineage -name '*.json' 2>/dev/null | wc -l)
+          echo "::notice::Lineage cache contents: $lineage_count record(s)"
 
       - name: Save consolidated lineage cache
         if: always() && steps.merge.outputs.has_files == 'true'

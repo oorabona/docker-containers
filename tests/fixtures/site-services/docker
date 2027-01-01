@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Stands in for skopeo's list of tags, and for reading a file of an image.
+echo "$*" >> "$SERVICES/docker-requests"
+case "$1" in
+    run)
+        name="${*: -1}"
+        name="${name##*/}"
+        cat "$SERVICES/versions/$name" 2>/dev/null
+        exit
+        ;;
+esac
+exit 1

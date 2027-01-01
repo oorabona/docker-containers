@@ -202,6 +202,11 @@ variant-action-bar {
    Command blocks
    ---------------------------------------------------------- */
 
+/* A part with nothing to show stays hidden whatever its display value */
+variant-action-bar [hidden] {
+  display: none !important;
+}
+
 .vab-command-block {
   display: flex;
   flex-direction: column;

@@ -1639,6 +1639,11 @@ _on_cell_bake() {
             '$t + {"cache-to": $ct}')
     fi
 
+    # The build record that BuildKit attaches to each image. Its default mode leaves
+    # out the build arguments, which the site shows. Everything in the record is
+    # public: no secret may be passed as a build argument.
+    target_obj=$(jq -c '. + {attest: ["type=provenance,mode=max"]}' <<< "$target_obj")
+
     # Accumulate into caller-scope variables (set -n nameref not in bash 4.3; use globals)
     targets_json=$(printf '%s\n%s\n' "$targets_json" "$target_obj" | \
         jq -sc --arg tid "$tid" '.[0] + {($tid): .[1]}')

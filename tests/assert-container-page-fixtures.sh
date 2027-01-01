@@ -89,13 +89,13 @@ assert_page() {
   trust_text=$(python3 "${EXTRACTOR}" text --within trust-posture "${PAGE}") \
     || fail 'could not extract trust-posture text'
   case ${expected_attestation} in
-    attested|pending) ;;
+    'SBOM ATTESTED'|'NO SIGNED SBOM') ;;
     *) fail "unknown selected-variant attestation state ${expected_attestation}" ;;
   esac
-  if grep -Fq -- "SBOM ${expected_attestation^^}" <<<"${trust_text}"; then
+  if grep -Fq -- "${expected_attestation}" <<<"${trust_text}"; then
     :
   else
-    classify_grep_status $? "trust strip does not show selected variant SBOM ${expected_attestation^^}"
+    classify_grep_status $? "trust strip does not show ${expected_attestation}"
   fi
   if grep -Fq -- "${expected_tag}" <<<"${security_text}"; then
     :
@@ -190,11 +190,10 @@ assert_selected_image_consumers() {
     classify_grep_status $? "noscript pull command does not name selected tag ${expected_tag}"
   fi
 
-  local selected_verify="cosign verify ghcr.io/fixture-owner/${container}:${expected_tag}"
-  if grep -Fq -- "${selected_verify}" <<<"${noscript_markup}"; then
-    :
+  if grep -Fq -- 'gh attestation verify' <<<"${noscript_markup}"; then
+    classify_grep_status 0 'noscript gives a verification command for an image without signed document' absent
   else
-    classify_grep_status $? "noscript verify command does not name selected tag ${expected_tag}"
+    classify_grep_status $? 'could not check the noscript verification command' absent
   fi
 
   if grep -Fq -- "${stale_tag}" <<<"${noscript_markup}"; then
@@ -275,44 +274,14 @@ assert_summary_metric() {
     'Build history') metric_hook='history-summary-metric' ;;
   esac
 
-  if [[ -n ${expected_metric} ]]; then
-    local metric_element
-    if [[ -n ${metric_hook} ]]; then
-      metric_element="<span class=\"disclosure__metric\" id=\"${metric_hook}\">${expected_metric}</span>"
-    else
-      metric_element="<span class=\"disclosure__metric\">${expected_metric}</span>"
-    fi
-    if grep -Fq -- "${metric_element}" <<<"${summary_markup}"; then
-      :
-    else
-      classify_grep_status $? "${title} summary is missing metric ${metric_element}"
-    fi
-  else
-    [[ -n ${metric_hook} ]] || fail "${title} has no metric hook for an absent-data assertion"
-    local hidden_metric_element="<span class=\"disclosure__metric\" id=\"${metric_hook}\" hidden></span>"
-    if grep -Fq -- "${hidden_metric_element}" <<<"${summary_markup}"; then
-      :
-    else
-      classify_grep_status $? "${title} summary is missing hidden metric hook ${hidden_metric_element}"
-    fi
-    if grep -Fq -- "<span class=\"disclosure__metric\" id=\"${metric_hook}\">" <<<"${summary_markup}"; then
-      classify_grep_status 0 "${title} summary renders a visible metric without source data" absent
-    fi
+  local metric_element="<span class=\"disclosure__metric\">${expected_metric}</span>"
+  if [[ -n ${metric_hook} ]]; then
+    metric_element="<span class=\"disclosure__metric\" id=\"${metric_hook}\">${expected_metric}</span>"
   fi
-}
-
-assert_absent_metric_element() {
-  local container=$1
-  local metric=$2
-  local claim=$3
-  PAGE="${SITE_DIR}/container/${container}/index.html"
-  [[ -f "${PAGE}" && -s "${PAGE}" ]] || fail 'container fixture page must be a non-empty regular file'
-
-  local metric_element="<span class=\"disclosure__metric\">${metric}</span>"
-  if grep -Fq -- "${metric_element}" "${PAGE}"; then
-    classify_grep_status 0 "${claim}" absent
+  if grep -Fq -- "${metric_element}" <<<"${summary_markup}"; then
+    :
   else
-    classify_grep_status $? "could not check ${claim}" absent
+    classify_grep_status $? "${title} summary is missing metric ${metric_element}"
   fi
 }
 
@@ -328,25 +297,126 @@ for container in fixture-detail-summary-metrics fixture-detail-summary-no-change
   fi
 done
 
-assert_page fixture-first-empty-later-evidence retained-evidence-alpine evidenced 2026-09-12 0 1 0 0 0 pending retained-evidence-sibling
+assert_page fixture-first-empty-later-evidence retained-evidence-alpine evidenced 2026-09-12 0 1 0 0 0 'NO SIGNED SBOM' retained-evidence-sibling
 assert_selected_image_consumers fixture-first-empty-later-evidence retained-evidence-alpine current-without-variant retained-evidence alpine
 assert_variant_action_bar_options fixture-first-empty-later-evidence current-without-variant retained-evidence alpine,sibling
-assert_page fixture-no-security-evidence no-evidence-alpine absent '' '' '' '' '' '' pending ''
-assert_page fixture-selected-security-evidence selected-evidence-alpine evidenced 2026-09-12 0 0 0 0 0 pending selected-evidence-sibling
-assert_page fixture-contract-invalid-security-evidence bogus-source-alpine not-recorded '' '' '' '' '' '' attested ''
-assert_summary_metric fixture-detail-summary-metrics 'Build lineage' '1b56ba6ead9d'
-assert_summary_metric fixture-detail-summary-metrics 'Package summary' '55 packages'
+assert_page fixture-no-security-evidence no-evidence-alpine absent '' '' '' '' '' '' 'NO SIGNED SBOM' ''
+assert_page fixture-selected-security-evidence selected-evidence-alpine evidenced 2026-09-12 0 0 0 0 0 'NO SIGNED SBOM' selected-evidence-sibling
+assert_page fixture-contract-invalid-security-evidence bogus-source-alpine not-recorded '' '' '' '' '' '' 'SBOM ATTESTED' ''
+assert_summary_metric fixture-detail-summary-metrics 'Package summary' '55 packages · linux/amd64'
 assert_summary_metric fixture-detail-summary-metrics 'Recent changes' '+2 −1 ~3'
-assert_summary_metric fixture-detail-summary-metrics 'Build history' '2 builds'
-assert_summary_metric fixture-detail-summary-no-changes 'Package summary' '1 package'
-assert_summary_metric fixture-detail-summary-no-changes 'Recent changes' ''
-assert_summary_metric fixture-detail-summary-no-changes 'Build history' '1 build'
-assert_summary_metric fixture-no-security-evidence 'Package summary' ''
-assert_summary_metric fixture-no-security-evidence 'Recent changes' ''
-assert_summary_metric fixture-no-security-evidence 'Build history' ''
-assert_absent_metric_element fixture-no-security-evidence 'sha256:' 'missing-data fixture renders a sha256:-only build lineage metric'
-assert_absent_metric_element fixture-no-security-evidence 'n/a — runtime parsed' 'missing-data fixture renders the package runtime placeholder'
-assert_absent_metric_element fixture-no-security-evidence 'n/a — runtime fetched' 'missing-data fixture renders the build-history runtime placeholder'
+assert_summary_metric fixture-detail-summary-metrics 'Build history' '2 images'
+assert_summary_metric fixture-detail-summary-metrics 'Built-in extensions' 'repository configuration'
+assert_summary_metric fixture-detail-summary-no-changes 'Package summary' '0 packages · linux/amd64'
+assert_summary_metric fixture-detail-summary-no-changes 'Recent changes' '+0 −0 ~0'
+assert_summary_metric fixture-detail-summary-no-changes 'Build history' '1 image'
+assert_summary_metric fixture-no-security-evidence 'Package summary' 'unknown'
+assert_summary_metric fixture-no-security-evidence 'Recent changes' 'unknown'
+assert_summary_metric fixture-no-security-evidence 'Build history' 'unknown'
+
+page_text() {
+  python3 "${EXTRACTOR}" text "$@" "${PAGE}" || fail "could not extract the text of $*"
+}
+assert_says() {
+  [[ $1 == *"$2"* ]] || fail "the page does not say: $2"
+}
+assert_silent() {
+  [[ $1 != *"$2"* ]] || fail "the page says: $2"
+}
+
+# One page with a signed image, an unsigned one, an arm64-only tag and an unpublished tag.
+PAGE="${SITE_DIR}/container/fixture-detail-summary-metrics/index.html"
+SIGNED_COMMAND='gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-summary-metrics@sha256:2222222222222222222222222222222222222222222222222222222222222222 --repo fixture-owner/docker-containers --predicate-type https://spdx.dev/Document/v2.3'
+python3 - "${PAGE}" "${SIGNED_COMMAND}" <<'PY' || fail 'an image is not shown with its own published details'
+import json
+import sys
+import html5lib
+
+page = html5lib.parse(open(sys.argv[1], encoding="utf-8").read(), namespaceHTMLElements=False)
+command = sys.argv[2]
+
+
+def check(claim, actual, expected):
+    if actual != expected:
+        sys.exit(f"{claim}: {actual!r} instead of {expected!r}")
+
+
+def text(element):
+    return " ".join("".join(element.itertext()).split())
+
+
+def classes(element):
+    return element.get("class", "").split()
+
+
+elements = list(page.iter())
+shown = {}
+for section in elements:
+    if section.tag == "section" and "provenance" in classes(section):
+        rows = {}
+        for row in section.iter():
+            if "evidence-row" in classes(row):
+                rows[text(row.find("dt"))] = row.find("dd")
+        shown[section.get("data-variant-tag")] = (rows, text(section))
+
+check("tags with details", sorted(shown),
+      ["summary-metrics-alpine", "summary-metrics-arm", "summary-metrics-unsigned"])
+
+rows, words = shown["summary-metrics-alpine"]
+check("commit", "c" * 40 in text(rows["Build commit"]) or "c" * 7 in text(rows["Build commit"]), True)
+check("command shown", text(rows["Verify"].find(".//code")), command)
+check("command copied", rows["Verify"].find(".//button").get("data-copy"), command)
+check("source", "GHCR" in words and "linux/amd64" in words, True)
+check("image used", "docker.io/library/alpine:3.22" in text(rows["Images used"]), True)
+
+rows, words = shown["summary-metrics-unsigned"]
+check("rows of an image without signature or build record",
+      [name for name in ("Verify", "Build commit", "Images used") if name in rows], [])
+check("base digest", "sha256:7777777" in text(rows["Base image digest"]), True)
+
+rows, words = shown["summary-metrics-arm"]
+check("rows of an arm64-only tag",
+      [name for name in ("Verify", "Build commit", "Images used", "Base image digest", "Image created") if name in rows], [])
+check("arm64 digest", "sha256:8888888" in words, True)
+
+tabs = {e.get("data-tag"): e for e in elements if "variant-tag" in classes(e)}
+check("odd package name", json.loads(tabs["summary-metrics-alpine"].get("data-sbom-packages")),
+      {"generic": [{"n": "it's <b>odd</b>", "v": "1.0"}]})
+check("odd package name in the changes",
+      json.loads(tabs["summary-metrics-alpine"].get("data-changelog"))["changes"][0]["name"], "it's <b>odd</b>")
+check("packages of an unsigned image", tabs["summary-metrics-unsigned"].get("data-sbom-summary"), None)
+check("unpublished tag", sorted(k for k in tabs["summary-metrics-absent"].keys()
+      if k in ("data-build-history", "data-image-digest", "data-build-args", "data-changelog")), [])
+
+bar = next(e for e in elements if e.get("id") == "variant-action-bar")
+variants = {v["tag"]: v for v in json.loads(bar.get("data-variants"))}
+check("commands of the action bar", {tag: v["verify_command"] for tag, v in variants.items()},
+      {"summary-metrics-alpine": command, "summary-metrics-unsigned": "",
+       "summary-metrics-arm": "", "summary-metrics-absent": ""})
+check("published", {tag: v["published"] for tag, v in variants.items()},
+      {"summary-metrics-alpine": True, "summary-metrics-unsigned": True,
+       "summary-metrics-arm": True, "summary-metrics-absent": False})
+check("command without JavaScript",
+      [text(pre) for e in elements if "vab-noscript" in classes(e) for pre in e.findall("pre")],
+      ["docker pull ghcr.io/fixture-owner/fixture-detail-summary-metrics:summary-metrics-alpine", command])
+PY
+assert_says "$(page_text --within builtin-extensions)" 'Declared in the configuration of the repository'
+assert_silent "$(page_text --within build-arguments)" 'pg_builtin'
+assert_says "$(page_text --within dependency-health)" 'from the repository configuration'
+
+PAGE="${SITE_DIR}/container/fixture-detail-no-variants/index.html"
+assert_summary_metric fixture-detail-no-variants 'Package summary' '3 packages · linux/amd64'
+# The provenance text and its copy button, the data of the action bar and its text without JavaScript
+[[ $(count_literal 'gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-no-variants@sha256:9999' "${PAGE}") -eq 4 ]] \
+  || fail 'the command of the image is not given in its four places'
+[[ $(python3 "${EXTRACTOR}" attribute data-sbom-summary --id image-data-carrier "${PAGE}") == '{"apk":3,"total":3}' ]] \
+  || fail 'the image of a container without variants does not reach the page script'
+
+PAGE="${SITE_DIR}/container/fixture-detail-summary-no-changes/index.html"
+assert_says "$(page_text --within changelog-empty)" 'No package changed.'
+PAGE="${SITE_DIR}/container/fixture-no-security-evidence/index.html"
+assert_says "$(page_text --within changelog-empty)" 'are unknown'
+assert_silent "$(page_text)" 'gh attestation verify'
 
 DASHBOARD_PAGE="${SITE_DIR}/index.html"
 PAGE=${DASHBOARD_PAGE}

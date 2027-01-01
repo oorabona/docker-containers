@@ -1,0 +1,17 @@
+{%- comment -%}
+  What the page's scripts read about one image, on the element that stands for it.
+  The values come from packages and build records: every one is escaped.
+{%- endcomment -%}
+{%- assign _da = include.image %} data-size-amd64="{{ _da.size_amd64 | default: '' | escape }}" data-size-arm64="{{ _da.size_arm64 | default: '' | escape }}"
+{%- if _da.image_digest %} data-image-digest="{{ _da.image_digest | escape }}"{% endif -%}
+{%- if _da.image_platform %} data-image-platform="{{ _da.image_platform | escape }}"{% endif -%}
+{%- if _da.build_args %} data-build-args="{{ _da.build_args | jsonify | escape }}"{% endif -%}
+{%- if _da.sbom_summary %} data-sbom-summary="{{ _da.sbom_summary | jsonify | escape }}"{% endif -%}
+{%- if _da.sbom_packages %} data-sbom-packages="{{ _da.sbom_packages | jsonify | escape }}"{% endif -%}
+{%- if _da.changelog %} data-changelog="{{ _da.changelog | jsonify | escape }}"{% endif -%}
+{%- if _da.build_history %} data-build-history="{{ _da.build_history | jsonify | escape }}"{% endif -%}
+{%- if _da.attestation_url %} data-attestation-url="{{ _da.attestation_url | escape }}"{% endif -%}
+{%- if _da.attestation_id %} data-attestation-id="{{ _da.attestation_id | escape }}"{% endif -%}
+{%- if _da.trivy_summary %} data-trivy-summary="{{ _da.trivy_summary | jsonify | escape }}"{% endif -%}
+{%- if _da.multi_arch_platforms %} data-multi-arch-platforms="{{ _da.multi_arch_platforms | jsonify | escape }}"{% endif -%}
+{%- if _da.variant_deps %} data-variant-deps="{{ _da.variant_deps | jsonify | escape }}"{% endif -%}

@@ -115,21 +115,13 @@ The bot doesn't merge anything until auto-build.yaml passes — no "green becaus
 
 ## Supply-chain assurance
 
-Every image push generates:
+An image push generates:
 
 - **SPDX 2.3 SBOM** via [syft](https://github.com/anchore/syft) — every package, every binary, every license.
 - **Sigstore attestation** via `actions/attest-sbom` — cryptographic binding of SBOM to image digest, verifiable without our keys.
 - **Trivy scan** — CVE scan runs in advisory mode (doesn't block) with 15-minute timeout (the full Terraform flavor with 4 cloud SDKs takes a while).
 
-Verify anything we publish:
-
-```bash
-gh attestation verify \
-  oci://ghcr.io/oorabona/postgres:18-alpine-vector \
-  --repo oorabona/docker-containers
-```
-
-The response tells you: who built it, when, with which source commit, and that the SBOM matches the image bytes byte-for-byte.
+The [verification guide]({{ '/verify-images/' | relative_url }}) explains where the page of an image gives the command that checks its signature.
 
 ## Why all these images exist
 

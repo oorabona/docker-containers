@@ -12,17 +12,36 @@ The trust badges on each container card link here so anyone can replicate every 
 
 ## Verifying the SBOM attestation
 
-Each container's SBOM is signed via Sigstore using `actions/attest-sbom`. The attestation is anchored to the image digest and recorded in the GitHub attestations API, which is publicly accessible without authentication. To verify locally using the GitHub CLI:
+The SBOM of an image lists its packages. It is made from the image that was pushed and signed via Sigstore with `actions/attest-sbom`, for the digest of that image. GitHub keeps the signed document in the attestations of the repository.
 
-<div class="code-block" data-copy="gh attestation verify oci://ghcr.io/oorabona/&lt;container&gt;:&lt;tag&gt; --owner oorabona">
+The page of an image gives the command that checks it, ready to copy, in the command bar and under **Provenance**. The command names the image by its digest and gives the type of the document. For example:
+
+{%- assign _verify_example = "" -%}
+{%- for _container in site.data.containers -%}
+{%- for _version in _container.versions -%}
+{%- for _variant in _version.variants -%}
+{%- if _verify_example == "" and _variant.verify_command -%}{%- assign _verify_example = _variant.verify_command -%}{%- endif -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- if _verify_example == "" -%}
+{%- assign _verify_example = "gh attestation verify oci://ghcr.io/oorabona/<container>@sha256:<digest> --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3" -%}
+{%- endif %}
+
+<div class="code-block" id="verify-example" data-copy="{{ _verify_example | escape }}">
   <div class="code-block__header">
     <span class="code-block__lang">bash</span>
     <button class="code-block__copy" type="button" data-copy-button aria-label="Copy command"><i class="ti ti-copy" aria-hidden="true"></i><span class="copy-label">Copy</span></button>
   </div>
-  <pre><code><span class="prompt">$</span> gh attestation verify oci://ghcr.io/oorabona/&lt;container&gt;:&lt;tag&gt; --owner oorabona</code></pre>
+  <pre><code><span class="prompt">$</span> {{ _verify_example | escape }}</code></pre>
 </div>
 
-The SBOM badge in each container card opens the public attestation viewer directly in your browser — no login required. For example, a direct URL looks like `https://github.com/oorabona/docker-containers/attestations/<id>`. The viewer shows the SBOM payload, the Sigstore bundle, and the signing certificate chain.
+- The command needs a `gh` that is signed in (`gh auth login`); no special scope is required.
+- The signature is for one image, not for the tag. For an image of two architectures, the same command with the tag fails.
+- The packages are those of the amd64 image (linux/amd64, or windows/amd64). No list is made for arm64.
+- An image can have no signature. Its page then shows no packages and gives no command.
+
+The SBOM badge of an image that has a signed SBOM opens its attestation on GitHub, with an address like `https://github.com/oorabona/docker-containers/attestations/<id>`.
 
 <a id="trivy"></a>
 
@@ -137,15 +156,15 @@ Trivy runs as `continue-on-error` in CI. The build does not fail when findings a
 
 ### What does the SBOM badge state mean?
 
-The badge has two states. **ATTESTED** means both `attestation_url` and `attestation_id` are present in the published lineage record — the SBOM has been signed via Sigstore and is verifiable with cosign. **PENDING** covers all other cases (no attestation yet, or partial data) and indicates the image will be re-attested on the next successful build.
+**SBOM ATTESTED** means that `gh attestation verify` accepted a signed SBOM for the digest of this image when the site was generated. **NO SIGNED SBOM** means that there is none for it. On a card, the badge is a link only when there is one.
 
 ### How is the SBOM signed?
 
-Each successful build runs `anchore/sbom-action` to generate an SPDX JSON SBOM, then `actions/attest-sbom` signs it via Sigstore (keyless, OIDC-based) and uploads the attestation to GHCR. You can verify with `gh attestation verify oci://ghcr.io/oorabona/<image>:<tag> --owner oorabona`.
+The build makes an SPDX JSON SBOM from the image that it pushed, then `actions/attest-sbom` signs it via Sigstore (keyless, OIDC-based) for the digest of that image. GitHub keeps the result in the attestations of the repository. The page of the image gives the command that checks it.
 
-### Can I trust a container that shows "SBOM PENDING"?
+### Can I trust an image that shows "NO SIGNED SBOM"?
 
-It is not a security flag. PENDING means the build pipeline has not yet re-run since the image was published, or the attestation pipeline encountered a transient failure that will be retried. Pull by digest from a previous attested build if you need verifiable SBOM provenance immediately.
+It is not a security flag. The signature is advisory: when it fails, the image is published without one. The next build of the image makes a new SBOM. To require a signature, check the image by its digest before you use it.
 
 ### How fresh are the Trivy scan dates shown on the dashboard?
 

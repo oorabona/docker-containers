@@ -17,16 +17,9 @@
       <div class="verify-step__num" aria-hidden="true">1</div>
       <div class="verify-step__body">
         <h2 class="verify-step__title">Verify the SBOM attestation</h2>
-        <p class="verify-step__summary">Each SBOM is signed via Sigstore (<code>actions/attest-sbom</code>) and anchored to the image digest. The attestation lives in GitHub's public attestations API — no auth needed.</p>
-        <div class="code-block" data-copy="gh attestation verify oci://ghcr.io/oorabona/&lt;container&gt;:&lt;tag&gt; --owner oorabona">
-          <div class="code-block__header">
-            <span class="code-block__lang">bash</span>
-            <button class="code-block__copy" type="button" data-copy-button
-                    aria-label="Copy command"><i class="ti ti-copy" aria-hidden="true"></i><span class="copy-label">Copy</span></button>
-          </div>
-          <pre><code><span class="prompt">$</span> gh attestation verify oci://ghcr.io/oorabona/&lt;container&gt;:&lt;tag&gt; --owner oorabona</code></pre>
-        </div>
-        <p>The SBOM badge on each container card opens the public attestation viewer in your browser — SBOM payload, Sigstore bundle, and signing certificate chain visible without login.</p>
+        <p class="verify-step__summary">The SBOM of an image is signed via Sigstore (<code>actions/attest-sbom</code>) for the digest of that image.</p>
+        <p>The page of an image that has a signed SBOM gives the command that checks it, ready to copy. Run it with a <code>gh</code> that is signed in. An image can have no signature; its page then gives no command.</p>
+        <p>The reference section <a href="#verifying-the-sbom-attestation">Verifying the SBOM attestation</a> shows an example.</p>
       </div>
     </li>
 
@@ -97,17 +90,17 @@
 
     <details class="verify-faq__item">
       <summary>What does the SBOM badge state mean?</summary>
-      <p><strong>ATTESTED</strong> means both <code>attestation_url</code> and <code>attestation_id</code> are present in the published lineage record — the SBOM has been signed via Sigstore and is verifiable. <strong>PENDING</strong> covers all other cases and indicates the image will be re-attested on the next successful build.</p>
+      <p><strong>SBOM ATTESTED</strong> means that <code>gh attestation verify</code> accepted a signed SBOM for the digest of this image when the site was generated. <strong>NO SIGNED SBOM</strong> means that there is none for it. On a card, the badge is a link only when there is one.</p>
     </details>
 
     <details class="verify-faq__item">
       <summary>How is the SBOM signed?</summary>
-      <p>Each successful build runs <code>anchore/sbom-action</code> to generate an SPDX JSON SBOM, then <code>actions/attest-sbom</code> signs it via Sigstore (keyless, OIDC-based) and uploads the attestation to GHCR. Verify with <code>gh attestation verify oci://ghcr.io/oorabona/&lt;image&gt;:&lt;tag&gt; --owner oorabona</code>.</p>
+      <p>The build makes an SPDX JSON SBOM from the image that it pushed, then <code>actions/attest-sbom</code> signs it via Sigstore (keyless, OIDC-based) for the digest of that image. GitHub keeps the result in the attestations of the repository. The page of the image gives the command that checks it.</p>
     </details>
 
     <details class="verify-faq__item">
-      <summary>Can I trust a container that shows "SBOM PENDING"?</summary>
-      <p>It is not a security flag. PENDING means the build pipeline has not yet re-run since the image was published, or the attestation pipeline hit a transient failure that will be retried. Pull by digest from a previous attested build if you need verifiable SBOM provenance immediately.</p>
+      <summary>Can I trust an image that shows "NO SIGNED SBOM"?</summary>
+      <p>It is not a security flag. The signature is advisory: when it fails, the image is published without one. The next build of the image makes a new SBOM. To require a signature, check the image by its digest before you use it.</p>
     </details>
 
     <details class="verify-faq__item">

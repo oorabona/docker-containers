@@ -490,13 +490,6 @@ SH
 }
 JSON
 
-    cat > "${TEST_TEMP_DIR}/first.json" <<'JSON'
-{
-  "images": { "ghcr": "ghcr.io/example/first:latest" },
-  "platform": "linux/amd64"
-}
-JSON
-
     cat > "$second_changelog" <<'JSON'
 {
   "generated_at": "2026-07-03T00:00:00Z",
@@ -504,13 +497,6 @@ JSON
   "changes": [
     { "type": "updated", "name": "widget", "pkg_type": "apk", "from": "1.9.0-r0", "to": "2.0.0-r0" }
   ]
-}
-JSON
-
-    cat > "${TEST_TEMP_DIR}/second.json" <<'JSON'
-{
-  "images": { "ghcr": "ghcr.io/example/second:latest" },
-  "platform": "linux/arm64"
 }
 JSON
 
@@ -535,8 +521,8 @@ JSON
               *) return 1 ;;
             esac
           }
-          enrich_changelog "$3"
-          enrich_changelog "$4"
+          enrich_changelog "$3" ghcr.io/example/first:latest linux/amd64
+          enrich_changelog "$4" ghcr.io/example/second:latest linux/arm64
         ' _ "$RESOLVER" "$SBOM_UTILS" "$first_changelog" "$second_changelog"
 
     [[ "$status" -eq 0 ]]
@@ -558,7 +544,7 @@ JSON
     grep -q '/v3.21/main/aarch64/APKINDEX.tar.gz$' "$download_log"
 }
 
-@test "enrich_changelog clears stale APK image and platform when lineage is missing" {
+@test "enrich_changelog clears stale APK image and platform when no image is given" {
     local first_changelog second_changelog first_index first_repos fakebin docker_log download_log
     first_changelog="${TEST_TEMP_DIR}/first.changelog.json"
     second_changelog="${TEST_TEMP_DIR}/second.changelog.json"
@@ -603,13 +589,6 @@ SH
 }
 JSON
 
-    cat > "${TEST_TEMP_DIR}/first.json" <<'JSON'
-{
-  "images": { "ghcr": "ghcr.io/example/first:latest" },
-  "platform": "linux/amd64"
-}
-JSON
-
     cat > "$second_changelog" <<'JSON'
 {
   "generated_at": "2026-07-03T00:00:00Z",
@@ -638,7 +617,7 @@ JSON
               *) return 1 ;;
             esac
           }
-          enrich_changelog "$3"
+          enrich_changelog "$3" ghcr.io/example/first:latest linux/amd64
           enrich_changelog "$4"
         ' _ "$RESOLVER" "$SBOM_UTILS" "$first_changelog" "$second_changelog"
 
@@ -733,16 +712,6 @@ JSON
     fi
     if grep -q '^latest gem ' "$CALL_LOG"; then
         fail "PyPI-only changelog should not query gem"
-    fi
-}
-
-@test "container detail layout escapes changelog JSON data attributes" {
-    local layout
-    layout="${PROJECT_ROOT}/docs/site/_layouts/container-detail.html"
-
-    [[ "$(grep -c "data-changelog='{{ .* | jsonify | escape }}" "$layout")" -eq 3 ]]
-    if grep -q "data-changelog='{{ .* | jsonify }}'" "$layout"; then
-        fail "changelog JSON data attributes should be escaped"
     fi
 }
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 
-# Execute the strict bake-lineage writer extracted from the workflow against
-# local JSON fixtures. The writer reads no registry state in this step.
+# Execute the steps of the build workflow that write, sign and keep what
+# describes an image, against local fixtures: the strict bake-lineage writer (which
+# reads no registry state), the SBOM and its signature, and the merge of records.
 
 load "../test_helper"
 
@@ -9,10 +10,8 @@ setup() {
     WORKFLOW="$PROJECT_ROOT/.github/workflows/auto-build.yaml"
     setup_temp_dir
     STEP_BODY=$(yq -r '.jobs."bake-build-amd64".steps[] | select(.id == "write-bake-lineage") | .run' "$WORKFLOW")
-    BAKE_SBOM_BODY=$(yq -r '.jobs."bake-build-amd64".steps[] | select(.id == "bake-sbom") | .run' "$WORKFLOW")
     CACHE_MERGE_BODY=$(yq -r '.jobs."cache-lineage".steps[] | select(.id == "merge") | .run' "$WORKFLOW")
     [ -n "$STEP_BODY" ]
-    [ -n "$BAKE_SBOM_BODY" ]
     [ -n "$CACHE_MERGE_BODY" ]
     ln -s "$PROJECT_ROOT/helpers" "$TEST_TEMP_DIR/helpers"
     mkdir -p "$TEST_TEMP_DIR/bin"
@@ -99,39 +98,295 @@ lineage_record() {
           build_args:{},base_image_kind:"not_evaluated"}'
 }
 
-@test "bake SBOM step removes only a failed cell output before the broad upload glob" {
-    local plan call_count
-    plan='[{"container":"good","tag":"1","intermediate_ref":"ghcr.io/example/good:1"},{"container":"bad","tag":"2","intermediate_ref":"ghcr.io/example/bad:2"}]'
-    printf '%s\n' "$plan" > "$PLAN"
-    call_count="$TEST_TEMP_DIR/syft-call-count"
+# ---------------------------------------------------------------------------
+# The signature of an image's package list. The steps of the workflow run against
+# a registry on disk ($REGISTRY: a file per digest or per tag) and a syft that
+# writes a document for the image it is given.
+# ---------------------------------------------------------------------------
+
+install_registry_tools() {
+    export REGISTRY="$TEST_TEMP_DIR/registry"
+    mkdir -p "$REGISTRY"
+    cat > "$TEST_TEMP_DIR/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$REGISTRY/requests"
+[[ "$1 $2 $3 $5" == "buildx imagetools inspect --raw" ]] || exit 1
+name="${4##*/}"
+cat "$REGISTRY/${name#*@}" 2>/dev/null
+STUB
     cat > "$TEST_TEMP_DIR/bin/syft" <<'STUB'
 #!/usr/bin/env bash
+image="" output=""
 for argument in "$@"; do
-    [[ "$argument" == "--help" ]] && exit 0
+    case "$argument" in
+        --help) exit 0 ;;
+        spdx-json=*) output="${argument#spdx-json=}" ;;
+        *@sha256:*) image="${argument##*@sha256:}" ;;
+    esac
 done
-output_file=""
-for argument in "$@"; do
-    case "$argument" in spdx-json=*) output_file="${argument#spdx-json=}" ;; esac
-done
-count=0
-[[ -r "$SYFT_CALL_COUNT_FILE" ]] && count=$(cat "$SYFT_CALL_COUNT_FILE")
-count=$((count + 1))
-printf '%s\n' "$count" > "$SYFT_CALL_COUNT_FILE"
-if [[ "$count" -ge 2 ]]; then
-    printf '{"incomplete":' > "$output_file"
-    exit 1
-fi
-printf '{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","packages":[]}' > "$output_file"
+case "$(cat "$REGISTRY/syft-$image" 2>/dev/null)" in
+    fails) printf '{"incomplete":' > "$output"; exit 1 ;;
+    other) described=$(printf '%064d' 9) ;;
+    *) described="$image" ;;
+esac
+jq -n --arg described "$described" --arg image "$image" '{spdxVersion: "SPDX-2.3", SPDXID: "SPDXRef-DOCUMENT",
+    relationships: [{spdxElementId: "SPDXRef-DOCUMENT", relationshipType: "DESCRIBES", relatedSpdxElement: "SPDXRef-root"}],
+    packages: [{SPDXID: "SPDXRef-root", name: "image", checksums: [{algorithm: "SHA256", checksumValue: $described}]},
+               {SPDXID: "SPDXRef-inner", name: "inner", checksums: [{algorithm: "SHA256", checksumValue: $image}]}]}' > "$output"
 STUB
-    chmod +x "$TEST_TEMP_DIR/bin/syft"
+    printf '#!/usr/bin/env bash\n' > "$TEST_TEMP_DIR/bin/sleep"
+    chmod +x "$TEST_TEMP_DIR"/bin/*
+}
 
-    run env PATH="$TEST_TEMP_DIR/bin:$PATH" BAKE_PLAN_FILE="$PLAN" REMOTE_CR="ghcr.io/example" \
-        GITHUB_OUTPUT="$TEST_TEMP_DIR/github-output" SYFT_CALL_COUNT_FILE="$call_count" \
-        bash -c 'cd "$1" && bash -c "$2"' _ "$TEST_TEMP_DIR" "$BAKE_SBOM_BODY"
+# push_image <os> <label>: an image, and the index that the build pushed around it
+# with its build record. Prints "<index digest> <image digest>".
+push_image() {
+    local image index
+    printf '{"config":{"digest":"%s"},"layers":[]}' "$2" > "$REGISTRY/new"
+    image="sha256:$(sha256sum < "$REGISTRY/new" | cut -d' ' -f1)"
+    mv "$REGISTRY/new" "$REGISTRY/$image"
+    jq -nc --arg image "$image" --arg os "$1" '{manifests: [
+        {digest: $image, platform: {os: $os, architecture: "amd64"}},
+        {digest: ("sha256:" + "e" * 64), platform: {os: "unknown", architecture: "unknown"}}]}' > "$REGISTRY/new"
+    index="sha256:$(sha256sum < "$REGISTRY/new" | cut -d' ' -f1)"
+    mv "$REGISTRY/new" "$REGISTRY/$index"
+    printf '%s %s\n' "$index" "$image"
+}
 
-    [ "$status" -eq 0 ] || return 1
-    [ -f "$TEST_TEMP_DIR/.build-lineage/good-1.sbom.json" ] || return 1
-    [ ! -e "$TEST_TEMP_DIR/.build-lineage/bad-2.sbom.json" ] || return 1
+step_field() { # <job> <step id or name> <field>
+    STEP="$2" yq -r ".jobs.\"$1\".steps[] | select(.id == strenv(STEP) or .name == strenv(STEP)) | $3" "$WORKFLOW"
+}
+
+# run_signing_step <job> <step id> [NAME=value]...
+run_signing_step() {
+    local job=$1 step=$2
+    shift 2
+    : > "$TEST_TEMP_DIR/github-output"
+    run env PATH="$TEST_TEMP_DIR/bin:$PATH" GITHUB_OUTPUT="$TEST_TEMP_DIR/github-output" "$@" \
+        bash -c 'cd "$1" && bash -e -c "$2"' _ "$TEST_TEMP_DIR" "$(step_field "$job" "$step" .run)"
+}
+
+# What the signing action receives: "<subject digest> <document>", as its inputs
+# take them from the outputs of the step that ran, or nothing when it is skipped.
+given_to_signing_action() { # <job> <step id> <name of the signing step>
+    local job=$1 step=$2 action=$3 name value digest path
+    digest=$(step_field "$job" "$action" '.with."subject-digest"')
+    path=$(step_field "$job" "$action" '.with."sbom-path"')
+    while IFS='=' read -r name value; do
+        digest=${digest//"\${{ steps.$step.outputs.$name }}"/$value}
+        path=${path//"\${{ steps.$step.outputs.$name }}"/$value}
+    done < "$TEST_TEMP_DIR/github-output"
+    [[ "$digest" == sha256:* ]] || return 0
+    printf '%s %s\n' "$digest" "$path"
+}
+
+described_by() { # <document>
+    jq -r '.packages[] | select(.SPDXID == "SPDXRef-root") | "sha256:" + .checksums[0].checksumValue' "$TEST_TEMP_DIR/$1"
+}
+
+@test "bake: each package list is made for the image that this build pushed, one failure aside" {
+    install_registry_tools
+    local good bad other moved
+    good=$(push_image linux good)
+    bad=$(push_image linux bad)
+    other=$(push_image linux other)
+    moved=$(push_image linux moved)
+    echo fails > "$REGISTRY/syft-${bad#* sha256:}"
+    echo other > "$REGISTRY/syft-${other#* sha256:}"
+    # The tags of the intermediate images name another image by now.
+    cp "$REGISTRY/${moved% *}" "$REGISTRY/good:1-amd64"
+    printf '[%s,%s,%s,%s]\n' \
+        '{"container":"good","tag":"1","target_id":"t-good","intermediate_ref":"${REMOTE_CR}/good:1"}' \
+        '{"container":"bad","tag":"2","target_id":"t-bad","intermediate_ref":"${REMOTE_CR}/bad:2"}' \
+        '{"container":"other","tag":"3","target_id":"t-other","intermediate_ref":"${REMOTE_CR}/other:3"}' \
+        '{"container":"absent","tag":"4","target_id":"t-absent","intermediate_ref":"${REMOTE_CR}/absent:4"}' > "$PLAN"
+    jq -n --arg good "${good% *}" --arg bad "${bad% *}" --arg other "${other% *}" '{
+        "t-good": {"containerimage.digest": $good}, "t-bad": {"containerimage.digest": $bad},
+        "t-other": {"containerimage.digest": $other}}' > "$METADATA"
+    mkdir -p "$TEST_TEMP_DIR/.build-lineage"
+    echo '{}' > "$TEST_TEMP_DIR/.build-lineage/absent-4.sbom.json"
+
+    run_signing_step bake-build-amd64 bake-sbom BAKE_PLAN_FILE="$PLAN" BAKE_METADATA_FILE="$METADATA" REMOTE_CR=ghcr.io/example
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(cd "$TEST_TEMP_DIR/.build-lineage" && ls)" = "good-1.sbom.json" ]
+    [ "$(described_by .build-lineage/good-1.sbom.json)" = "${good#* }" ]
+    local image
+    for image in bad:2 other:3 absent:4; do
+        [[ "$output" == *"::warning::No SBOM for $image"* ]] || { echo "$output"; return 1; }
+    done
+    run grep -c "good:1-amd64" "$REGISTRY/requests"
+    [ "$output" -eq 0 ]
+}
+
+# sign_bake <container> <tag> <index digest of this build, or "">
+sign_bake() {
+    run_signing_step bake-attest attest-setup MATRIX_CONTAINER="$1" MATRIX_TAG="$2" REMOTE_CR=ghcr.io/example \
+        PUSHED_CELLS="$(jq -nc --arg c "$1" --arg t "$2" --arg d "$3" 'if $d == "" then [] else [{container: $c, tag: $t, digest: $d}] end')"
+}
+
+# document_for <file> <sha256:digest described> [sha256:digest of an inner package]
+document_for() {
+    mkdir -p "$(dirname "$1")"
+    jq -n --arg described "${2#sha256:}" --arg inner "${3:-}" '{SPDXID: "SPDXRef-DOCUMENT",
+        relationships: [{spdxElementId: "SPDXRef-DOCUMENT", relationshipType: "DESCRIBES", relatedSpdxElement: "SPDXRef-root"}],
+        packages: [{SPDXID: "SPDXRef-root", checksums: [{algorithm: "SHA256", checksumValue: $described}]},
+                   {SPDXID: "SPDXRef-inner", checksums: [{algorithm: "SHA256", checksumValue: ($inner | ltrimstr("sha256:"))}]}]}' > "$1"
+}
+
+@test "bake: the subject signed is the image, not the index around it" {
+    install_registry_tools
+    local pushed moved
+    pushed=$(push_image linux app)
+    moved=$(push_image linux moved)
+    cp "$REGISTRY/${moved% *}" "$REGISTRY/app:1-amd64"
+    document_for "$TEST_TEMP_DIR/.sbom-attest/app-1.sbom.json" "${pushed#* }"
+
+    sign_bake app 1 "${pushed% *}"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" = "${pushed#* } .sbom-attest/app-1.sbom.json" ]
+}
+
+@test "bake: a package list of another image is never signed, and the log names the image" {
+    install_registry_tools
+    local pushed earlier
+    pushed=$(push_image linux app)
+    earlier=$(push_image linux earlier)
+    local document="$TEST_TEMP_DIR/.sbom-attest/app-1.sbom.json"
+
+    # Left by an earlier attempt of the run.
+    document_for "$document" "${earlier#* }"
+    sign_bake app 1 "${pushed% *}"
+    [ "$status" -eq 0 ]
+    [ -z "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" ]
+    [[ "$output" == *"::warning::"*"app:1"* ]]
+
+    # Only a package inside it has the digest of the image.
+    document_for "$document" "${earlier#* }" "${pushed#* }"
+    sign_bake app 1 "${pushed% *}"
+    [ -z "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" ]
+
+    # The right document, but this build pushed no such image.
+    document_for "$document" "${pushed#* }"
+    sign_bake app 1 ""
+    [ "$status" -eq 0 ]
+    [ -z "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" ]
+    [[ "$output" == *"::warning::"*"app:1"* ]]
+
+    rm "$document"
+    sign_bake app 1 "${pushed% *}"
+    [ "$status" -eq 0 ]
+    [ -z "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" ]
+    [[ "$output" == *"::warning::"*"app:1"* ]]
+}
+
+@test "matrix: the image that the job left at its tag is described and signed" {
+    install_registry_tools
+    mkdir -p "$TEST_TEMP_DIR/.build-lineage"
+    local pushed
+    pushed=$(push_image linux app)
+
+    # Flattened to a manifest, or still an index when the flattening failed.
+    local served
+    for served in "${pushed#* }" "${pushed% *}"; do
+        cp "$REGISTRY/$served" "$REGISTRY/app:1-amd64"
+        run_signing_step build-and-push sbom CONTAINER=app TAG=1 GITHUB_USERNAME=example
+        [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+        [ "$(given_to_signing_action build-and-push sbom "Attest SBOM")" = "${pushed#* } .build-lineage/app-1.sbom.json" ]
+        [ "$(described_by .build-lineage/app-1.sbom.json)" = "${pushed#* }" ]
+    done
+
+    echo other > "$REGISTRY/syft-${pushed#* sha256:}"
+    run_signing_step build-and-push sbom CONTAINER=app TAG=1 GITHUB_USERNAME=example
+    [ -z "$(given_to_signing_action build-and-push sbom "Attest SBOM")" ]
+    [[ "$output" == *"example/app@${pushed#* }"* ]]
+}
+
+@test "windows: the image that the build job pushed is described and signed, not its tag" {
+    install_registry_tools
+    mkdir -p "$TEST_TEMP_DIR/.windows-build-result" "$TEST_TEMP_DIR/.build-lineage"
+    local pushed moved result="$TEST_TEMP_DIR/.windows-build-result/build-result-app-1-amd64.json"
+    pushed=$(push_image windows app)
+    moved=$(push_image windows moved)
+    cp "$REGISTRY/${moved#* }" "$REGISTRY/app:1-amd64"
+    jq -n --arg digest "${pushed#* }" '{container: "app", tag: "1", pushed_digest: $digest}' > "$result"
+
+    run_signing_step create-manifest sbom-windows CONTAINER=app TAG=1 GITHUB_USERNAME=example
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(given_to_signing_action create-manifest sbom-windows "Attest SBOM (Windows)")" = "${pushed#* } .build-lineage/app-1.sbom.json" ]
+
+    echo '{"container":"app","tag":"1"}' > "$result"
+    run_signing_step create-manifest sbom-windows CONTAINER=app TAG=1 GITHUB_USERNAME=example
+    [ -z "$(given_to_signing_action create-manifest sbom-windows "Attest SBOM (Windows)")" ]
+    [[ "$output" == *"::warning::"*"app:1"* ]]
+}
+
+@test "a package list or a signature that fails does not fail the build" {
+    run yq -o=json '[.jobs[].steps[] | select((.uses // "" | test("^actions/attest-sbom@")) or .id == "sbom" or .id == "sbom-windows" or .id == "bake-sbom")
+        | {"name": .name, "tolerated": (."continue-on-error" == true)}]' "$WORKFLOW"
+    [ "$status" -eq 0 ]
+    [ "$(jq 'length' <<< "$output")" -eq 6 ]
+    [ "$(jq -c '[.[] | select(.tolerated | not) | .name]' <<< "$output")" = '[]' ]
+}
+
+# ---------------------------------------------------------------------------
+# The records that the monitor reads
+# ---------------------------------------------------------------------------
+
+# Place the artifacts of the run where the download steps of the job put them.
+# actions/download-artifact extracts into a directory named after the artifact,
+# except when merge-multiple is set or when only one artifact matches.
+download_run_artifacts() {
+    local pattern path merge_multiple artifact destination
+    local -a matches
+    shopt -s extglob
+    while IFS=$'\t' read -r pattern path merge_multiple; do
+        matches=()
+        for artifact in "$RUN_ARTIFACTS"/*; do
+            # shellcheck disable=SC2053 # the pattern is a glob
+            [[ "${artifact##*/}" == $pattern ]] && matches+=("$artifact")
+        done
+        for artifact in "${matches[@]}"; do
+            destination="$TEST_TEMP_DIR/${path%/}"
+            if [[ "$merge_multiple" != true ]] && (( ${#matches[@]} > 1 )); then
+                destination+="/${artifact##*/}"
+            fi
+            mkdir -p "$destination"
+            cp "$artifact"/* "$destination/"
+        done
+    done < <(yq -r '.jobs."cache-lineage".steps[] | select(.uses == "actions/download-artifact@*")
+        | [.with.pattern, .with.path, .with."merge-multiple"] | @tsv' "$WORKFLOW")
+}
+
+@test "cache lineage checks the receipts of a bake artifact that is the only one of its run" {
+    RUN_ARTIFACTS="$TEST_TEMP_DIR/run-artifacts"
+    mkdir -p "$TEST_TEMP_DIR/.build-lineage" "$RUN_ARTIFACTS/build-lineage-bake-amd64-7" "$RUN_ARTIFACTS/bake-merge-receipts-7"
+    local tag
+    for tag in 1 2; do
+        lineage_record app "$tag" "$(digest a)" > "$TEST_TEMP_DIR/.build-lineage/app-$tag.json"
+        lineage_record app "$tag" "$(digest b)" > "$RUN_ARTIFACTS/build-lineage-bake-amd64-7/app-$tag.json"
+    done
+    echo '{"container":"app","tag":"1"}' > "$RUN_ARTIFACTS/bake-merge-receipts-7/app-1.json"
+    download_run_artifacts
+
+    run env BAKE_MERGE_RESULT=failure GITHUB_OUTPUT="$TEST_TEMP_DIR/github-output" \
+        bash -c 'cd "$1" && bash -e -c "$2"' _ "$TEST_TEMP_DIR" "$CACHE_MERGE_BODY"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(jq -r .build_digest "$TEST_TEMP_DIR/.build-lineage/app-1.json")" = "$(digest b)" ]
+    [ "$(jq -r .build_digest "$TEST_TEMP_DIR/.build-lineage/app-2.json")" = "$(digest a)" ]
+}
+
+@test "cache lineage takes the records of matrix and bake builds of one run" {
+    RUN_ARTIFACTS="$TEST_TEMP_DIR/run-artifacts"
+    mkdir -p "$TEST_TEMP_DIR/.build-lineage" "$RUN_ARTIFACTS/build-lineage-bake-amd64-7" "$RUN_ARTIFACTS/build-lineage-web-3-amd64"
+    lineage_record app 1 "$(digest b)" > "$RUN_ARTIFACTS/build-lineage-bake-amd64-7/app-1.json"
+    lineage_record web 3 "$(digest c)" > "$RUN_ARTIFACTS/build-lineage-web-3-amd64/web-3.json"
+    download_run_artifacts
+
+    run env BAKE_MERGE_RESULT=success GITHUB_OUTPUT="$TEST_TEMP_DIR/github-output" \
+        bash -c 'cd "$1" && bash -e -c "$2"' _ "$TEST_TEMP_DIR" "$CACHE_MERGE_BODY"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(jq -r .build_digest "$TEST_TEMP_DIR/.build-lineage/app-1.json")" = "$(digest b)" ]
+    [ "$(jq -r .build_digest "$TEST_TEMP_DIR/.build-lineage/web-3.json")" = "$(digest c)" ]
 }
 
 @test "cache lineage promotes only bake records authorized by receipts after a partial merge" {

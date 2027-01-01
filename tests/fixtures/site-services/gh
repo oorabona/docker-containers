@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Stands in for GitHub's attestations.
+#   $SERVICES/accepted/<hex>  what `gh attestation verify --format json` prints
+#   $SERVICES/listed/<hex>    the documents that GitHub lists, accepted by the command or not
+#   $SERVICES/broken/gh-<hex> silent or truncated
+echo "$*" >> "$SERVICES/gh-requests"
+case "$1 $2" in
+    "attestation verify")
+        hex="${3##*sha256:}"
+        case "$(cat "$SERVICES/broken/gh-$hex" 2>/dev/null)" in
+            silent) echo "connection refused" >&2; exit 1 ;;
+            truncated) head -c 60 "$SERVICES/accepted/$hex"; exit 0 ;;
+        esac
+        [[ "$*" == *"--repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3"* ]] \
+            && [[ -f "$SERVICES/accepted/$hex" ]] && exec cat "$SERVICES/accepted/$hex"
+        echo "Error: HTTP 404: Not Found" >&2
+        exit 1
+        ;;
+    "api --paginate")
+        hex="${3##*sha256:}"; hex="${hex%%\?*}"
+        [[ ! -e "$SERVICES/broken/gh-$hex" ]] || { echo "error connecting to api.github.com" >&2; exit 1; }
+        [[ "$4" == "--jq" ]] || { echo "the answer is not filtered" >&2; exit 1; }
+        [[ ! -e "$SERVICES/listed/$hex" ]] || { jq -c '{attestations: .}' "$SERVICES/listed/$hex" | jq -c "$5"; exit; }
+        echo "gh: Not Found (HTTP 404)" >&2
+        exit 1
+        ;;
+esac
+exit 1

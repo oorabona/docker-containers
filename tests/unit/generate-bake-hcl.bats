@@ -1266,7 +1266,7 @@ YAML
     # Inputs pinned here are REMOTE_CR, GITHUB_REPOSITORY_OWNER, BAKE_CACHE_EXPORT,
     # fixture metadata and generator code. To re-pin an intended change, regenerate,
     # read the observed digest below, and replace this constant in the same commit.
-    expected_digest='8604714f47ffdda4807c4a3d91e1dbedb6eda07398009cf746ef65edeb034a19'
+    expected_digest='e5b3853c9255921a68b20686de88ceb0a00171dc2de684d779489009c45582c6'
     observed_digest=$(sha256sum "$bake" | awk '{print $1}')
     byte_length=$(wc -c < "$bake")
     if [[ "$observed_digest" != "$expected_digest" ]]; then
@@ -2310,6 +2310,21 @@ _declared_target_ids() {
         | select(."value"."cache-to" != null and (."value"."cache-to" | length) > 0)
     ] | length')
     [ "$has_cache_to" -eq 0 ]
+}
+
+@test "every target of every bake container asks for a build record that holds its arguments" {
+    # The same plan is built for a publication (with cache export) and for a test.
+    local export config
+    local -a containers=()
+    for config in "${PROJECT_ROOT}"/*/variants.yaml; do
+        containers+=("$(basename "$(dirname "$config")")")
+    done
+    for export in true false; do
+        run --separate-stderr env BAKE_CACHE_EXPORT="$export" bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" "${containers[@]}"
+        [ "$status" -eq 0 ]
+        [ "$(jq '.target | length > 20' <<< "$output")" = true ]
+        [ "$(jq -c '[.target[].attest] | unique' <<< "$output")" = '[["type=provenance,mode=max"]]' ]
+    done
 }
 
 @test "MG18 — two different bake targets (different containers or tags) get DISTINCT cache refs" {

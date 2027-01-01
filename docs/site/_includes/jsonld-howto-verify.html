@@ -21,7 +21,6 @@
   ],
   "tool": [
     {"@type": "HowToTool", "name": "gh (GitHub CLI)"},
-    {"@type": "HowToTool", "name": "cosign (Sigstore CLI, optional)"},
     {"@type": "HowToTool", "name": "docker (for manifest inspection)"},
     {"@type": "HowToTool", "name": "Trivy (Aqua Security CLI, optional)"}
   ],
@@ -30,7 +29,7 @@
       "@type": "HowToStep",
       "position": 1,
       "name": "Verify the SBOM attestation",
-      "text": "Run: gh attestation verify oci://ghcr.io/oorabona/<container>:<tag> --owner oorabona. The SBOM badge on each container detail page opens the public attestation viewer directly — no login required. The viewer shows the SBOM payload, Sigstore bundle, and signing certificate chain."
+      "text": "The page of an image that has a signed SBOM gives the command that checks it, by the digest of the image. Copy it and run it with a GitHub CLI that is signed in. An image can have no signature; its page then gives no command."
     },
     {
       "@type": "HowToStep",
