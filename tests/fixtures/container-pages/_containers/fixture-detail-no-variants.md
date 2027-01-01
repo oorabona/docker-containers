@@ -14,7 +14,7 @@ publication_observation:
   source: registry_manifest_lookup
   index_digest: sha256:9999999999999999999999999999999999999999999999999999999999999999
 manifest_digest_amd64: sha256:9999999999999999999999999999999999999999999999999999999999999999
-image_platform: linux/amd64
+image_platform: windows/amd64
 image_digest: sha256:9999999999999999999999999999999999999999999999999999999999999999
 verify_command: gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-no-variants@sha256:9999999999999999999999999999999999999999999999999999999999999999 --repo fixture-owner/docker-containers --predicate-type https://spdx.dev/Document/v2.3
 attestation_id: "99"

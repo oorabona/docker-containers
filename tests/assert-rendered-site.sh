@@ -480,6 +480,9 @@ for path in sorted(site.rglob("*.html")):
     commands = words.count("gh attestation verify oci:")
     if commands != len(by_digest.findall(words)):
         refuse(path, "gives a verification command that is not by digest with its document type")
+    assurance = re.search(r"\b(?:no|without) (?:login|auth\w*)\b|\b(?:every|each) (?:build|image) (?:ships|is signed)[^.]*", words, re.I)
+    if assurance:
+        refuse(path, f"gives an assurance that is not true of every image: {assurance[0]}")
     place = path.relative_to(site).parts[0]
     if commands and place not in ("container", "verify-images"):
         refuse(path, "gives a verification command instead of a link to the guide")
@@ -489,6 +492,11 @@ for path in sorted(site.rglob("*.html")):
             refuse(path, f"gives {commands} verification commands instead of one example")
         if " ".join("".join(example.find("pre").itertext()).split()) != "$ " + example.get("data-copy"):
             refuse(path, "the example copied is not the example shown")
+        # What a reader sees: the structured data of the page does not count.
+        prose = [" ".join("".join(e.itertext()).split()) for e in page.iter() if e.tag in ("li", "p")]
+        for limit in ("needs a gh that is signed in", "An image can have no signature"):
+            if not any(limit in sentence for sentence in prose):
+                refuse(path, f"does not say: {limit}")
     for element in page.iter():
         if element.get("id") == "readme" and "gh attestation verify" in "".join(element.itertext()):
             refuse(path, "the README gives a verification command")

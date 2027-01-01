@@ -3,6 +3,7 @@
 #   $SERVICES/accepted/<hex>  what `gh attestation verify --format json` prints
 #   $SERVICES/listed/<hex>    the documents that GitHub lists, accepted by the command or not
 #   $SERVICES/broken/gh-<hex> silent or truncated
+#   $SERVICES/broken/list-<hex> the list alone is cut short, with exit status 0
 echo "$*" >> "$SERVICES/gh-requests"
 case "$1 $2" in
     "attestation verify")
@@ -19,6 +20,7 @@ case "$1 $2" in
     "api --paginate")
         hex="${3##*sha256:}"; hex="${hex%%\?*}"
         [[ ! -e "$SERVICES/broken/gh-$hex" ]] || { echo "error connecting to api.github.com" >&2; exit 1; }
+        [[ ! -e "$SERVICES/broken/list-$hex" ]] || { printf '{"7000"'; exit 0; }
         [[ "$4" == "--jq" ]] || { echo "the answer is not filtered" >&2; exit 1; }
         [[ ! -e "$SERVICES/listed/$hex" ]] || { jq -c '{attestations: .}' "$SERVICES/listed/$hex" | jq -c "$5"; exit; }
         echo "gh: Not Found (HTTP 404)" >&2

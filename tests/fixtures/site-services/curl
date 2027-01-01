@@ -4,9 +4,10 @@
 #                                      the last line answers every later read
 #   $SERVICES/objects/<hex>            a manifest, a configuration or a record
 #   $SERVICES/history                  the image history online; absent is a 404
-#   $SERVICES/refused/<container>      GHCR refuses the repository
+#   $SERVICES/refused/<container>      GHCR refuses the repository; with "unknown"
+#                                      inside, it gives a token and then a 404
 #   $SERVICES/broken/<name>            what goes wrong for a tag, a digest or the
-#                                      history: silent, truncated or absent
+#                                      history: silent, silent-once, truncated or absent
 output=/dev/null headers=/dev/null url="" format=""
 while (( $# )); do
     case "$1" in
@@ -36,6 +37,7 @@ refuse() { # <code> <error code>
 misbehave() { # <name> <file> <digest>
     case "$(cat "$SERVICES/broken/$1" 2>/dev/null)" in
         silent) exit 28 ;;
+        silent-once) rm "$SERVICES/broken/$1"; exit 28 ;;
         truncated)
             head -c 40 "$2" > "$SERVICES/cut.$$"
             answer 200 "$SERVICES/cut.$$" "$3"
@@ -47,9 +49,13 @@ misbehave() { # <name> <file> <digest>
 case "$url" in
     https://ghcr.io/token*)
         name="${url#*repository:oorabona/}"
-        [[ ! -e "$SERVICES/refused/${name%%:*}" ]] || refuse 403 DENIED
+        [[ ! -e "$SERVICES/refused/${name%%:*}" || "$(cat "$SERVICES/refused/${name%%:*}")" == unknown ]] || refuse 403 DENIED
         printf '{"token":"pull-token"}' > "$SERVICES/token.$$"
         answer 200 "$SERVICES/token.$$"
+        ;;
+    https://ghcr.io/v2/oorabona/*/tags/list*)
+        name="${url#https://ghcr.io/v2/oorabona/}"
+        [[ ! -e "$SERVICES/refused/${name%%/*}" ]] || refuse 404 NAME_UNKNOWN
         ;;
     https://ghcr.io/v2/oorabona/*/sha256:*)
         hex="${url##*sha256:}"

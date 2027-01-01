@@ -336,9 +336,17 @@ const assert = require('assert');
 global.HTMLElement = class {};
 const definitions = {};
 global.customElements = { get: () => undefined, define: (name, value) => { definitions[name] = value; } };
-const modelPath = process.argv[2].replace('/components/variant-action-bar.js', '/variant-selection-model.js');
-vm.runInThisContext(fs.readFileSync(modelPath, 'utf8'), { filename: modelPath });
-vm.runInThisContext(fs.readFileSync(process.argv[2], 'utf8'), { filename: process.argv[2] });
+global.window = global;
+global.isSecureContext = true;
+global.CustomEvent = class {};
+global.document = { dispatchEvent() {}, body: { dispatchEvent() {} } };
+let copied;
+Object.defineProperty(global, 'navigator', { configurable: true,
+  value: { clipboard: { writeText: (value) => { copied = value; return new Promise(() => {}); } } } });
+for (const path of ['/variant-selection-model.js', '/phase-b-variant-payload.js', '/components/variant-action-bar.js']) {
+  const file = process.argv[2].replace('/components/variant-action-bar.js', path);
+  vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: file });
+}
 const commands = {
   '1-signed': 'gh attestation verify oci://ghcr.io/o/app@sha256:aaa --repo o/r --predicate-type https://spdx.dev/Document/v2.3',
   '1-plain': '',
@@ -357,7 +365,7 @@ bar.dataset = {
 bar._parseData();
 function commandBlock(name) {
   const code = { textContent: '', closest: () => null };
-  const copy = { dataset: {}, setAttribute(key, value) { if (key === 'data-copy') this.dataset.copy = value; } };
+  const copy = { dataset: {}, getAttribute: () => name, querySelector: () => null };
   return { code, copy, hidden: false,
     querySelector(selector) { return selector === '[data-vab-cmd="' + name + '"]' ? code : null; } };
 }
@@ -370,13 +378,25 @@ bar.querySelector = (selector) => {
 };
 bar._updateCollapsedActionsState = () => {};
 bar._updateStickyCommand = () => {};
-for (const variant of bar._variants) {
-  bar._currentVariant = variant;
-  bar._currentTag = variant.tag;
-  bar._updateCommands();
-  assert.strictEqual(blocks.pull.hidden, false, variant.tag);
-  assert.strictEqual(blocks.verify.hidden, commands[variant.tag] === '', variant.tag);
-  assert.strictEqual(blocks.verify.code.textContent, commands[variant.tag], variant.tag);
+const click = (selector, element) => bar._onClick({ target: { closest: (asked) => asked === selector ? element : null } });
+function expectImage(tag) {
+  assert.strictEqual(blocks.pull.hidden, false, tag);
+  assert.strictEqual(blocks.verify.hidden, commands[tag] === '', tag);
+  assert.strictEqual(blocks.verify.code.textContent, commands[tag], tag);
+  click('.vab-copy-btn', blocks.pull.copy);
+  assert.strictEqual(copied, 'docker pull ghcr.io/o/app:' + tag);
+  if (commands[tag] === '') return;
+  click('.vab-copy-btn', blocks.verify.copy);
+  assert.strictEqual(copied, commands[tag], tag);
+}
+// Chosen in the bar, then in the list of versions of the page
+for (const tag of ['1-plain', '1-other', '1-signed']) {
+  click('.vab-flavor-pill', { dataset: { value: tag.slice(2) } });
+  expectImage(tag);
+}
+for (const tag of ['1-plain', '1-other', '1-signed']) {
+  bar._onVersionTabsChanged({ detail: { tag } });
+  expectImage(tag);
 }
 NODE
     [ "$status" -eq 0 ] || { echo "$output" >&2; return 1; }
@@ -461,6 +481,10 @@ function expectFull() {
   assert.strictEqual(byId['build-arguments'].grid.textContent, 'A|1');
 }
 expectFull();
+// The list of a type opens on a click, and a name stays text.
+document.dispatchEvent({ type: 'click', target: {
+  closest: (selector) => selector === '.sbom-type-chip-clickable' ? { dataset: { type: 'apk' } } : null } });
+assert.ok(text('sbom-package-panel').endsWith("it's <b>|1"), text('sbom-package-panel'));
 
 choose('zero');
 assert.strictEqual(shown('sbom-section'), true);
@@ -568,5 +592,7 @@ NODE
     for readme in "$ORIG_DIR"/README.md "$ORIG_DIR"/*/README.md; do
         run grep -nE "gh attestation verify|cosign verify" "$readme"
         [ "$status" -eq 1 ] || { echo "$readme: $output"; return 1; }
+        ! grep -q "SBOM" "$readme" || grep -q "/docker-containers/verify-images/" "$readme" \
+            || { echo "$readme speaks of the SBOM without a link to the guide"; return 1; }
     done
 }

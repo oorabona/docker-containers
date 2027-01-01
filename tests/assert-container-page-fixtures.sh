@@ -363,7 +363,7 @@ check("tags with details", sorted(shown),
       ["summary-metrics-alpine", "summary-metrics-arm", "summary-metrics-unsigned"])
 
 rows, words = shown["summary-metrics-alpine"]
-check("commit", "c" * 40 in text(rows["Build commit"]) or "c" * 7 in text(rows["Build commit"]), True)
+check("commit", (text(rows["Build commit"]), rows["Build commit"].find(".//code").get("title")), ("c" * 7, "c" * 40))
 check("command shown", text(rows["Verify"].find(".//code")), command)
 check("command copied", rows["Verify"].find(".//button").get("data-copy"), command)
 check("source", "GHCR" in words and "linux/amd64" in words, True)
@@ -405,7 +405,9 @@ assert_silent "$(page_text --within build-arguments)" 'pg_builtin'
 assert_says "$(page_text --within dependency-health)" 'from the repository configuration'
 
 PAGE="${SITE_DIR}/container/fixture-detail-no-variants/index.html"
-assert_summary_metric fixture-detail-no-variants 'Package summary' '3 packages · linux/amd64'
+assert_summary_metric fixture-detail-no-variants 'Package summary' '3 packages · windows/amd64'
+assert_says "$(page_text)" 'build details and packages are those of the windows/amd64 image'
+assert_says "$(page_text)" 'Signed package list of the windows/amd64 image'
 # The provenance text and its copy button, the data of the action bar and its text without JavaScript
 [[ $(count_literal 'gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-no-variants@sha256:9999' "${PAGE}") -eq 4 ]] \
   || fail 'the command of the image is not given in its four places'
@@ -441,8 +443,12 @@ dashboard_text=$(python3 "${EXTRACTOR}" text "${DASHBOARD_PAGE}") \
   || fail 'could not extract dashboard text'
 [[ ${dashboard_text} == *'Hub 328.7K · GHCR 434.3K '* ]] \
   || fail 'dashboard page does not contain both download counts'
+[[ ${dashboard_text} == *'GHCR 434.3K 4.0MB '* ]] \
+  || fail 'the card does not show the size of the container'
 assert_says "${dashboard_text}" 'for an image that has a signed SBOM, its packages and the command that checks the signature'
 assert_silent "${dashboard_text}" 'build commit'
+# Not every image is signed: the title of the catalogue does not say so.
+assert_silent "$(page_text --within dashboard-hero-title)" 'signed'
 if grep -Eq '🛡[[:space:]]*[0-9]' <<<"${dashboard_text}"; then
   classify_grep_status 0 'dashboard Trivy badge renders a severity count for an unrecognized evidence source' absent
 else

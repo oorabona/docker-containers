@@ -110,6 +110,10 @@ install_registry_tools() {
     cat > "$TEST_TEMP_DIR/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$REGISTRY/requests"
+case "$1" in
+    tag) exit 0 ;;
+    push) echo "${2##*:}: digest: sha256:$(sha256sum < "$REGISTRY/${2##*/}" | cut -d' ' -f1) size: 528"; exit ;;
+esac
 [[ "$1 $2 $3 $5" == "buildx imagetools inspect --raw" ]] || exit 1
 name="${4##*/}"
 cat "$REGISTRY/${name#*@}" 2>/dev/null
@@ -157,27 +161,48 @@ step_field() { # <job> <step id or name> <field>
     STEP="$2" yq -r ".jobs.\"$1\".steps[] | select(.id == strenv(STEP) or .name == strenv(STEP)) | $3" "$WORKFLOW"
 }
 
+# run_step_body <script> [NAME=value]...
+run_step_body() {
+    local body=$1
+    shift
+    : > "$TEST_TEMP_DIR/github-output"
+    run env PATH="$TEST_TEMP_DIR/bin:$PATH" GITHUB_OUTPUT="$TEST_TEMP_DIR/github-output" "$@" \
+        bash -c 'cd "$1" && bash -e -c "$2"' _ "$TEST_TEMP_DIR" "$body"
+    if [ "$status" -eq 0 ]; then echo success; else echo failure; fi > "$TEST_TEMP_DIR/outcome"
+}
+
 # run_signing_step <job> <step id> [NAME=value]...
 run_signing_step() {
     local job=$1 step=$2
     shift 2
-    : > "$TEST_TEMP_DIR/github-output"
-    run env PATH="$TEST_TEMP_DIR/bin:$PATH" GITHUB_OUTPUT="$TEST_TEMP_DIR/github-output" "$@" \
-        bash -c 'cd "$1" && bash -e -c "$2"' _ "$TEST_TEMP_DIR" "$(step_field "$job" "$step" .run)"
+    run_step_body "$(step_field "$job" "$step" .run)" "$@"
 }
 
-# What the signing action receives: "<subject digest> <document>", as its inputs
-# take them from the outputs of the step that ran, or nothing when it is skipped.
+# What the expressions of the job of app:1 read once the step <id> has run.
+context_after() { # <id>
+    jq -Rsc --arg step "$1" --arg outcome "$(< "$TEST_TEMP_DIR/outcome")" '{
+        github: {event_name: "push", repository_owner: "example", run_id: "77"},
+        matrix: {build: {container: "app", tag: "1"}, arch: "amd64"},
+        steps: {($step): {outcome: $outcome, outputs: (split("\n") | map(select(contains("="))
+            | capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries)}}}' "$TEST_TEMP_DIR/github-output"
+}
+
+holds() { # <condition> <context>
+    python3 "$PROJECT_ROOT/tests/gha_expression.py" if "$1" <<< "$2"
+}
+
+rendered() { # <text> <context>
+    jq -nc --arg text "$1" --argjson context "$2" '{text: $text, context: $context}' \
+        | python3 "$PROJECT_ROOT/tests/gha_expression.py" render
+}
+
+# What the signing action receives, "<name>@<digest> <document>", once the step
+# before it has run, or nothing when it is skipped.
 given_to_signing_action() { # <job> <step id> <name of the signing step>
-    local job=$1 step=$2 action=$3 name value digest path
-    digest=$(step_field "$job" "$action" '.with."subject-digest"')
-    path=$(step_field "$job" "$action" '.with."sbom-path"')
-    while IFS='=' read -r name value; do
-        digest=${digest//"\${{ steps.$step.outputs.$name }}"/$value}
-        path=${path//"\${{ steps.$step.outputs.$name }}"/$value}
-    done < "$TEST_TEMP_DIR/github-output"
-    [[ "$digest" == sha256:* ]] || return 0
-    printf '%s %s\n' "$digest" "$path"
+    local context
+    context=$(context_after "$2")
+    [ "$(holds "$(step_field "$1" "$3" .if)" "$context")" = true ] || return 0
+    rendered "$(step_field "$1" "$3" '.with | ."subject-name" + "@" + ."subject-digest" + " " + ."sbom-path"')" "$context"
 }
 
 described_by() { # <document>
@@ -216,6 +241,19 @@ described_by() { # <document>
     done
     run grep -c "good:1-amd64" "$REGISTRY/requests"
     [ "$output" -eq 0 ]
+
+    # The lists made are kept under the name that the signing job asks for.
+    local context upload="Upload bake SBOM artifact"
+    context=$(context_after bake-sbom)
+    [ "$(holds "$(step_field bake-build-amd64 "$upload" .if)" "$context")" = true ]
+    [ "$(step_field bake-build-amd64 "$upload" .with.path)" = ".build-lineage/*.sbom.json" ]
+    [ "$(rendered "$(step_field bake-build-amd64 "$upload" .with.name)" "$context")" = bake-sboms-77 ]
+    [ "$(rendered "$(step_field bake-attest download-sbom .with.name)" "$context")" = bake-sboms-77 ]
+
+    # That job runs even when the build of another image, or the merge, failed.
+    [ "$(holds "$(yq -r '.jobs."bake-attest".if' "$WORKFLOW")" '{"github": {"event_name": "push"}, "status": "failure", "needs": {
+        "detect-containers": {"result": "success", "outputs": {"bake_builds": "[{}]"}},
+        "bake-build-amd64": {"result": "failure"}, "bake-merge": {"result": "failure"}}}')" = true ]
 }
 
 # sign_bake <container> <tag> <index digest of this build, or "">
@@ -243,7 +281,7 @@ document_for() {
 
     sign_bake app 1 "${pushed% *}"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" = "${pushed#* } .sbom-attest/app-1.sbom.json" ]
+    [ "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" = "ghcr.io/example/app@${pushed#* } .sbom-attest/app-1.sbom.json" ]
 }
 
 @test "bake: a package list of another image is never signed, and the log names the image" {
@@ -291,14 +329,17 @@ document_for() {
         cp "$REGISTRY/$served" "$REGISTRY/app:1-amd64"
         run_signing_step build-and-push sbom CONTAINER=app TAG=1 GITHUB_USERNAME=example
         [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-        [ "$(given_to_signing_action build-and-push sbom "Attest SBOM")" = "${pushed#* } .build-lineage/app-1.sbom.json" ]
+        [ "$(given_to_signing_action build-and-push sbom "Attest SBOM")" = "ghcr.io/example/app@${pushed#* } .build-lineage/app-1.sbom.json" ]
         [ "$(described_by .build-lineage/app-1.sbom.json)" = "${pushed#* }" ]
     done
 
-    echo other > "$REGISTRY/syft-${pushed#* sha256:}"
-    run_signing_step build-and-push sbom CONTAINER=app TAG=1 GITHUB_USERNAME=example
-    [ -z "$(given_to_signing_action build-and-push sbom "Attest SBOM")" ]
-    [[ "$output" == *"example/app@${pushed#* }"* ]]
+    local how
+    for how in fails other; do
+        echo "$how" > "$REGISTRY/syft-${pushed#* sha256:}"
+        run_signing_step build-and-push sbom CONTAINER=app TAG=1 GITHUB_USERNAME=example
+        [ -z "$(given_to_signing_action build-and-push sbom "Attest SBOM")" ]
+        [[ "$output" == *"example/app@${pushed#* }"* ]] || { echo "$how: $output"; return 1; }
+    done
 }
 
 @test "windows: the image that the build job pushed is described and signed, not its tag" {
@@ -307,12 +348,28 @@ document_for() {
     local pushed moved result="$TEST_TEMP_DIR/.windows-build-result/build-result-app-1-amd64.json"
     pushed=$(push_image windows app)
     moved=$(push_image windows moved)
-    cp "$REGISTRY/${moved#* }" "$REGISTRY/app:1-amd64"
-    jq -n --arg digest "${pushed#* }" '{container: "app", tag: "1", pushed_digest: $digest}' > "$result"
 
+    # The build job pushes the image, and keeps the digest that the push gave.
+    local action="$PROJECT_ROOT/.github/actions/build-container/action.yaml" context emit="Emit build-result artifact"
+    cp "$REGISTRY/${pushed#* }" "$REGISTRY/app:1-amd64"
+    run_step_body "$(yq -r '.runs.steps[] | select(.id == "push-ghcr") | .run' "$action")" \
+        IMAGE_NAME=example/app CURRENT_TAG=1 PLATFORM_SUFFIX=amd64
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    context=$(context_after push-ghcr)
+    context=$(jq -c --arg digest "$(rendered "$(yq -r '.outputs.pushed_digest.value' "$action")" "$context")" \
+        '.steps.build.outputs.pushed_digest = $digest' <<< "$context")
+    run_step_body "$(step_field build-and-push "$emit" .run)" JOB_STATUS=success \
+        BUILD_CONTAINER=app BUILD_VARIANT=base BUILD_TAG=1 BUILD_ARCH=amd64 \
+        PUSHED_DIGEST="$(rendered "$(step_field build-and-push "$emit" .env.PUSHED_DIGEST)" "$context")"
+    [ "$(rendered "$(step_field build-and-push upload_build_result .with.name)" "$context")" = build-result-app-1-amd64 ]
+    [ "$(rendered "$(step_field create-manifest windows-build-result .with.name)" "$context")" = build-result-app-1-amd64 ]
+    mv "$TEST_TEMP_DIR/$(rendered "$(step_field build-and-push upload_build_result .with.path)" "$context")" \
+        "$TEST_TEMP_DIR/$(step_field create-manifest windows-build-result .with.path)"
+
+    cp "$REGISTRY/${moved#* }" "$REGISTRY/app:1-amd64"
     run_signing_step create-manifest sbom-windows CONTAINER=app TAG=1 GITHUB_USERNAME=example
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ "$(given_to_signing_action create-manifest sbom-windows "Attest SBOM (Windows)")" = "${pushed#* } .build-lineage/app-1.sbom.json" ]
+    [ "$(given_to_signing_action create-manifest sbom-windows "Attest SBOM (Windows)")" = "ghcr.io/example/app@${pushed#* } .build-lineage/app-1.sbom.json" ]
 
     echo '{"container":"app","tag":"1"}' > "$result"
     run_signing_step create-manifest sbom-windows CONTAINER=app TAG=1 GITHUB_USERNAME=example

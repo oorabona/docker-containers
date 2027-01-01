@@ -52,14 +52,15 @@ put_object() {
     printf '%s\n' "$hex"
 }
 
-# put_image <created> [os] [architecture] [labels as JSON]: an image of 3 MB.
+# put_image <created> [os] [architecture] [labels as JSON] [bytes of a layer]:
+# an image of 3 MB, unless that layer is given another size.
 put_image() {
     local config
     config=$(jq -nc --arg created "$1" --arg os "${2:-linux}" --arg arch "${3:-amd64}" \
         --argjson labels "${4:-"{}"}" \
         '{created: $created, os: $os, architecture: $arch, config: {Labels: $labels}}' | put_object)
-    jq -nc --arg config "sha256:$config" \
-        '{schemaVersion: 2, config: {digest: $config, size: 1048576}, layers: [{size: 1572864}, {size: 524288}]}' | put_object
+    jq -nc --arg config "sha256:$config" --argjson layer "${5:-1572864}" \
+        '{schemaVersion: 2, config: {digest: $config, size: 1048576}, layers: [{size: $layer}, {size: 524288}]}' | put_object
 }
 
 # put_record <image it is about> <commit> [build arguments as JSON]
