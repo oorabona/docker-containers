@@ -28,6 +28,5 @@ lineage_cache_writers() {
     run lineage_cache_writers "$PROJECT_ROOT/.github/workflows"
 
     [ "$status" -eq 0 ]
-    [ "$output" = "auto-build.yaml/cache-lineage build-lineage-cache false
-recreate-manifests.yaml/process-sboms build-lineage-cache false" ]
+    [ "$output" = "auto-build.yaml/cache-lineage build-lineage-cache false" ]
 }

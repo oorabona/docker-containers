@@ -15,10 +15,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/helpers/logging.sh"
 source "$SCRIPT_DIR/helpers/variant-utils.sh"
 source "$SCRIPT_DIR/helpers/build-args-utils.sh"
-source "$SCRIPT_DIR/helpers/registry-utils.sh"
 source "$SCRIPT_DIR/helpers/version-utils.sh"
-source "$SCRIPT_DIR/helpers/sbom-utils.sh"
-source "$SCRIPT_DIR/helpers/attestation-utils.sh"
+source "$SCRIPT_DIR/helpers/published-image.sh"
 source "$SCRIPT_DIR/helpers/trivy-utils.sh"
 source "$SCRIPT_DIR/helpers/extension-utils.sh"
 
@@ -33,198 +31,11 @@ DASHBOARD_BUILD_DATE="$(date -u +"%Y-%m-%d")"
 # comparison exists to catch.
 DASHBOARD_BUILD_TIMESTAMP="${DASHBOARD_BUILD_TIMESTAMP:-$(date -u +"%Y-%m-%d %H:%M UTC")}"
 
-# --- Lineage resolution helpers ---
-
-# Resolve the lineage JSON file for a container
-# Fix B: uses an inline yq query equivalent to default_variant() to select the
-# default variant from variants.yaml (NEVER filesystem-first).
-#
-# Precedence:
-#   1. variants.yaml exists → parse it (preferred — new builds write per-tag files):
-#      a. Malformed YAML → return empty sentinel (never fall back to filesystem-first)
-#      b. Latest version (versions[0]) + default variant name (inline yq) → try exact match
-#      c. Default variant file missing → fallback to any file for the latest version
-#      d. No variants key (versions-only) → any file for the latest version
-#   2. Legacy rollup: {container}.json — only when no variants.yaml exists, or when its
-#      embedded .tag matches the current default (i.e. it IS the latest build's output)
-#   3. No variants.yaml and no legacy rollup → return empty
-resolve_lineage_file() {
-    local container="$1"
-    local lineage_dir="$SCRIPT_DIR/.build-lineage"
-
-    # 1. Per-tag resolution via variants.yaml (preferred — new builds write per-tag files).
-    #    Only attempted when variants.yaml exists and is valid; malformed/missing → fall through.
-    local variants_file="$SCRIPT_DIR/$container/variants.yaml"
-    if [[ -f "$variants_file" ]]; then
-        # Validate YAML and get the latest version tag (versions[0].tag).
-        # Detect yq parse failure explicitly: malformed variants.yaml must cause an
-        # early return with no fallback to the legacy rollup — operator must fix the YAML.
-        local latest_version
-        if ! latest_version=$(yq -r '.versions[0].tag // ""' "$variants_file" 2>/dev/null); then
-            log_warning "resolve_lineage_file: variants.yaml parse error for $container — returning empty"
-            return 0
-        fi
-
-        if [[ -n "$latest_version" ]]; then
-            # Get the default variant name for the latest version
-            local default_name
-            default_name=$(yq -r '.versions[0].variants[] | select(.default == true) | .name' \
-                "$variants_file" 2>/dev/null | head -1) || true
-
-            # Compute the on-disk tag for the default variant using variant_image_tag, which
-            # applies base_suffix correctly. Example: postgres version=18, variant=base,
-            # base_suffix=-alpine → tag "18-alpine" → file postgres-18-alpine.json (no -base suffix).
-            # Using a raw-name glob (*base.json) would incorrectly match postgres-18-alpine-base.json.
-            local found_file=""
-            if [[ -n "$default_name" ]]; then
-                local default_tag
-                default_tag=$(variant_image_tag "$latest_version" "$default_name" "$SCRIPT_DIR/$container" 2>/dev/null) || true
-                if [[ -n "$default_tag" && -f "$lineage_dir/${container}-${default_tag}.json" ]]; then
-                    found_file="$lineage_dir/${container}-${default_tag}.json"
-                fi
-            fi
-
-            # Fallback within per-tag resolution: any non-sidecar lineage file for the latest
-            # version (when default variant file missing, or for versions-only containers).
-            # Excludes .sbom.json, .history.json, .changelog.json to avoid false-positive matches.
-            if [[ -z "$found_file" ]]; then
-                found_file=$(find "$lineage_dir" -maxdepth 1 \( \
-                    -name "${container}-${latest_version}.json" \
-                    -o -name "${container}-${latest_version}-*.json" \) \
-                    -not -name "*.sbom.json" \
-                    -not -name "*.history.json" \
-                    -not -name "*.changelog.json" \
-                    2>/dev/null | sort | head -1)
-            fi
-
-            if [[ -n "$found_file" ]]; then
-                echo "$found_file"
-                return
-            fi
-
-            # Per-tag resolution found nothing for this version — fall through to legacy.
-        fi
-    fi
-
-    # 2. Legacy: {container}.json — only used when no variants.yaml exists (versions-only
-    #    containers pre-variants, or containers not yet migrated) OR when the legacy rollup's
-    #    embedded .tag field matches the current default tag (i.e. it IS the latest build's output).
-    #    A stale legacy file whose .tag does NOT match is skipped to avoid shadowing newer per-tag files.
-    local lineage_file="$lineage_dir/${container}.json"
-    if [[ -f "$lineage_file" ]]; then
-        if [[ ! -f "$variants_file" ]]; then
-            # No variants.yaml at all → legacy file is the only source of truth
-            echo "$lineage_file"
-            return
-        fi
-        # variants.yaml exists but per-tag resolution above returned nothing.
-        # Only use the legacy rollup if its embedded .tag matches the latest version
-        # (i.e. it was written for the current build, not a stale prior-era rollup).
-        local legacy_tag
-        legacy_tag=$(jq -r '.tag // ""' "$lineage_file" 2>/dev/null) || legacy_tag=""
-        # Reuse latest_version (already resolved at the top of this function) rather
-        # than issuing a second yq parse of variants_file.
-        # Prefix match: lineage_file.tag may be "1.7.7-debian" while
-        # variants_file.versions[0].tag is the version component "1.7.7".
-        # Accept the legacy rollup when its tag equals latest_version OR
-        # when it starts with "$latest_version-" (version prefix, different variant suffix).
-        # This prevents false positives (11.0-alpine vs 1.0) while allowing
-        # multi-variant containers where the tag carries a distro suffix.
-        if [[ -n "$legacy_tag" && -n "$latest_version" && \
-              ( "$legacy_tag" == "$latest_version" || "$legacy_tag" == "${latest_version}-"* ) ]]; then
-            echo "$lineage_file"
-            return
-        fi
-    fi
-
-    true
-}
-
-# Resolve lineage file for a specific variant of a container
-# Primary: {container}-{tag}.json (e.g. postgres-18-alpine.json)
-# Fallback 1: {container}-{flavor}.json (legacy format, e.g. postgres-base.json)
-# Fallback 2: {container}.json (non-variant containers)
-resolve_variant_lineage_file() {
-    local container="$1"
-    local tag="$2"
-    local flavor="${3:-}"
-    local lineage_dir="$SCRIPT_DIR/.build-lineage"
-    # Primary: per-tag lineage file (new format)
-    local lineage_file="$lineage_dir/${container}-${tag}.json"
-    if [[ -f "$lineage_file" ]]; then
-        echo "$lineage_file"
-        return
-    fi
-    # Fallback 1: per-flavor lineage file (legacy format)
-    if [[ -n "$flavor" ]]; then
-        lineage_file="$lineage_dir/${container}-${flavor}.json"
-        if [[ -f "$lineage_file" ]]; then
-            echo "$lineage_file"
-            return
-        fi
-    fi
-    # Fallback 2: main container lineage
-    lineage_file="$lineage_dir/${container}.json"
-    if [[ -f "$lineage_file" ]]; then
-        echo "$lineage_file"
-    fi
-}
-
-# Get a field from the build lineage JSON for a container
-# Falls back to "unknown" if lineage data doesn't exist.
-# Fix E: sanitize-at-read — if the field value contains "${" (leaked build-arg placeholder
-# from pre-v2 lineage entries), treat it as empty ("") so the dashboard shows
-# "not available" rather than a literal unexpanded shell expression.
-get_build_lineage_field() {
-    local container="$1"
-    local field="$2"
-    local lineage_file
-    lineage_file=$(resolve_lineage_file "$container")
-    if [[ -n "$lineage_file" ]]; then
-        local _val
-        _val=$(jq -r ".[\"$field\"] // \"unknown\"" "$lineage_file" 2>/dev/null) || _val="unknown"
-        # Sanitize: leaked placeholder (e.g. "${OS_IMAGE_BASE}:${OS_IMAGE_TAG}") → empty
-        if [[ "$_val" == *"\${"* ]]; then
-            echo ""
-        else
-            echo "$_val"
-        fi
-    else
-        echo "unknown"
-    fi
-}
-
-# Get container-level build_args from lineage as JSON array [{name, value}, ...]
-# Falls back to config.yaml when lineage files are unavailable
-get_build_lineage_args_json() {
-    local container="$1"
-
-    # Try lineage file first
-    local lineage_file
-    lineage_file=$(resolve_lineage_file "$container")
-    if [[ -n "$lineage_file" ]]; then
-        local args
-        args=$(jq '.build_args // {}' "$lineage_file" 2>/dev/null)
-        if [[ "$args" != "{}" && -n "$args" ]]; then
-            echo "$args" | jq '[to_entries[] | {name: .key, value: (.value | tostring)}]'
-            return
-        fi
-    fi
-
-    # Fallback to config.yaml
-    local lines
-    lines=$(build_args_lines "$SCRIPT_DIR/$container")
-    if [[ -n "$lines" ]]; then
-        echo "$lines" | jq -R 'split("=") | {name: .[0], value: (.[1:] | join("="))}' | jq -s '.'
-        return
-    fi
-
-    echo "[]"
-}
-
 # Get build_args filtered for a specific variant as JSON array
 # Reads build_args_include from variants.yaml; if absent, includes all build_args
 # For containers with extensions (e.g. postgres), resolves extension versions from flavors
+# These are the values of the repository, used to select the monitored dependencies
+# of a variant. The page reads the arguments of an image in its build record.
 # Usage: get_variant_build_args_json <container> <variant_name> [version_tag]
 get_variant_build_args_json() {
     local container="$1"
@@ -298,7 +109,30 @@ is_skip_directory() {
        "$container" == "test-"* || "$container" == "scripts" ]]
 }
 
+# List what GHCR publishes for a container, and print its current version.
+# Returns 0 (with an empty line when no published version fits the pattern), 4
+# when GHCR says that it does not know the repository, and 1 when the list could
+# not be read.
+# Run from the directory of the container.
+read_current_version() {
+    local repository="$1" attempt version status
+    for attempt in 1 2 3; do
+        [[ "$attempt" -eq 1 ]] || sleep "$(( ${REGISTRY_RETRY_DELAY:-5} * (attempt - 1) ))"
+        status=0
+        version=$(get_current_published_version "$repository") || status=$?
+        # 1 is a list that was read and holds no matching version.
+        if [[ "$status" -eq 0 || "$status" -eq 1 ]]; then
+            printf '%s\n' "$version"
+            return 0
+        fi
+        ! ghcr_repository_refused "$repository" || return 4
+    done
+    return 1
+}
+
 # Get container versions
+# Returns 3 when the published versions could not be read, and 4 when GHCR does
+# not know the repository.
 get_container_versions() {
     local container=$1
 
@@ -310,11 +144,18 @@ get_container_versions() {
     local current_version latest_version comparison_outcome status_color status_text current_version_confirmed="false"
 
     local _t0_skopeo=${EPOCHREALTIME:-}
-    current_version=$(get_current_published_version "oorabona/$container")
+    local read_status=0
+    current_version=$(read_current_version "oorabona/$container") || read_status=$?
     log_latency "skopeo-list-tags oorabona/$container" "$_t0_skopeo" 60
     if [[ -n "$current_version" && "$current_version" != "unknown" ]]; then
         current_version_confirmed="true"
     fi
+
+    case "$read_status" in
+        0) ;;
+        4) popd >/dev/null 2>&1; return 4 ;;
+        *) popd >/dev/null 2>&1; return 3 ;;
+    esac
 
     latest_version=$(timeout 30 ./version.sh 2>/dev/null | head -1 | tr -d '\n' || echo "unknown")
 
@@ -399,146 +240,6 @@ yaml_escape() {
 # These functions build container data as JSON objects, eliminating the need
 # for manual YAML string construction. The JSON is converted to YAML via yq.
 
-# Resolve variant lineage data as JSON: {build_digest, base_image, oci_subject_digest}
-# Includes version mismatch check and fallback base_image derivation.
-# `oci_subject_digest` is propagated from the raw lineage file when present so
-# downstream attestation lookups can use the OCI digest (the value the
-# attestations API is keyed on) rather than the internal build-cache digest.
-resolve_variant_lineage_json() {
-    local container="$1" tag="$2" version="$3" fallback_base_image="${4:-unknown}" flavor="${5:-}"
-
-    local lineage_file build_digest="unknown" base_image="unknown" oci_subject_digest=""
-    lineage_file=$(resolve_variant_lineage_file "$container" "$tag" "$flavor")
-
-    if [[ -n "$lineage_file" ]]; then
-        build_digest=$(jq -r '.build_digest // "unknown"' "$lineage_file" 2>/dev/null || echo "unknown")
-        local _raw_base_image
-        _raw_base_image=$(jq -r '.base_image_ref // "unknown"' "$lineage_file" 2>/dev/null || echo "unknown")
-        # Sanitize-at-read: lineage files written before #530 may have leaked ${...}
-        # placeholders in base_image_ref. Sanitize only when the value actually
-        # contains an unresolved placeholder — the absence of lineage_schema_version
-        # is NOT a signal of corruption; v1 files can have concrete values.
-        if [[ "$_raw_base_image" == *"\${"* ]]; then
-            base_image="unknown"
-        else
-            base_image="$_raw_base_image"
-        fi
-        oci_subject_digest=$(jq -r '.oci_subject_digest // empty' "$lineage_file" 2>/dev/null || echo "")
-        # Version mismatch check: lineage file may be from a different version
-        if [[ "$base_image" != "unknown" ]]; then
-            local lineage_ver
-            lineage_ver=$(jq -r '.version // ""' "$lineage_file" 2>/dev/null || echo "")
-            # Compare major version: lineage may store a major-version tag
-            # (e.g., "18-alpine") while version is a full version (e.g.,
-            # "18.1-alpine"). Extract leading digits to compare.
-            local lineage_major="${lineage_ver%%[^0-9]*}"
-            local version_major="${version%%[^0-9]*}"
-            if [[ -n "$lineage_major" && -n "$version_major" && "$lineage_major" != "$version_major" ]]; then
-                base_image="${base_image%%:*}:${version}"
-                build_digest="unknown"
-                oci_subject_digest=""
-            fi
-        fi
-    else
-        # Derive base_image from fallback prefix + version
-        local prefix="${fallback_base_image%%:*}"
-        if [[ -n "$prefix" && "$prefix" != "unknown" ]]; then
-            base_image="${prefix}:${version}"
-        fi
-    fi
-
-    if [[ -n "$lineage_file" ]]; then
-        # Pass through ALL lineage fields (including #515 enrichment fields),
-        # overriding the 3 normalized fields with their resolved values.
-        # Without this pass-through, the synthesized JSON drops enrichment and
-        # the dashboard falls back to network for every variant.
-        BD="$build_digest" BI="$base_image" OCI="$oci_subject_digest" \
-            jq '. + {build_digest: env.BD, base_image: env.BI, oci_subject_digest: env.OCI}' "$lineage_file"
-    else
-        # No lineage file on disk: synthesize a minimal object so callers still
-        # get the 3 fields they expect (with normalized values).
-        BD="$build_digest" BI="$base_image" OCI="$oci_subject_digest" \
-            yq -n -o json '.build_digest = strenv(BD) | .base_image = strenv(BI) | .oci_subject_digest = strenv(OCI)'
-    fi
-}
-
-# --- SBOM data helpers ---
-
-# Read SBOM summary for a variant
-# Returns: JSON object or empty object
-get_sbom_summary() {
-    local container="$1" tag="$2"
-    local sbom_file="$SCRIPT_DIR/.build-lineage/${container}-${tag}.sbom.json"
-    if [[ -f "$sbom_file" ]]; then
-        local result
-        # shellcheck disable=SC2016  # $total/$ref are jq variables, not bash expansions
-        if ! result=$(timeout 60 jq '
-            .packages // [] |
-            length as $total |
-            [.[] |
-                (.externalRefs // [] | map(select(.referenceCategory == "PACKAGE-MANAGER")) | first // null) as $ref |
-                (if $ref then ($ref.referenceLocator // "" | ltrimstr("pkg:") | split("/")[0] // "other" | if . == "" then "other" else . end) else "other" end)
-            ] |
-            group_by(.) |
-            map({key: .[0], value: length}) |
-            from_entries |
-            . + {total: $total}
-        ' "$sbom_file" 2>/dev/null); then
-            echo "::warning::SBOM jq for ${container}:${tag} timed out/failed — empty" >&2
-            result="{}"
-        fi
-        echo "$result"
-    else
-        echo "{}"
-    fi
-}
-
-# Read SBOM packages grouped by type (for drill-down)
-# Returns: JSON object or empty object
-get_sbom_packages() {
-    local container="$1" tag="$2"
-    local sbom_file="$SCRIPT_DIR/.build-lineage/${container}-${tag}.sbom.json"
-    if [[ -f "$sbom_file" ]]; then
-        local result
-        if ! result=$(timeout 60 jq -r '
-            [.packages[]? | {type: (.externalRefs[]? | select(.referenceType == "purl") | .referenceLocator | split("/")[0] | ltrimstr("pkg:")), name: .name, version: .versionInfo}]
-            | group_by(.type)
-            | map({key: .[0].type, value: [.[] | {n: .name, v: .version}]})
-            | from_entries
-        ' "$sbom_file" 2>/dev/null); then
-            echo "::warning::SBOM jq for ${container}:${tag} timed out/failed — empty" >&2
-            result="{}"
-        fi
-        echo "$result"
-    else
-        echo "{}"
-    fi
-}
-
-# Read changelog for a variant
-# Returns: changelog JSON or empty object
-get_changelog() {
-    local container="$1" tag="$2"
-    local file="$SCRIPT_DIR/.build-lineage/${container}-${tag}.changelog.json"
-    if [[ -f "$file" ]]; then
-        jq '.' "$file" 2>/dev/null || echo "{}"
-    else
-        echo "{}"
-    fi
-}
-
-# Read build history for a variant
-# Returns: history JSON array or empty array
-get_build_history() {
-    local container="$1" tag="$2"
-    local file="$SCRIPT_DIR/.build-lineage/${container}-${tag}.history.json"
-    if [[ -f "$file" ]]; then
-        jq '.' "$file" 2>/dev/null || echo "[]"
-    else
-        echo "[]"
-    fi
-}
-
 # Return the JSON array of dependency names visible in the dashboard for a given container+flavor.
 #
 # Lifecycle-driven (AC-20): lifecycle: is the single source of truth.
@@ -617,340 +318,115 @@ variant_deps_for_flavor() {
         jq -Rs 'split("\n") | map(select(length > 0))'
 }
 
-# Build a single variant entry as JSON
-# Handles sizes, lineage, and build_args in one place (no duplication)
+# Print the Trivy summary of a tag, or the explicit unavailable state.
+trivy_summary_for_tag() {
+    local category summary
+    category=$(build_trivy_category "$1" "$2" "linux/amd64")
+    if ! summary=$(get_trivy_summary "$category"); then
+        log_warning "Trivy summary unavailable for category $category: get_trivy_summary failed; publishing unavailable evidence"
+        summary="$_TRIVY_EMPTY"
+    elif ! printf '%s\n' "$summary" | jq -e "$(trivy_summary_jq)"'trivy_summary_valid' >/dev/null 2>&1; then
+        log_warning "Trivy summary unavailable for category $category: invalid helper result; publishing unavailable evidence"
+        summary="$_TRIVY_EMPTY"
+    fi
+    printf '%s\n' "$summary"
+}
+
+# List the tags that the site shows for a container: those of the versions and
+# variants that the repository declares, and the current version. Fails when the
+# declaration cannot be read.
+# Usage: container_site_tags <container_dir> <current_version or empty>
+container_site_tags() {
+    local container_dir="$1" current_version="$2" declared="" variant
+    local variants_file="$1/variants.yaml"
+    local -a cells=()
+    if has_variants "$container_dir"; then
+        # A line for each version: its tag, then the names of its variants.
+        # Without versions, the variants are those of the current version.
+        # shellcheck disable=SC2016
+        declared=$(CURRENT="$current_version" yq -r '
+            with(select(tag != "!!map"); error("not a map"))
+            | with(.versions | select(tag != "!!null" and tag != "!!seq"); error("versions is not a list"))
+            | with(.versions[] | select(tag != "!!map"); error("a version is not a map"))
+            | with((.versions[].variants, .variants) | select(tag != "!!null" and tag != "!!seq"); error("variants is not a list"))
+            | with((.versions[].variants[], .variants[]) | select(tag != "!!map"); error("a variant is not a map"))
+            | ((.versions[] | [.tag] + [.variants[].name]),
+               (select((.versions | length) == 0 and strenv(CURRENT) != "") | [strenv(CURRENT)] + [.variants[].name]))
+            | @tsv' "$variants_file" 2>/dev/null) || {
+            log_error "$variants_file cannot be read"
+            return 1
+        }
+    fi
+    {
+        while IFS=$'\t' read -r -a cells; do
+            [[ -n "${cells[0]:-}" ]] || continue
+            [[ "${#cells[@]}" -gt 1 ]] || cells+=("")
+            for variant in "${cells[@]:1}"; do
+                variant_image_tag "${cells[0]}" "$variant" "$container_dir"
+            done
+        done <<< "$declared"
+        [[ -z "$current_version" ]] || printf '%s\n' "$current_version"
+    } | sort -u
+}
+
+# Build a single variant entry as JSON. What describes the image comes from the
+# registry (published_fields); the rest is the configuration of the repository.
 collect_variant_json() {
-    local container="$1" container_dir="$2" variant_name="$3"
-    local version="$4" fallback_base_image="$5"
-    local is_versioned="${6:-false}" current_version_confirmed="${7:-false}"
+    local container="$1" container_dir="$2" variant_name="$3" version="$4"
+    local is_versioned="${5:-false}"
 
-    local variant_tag variant_desc is_default
+    # The properties of a variant that belongs to a version are read in it.
+    local -a in_version=()
+    [[ "$is_versioned" != "true" ]] || in_version=("$version")
+
+    local variant_tag variant_desc is_default flavor
     variant_tag=$(variant_image_tag "$version" "$variant_name" "$container_dir")
-    if [[ "$is_versioned" == "true" ]]; then
-        variant_desc=$(variant_property "$container_dir" "$variant_name" "description" "$version")
-        is_default=$(variant_property "$container_dir" "$variant_name" "default" "$version")
-    else
-        variant_desc=$(variant_property "$container_dir" "$variant_name" "description")
-        is_default=$(variant_property "$container_dir" "$variant_name" "default")
-    fi
-    [[ "$is_default" != "true" ]] && is_default="false"
-
-    # Lineage (build_digest + base_image with version mismatch check + #515 enrichment fields)
-    # Use variant_tag for lineage file lookup, version for mismatch check
-    # (not the container's latest published version, which may differ from
-    # this variant's PG major version).
-    # Resolved EARLY so the lineage-first reads below can consume it; resolve
-    # is cheap (file read + jq) and idempotent under repeated calls.
-    local flavor
-    if [[ "$is_versioned" == "true" ]]; then
-        flavor=$(variant_property "$container_dir" "$variant_name" "flavor" "$version")
-    else
-        flavor=$(variant_property "$container_dir" "$variant_name" "flavor")
-    fi
-    local lineage_json
-    lineage_json=$(resolve_variant_lineage_json "$container" "$variant_tag" "$version" "$fallback_base_image" "$flavor")
-
-    # Sizes — prefer lineage (post-#515 enriched fields), fall back to network
-    local size_amd64="" size_arm64=""
-    if [[ "$current_version_confirmed" == "true" ]]; then
-        local lineage_size_amd64 lineage_size_arm64
-        lineage_size_amd64=$(echo "$lineage_json" | jq -r '.size_amd64_bytes // empty' 2>/dev/null) || lineage_size_amd64=""
-        lineage_size_arm64=$(echo "$lineage_json" | jq -r '.size_arm64_bytes // empty' 2>/dev/null) || lineage_size_arm64=""
-        if [[ -n "$lineage_size_amd64" && "$lineage_size_amd64" =~ ^[0-9]+$ ]]; then
-            size_amd64=$(awk -v b="$lineage_size_amd64" 'BEGIN{printf "%.1fMB", b/1048576}')
-        fi
-        if [[ -n "$lineage_size_arm64" && "$lineage_size_arm64" =~ ^[0-9]+$ ]]; then
-            size_arm64=$(awk -v b="$lineage_size_arm64" 'BEGIN{printf "%.1fMB", b/1048576}')
-        fi
-        # Fallback: network call if neither size found in lineage
-        if [[ -z "$size_amd64" && -z "$size_arm64" ]]; then
-            local sizes_raw
-            sizes_raw=$(get_ghcr_sizes "oorabona/$container" "$variant_tag" 2>/dev/null) || true
-            if [[ -n "$sizes_raw" ]]; then
-                size_amd64=$(echo "$sizes_raw" | grep -oP 'amd64:\K[0-9.]+MB' || echo "")
-                size_arm64=$(echo "$sizes_raw" | grep -oP 'arm64:\K[0-9.]+MB' || echo "")
-            fi
-        fi
-    fi
-
-    # Build args
-    local build_args_json
-    if [[ "$is_versioned" == "true" ]]; then
-        build_args_json=$(get_variant_build_args_json "$container" "$variant_name" "$version")
-    else
-        build_args_json=$(get_variant_build_args_json "$container" "$variant_name")
-    fi
-    [[ -z "$build_args_json" ]] && build_args_json="[]"
-
-    # SBOM data (package summary, packages detail, changelog, build history)
-    local sbom_tag="$variant_tag"
-    local sbom_summary sbom_packages changelog build_history
-    sbom_summary=$(get_sbom_summary "$container" "$sbom_tag")
-    sbom_packages=$(get_sbom_packages "$container" "$sbom_tag")
-    changelog=$(get_changelog "$container" "$sbom_tag")
-    build_history=$(get_build_history "$container" "$sbom_tag")
-    [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-        echo "[debug] sbom_summary for $container-$sbom_tag = ${sbom_summary:0:60}…" >&2
-    [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-        echo "[debug] changelog for $container-$sbom_tag = ${changelog:0:60}…" >&2
-    [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-        echo "[debug] build_history for $container-$sbom_tag = ${build_history:0:60}…" >&2
-
-    # Attestation — prefer lineage (post-#515 enriched fields), fall back to gh api.
-    # Lineage-enriched path: enrich-lineage.sh stored attestation_id + attestation_url
-    # at build time. Dashboard reads those directly, eliminating the per-variant gh api
-    # call that caused 20-29 min hangs on Windows variants.
-    local attestation_id="" attestation_url=""
-    attestation_id=$(echo "$lineage_json" | jq -r '.attestation_id // empty' 2>/dev/null) || attestation_id=""
-    attestation_url=$(echo "$lineage_json" | jq -r '.attestation_url // empty' 2>/dev/null) || attestation_url=""
-
-    if [[ -z "$attestation_id" ]]; then
-        # Fallback: network lookup for pre-#515 lineage files without enriched attestation.
-        # Prefer oci_subject_digest; fall back to build_digest for older lineage files.
-        local subject_digest
-        subject_digest=$(echo "$lineage_json" | jq -r '.oci_subject_digest // empty')
-        if [[ -z "$subject_digest" ]]; then
-            subject_digest=$(echo "$lineage_json" | jq -r '.build_digest // "unknown"')
-            [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-                echo "[debug] using fallback build_digest=$subject_digest (oci_subject_digest empty) for $container-$sbom_tag" >&2
-        fi
-        [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-            echo "[debug] subject_digest for $container-$sbom_tag = ${subject_digest:0:60}…" >&2
-        local _t0_att=${EPOCHREALTIME:-}
-        if [[ -n "$subject_digest" && "$subject_digest" != "unknown" ]] \
-            && attestation_id=$(get_attestation_id "$subject_digest"); then
-            attestation_url=$(get_attestation_url "$attestation_id")
-        fi
-        log_latency "gh-attestation" "$_t0_att" 20
-    fi
-
-    [[ -n "${DASHBOARD_TRACE:-}" ]] && printf '[trace] %s pre-trivy %s:%s\n' "$(date -Iseconds)" "$container" "$variant_tag" >&2
-
-    # Trivy: collect vulnerability summary for the primary platform (linux/amd64)
-    local trivy_category trivy_summary
-    trivy_category=$(build_trivy_category "$container" "$variant_tag" "linux/amd64")
-    if ! trivy_summary=$(get_trivy_summary "$trivy_category"); then
-        log_warning "Trivy summary unavailable for category $trivy_category: get_trivy_summary failed; publishing unavailable evidence"
-        trivy_summary="$_TRIVY_EMPTY"
-    elif ! printf '%s\n' "$trivy_summary" | jq -e "$(trivy_summary_jq)"'trivy_summary_valid' >/dev/null 2>&1; then
-        log_warning "Trivy summary unavailable for category $trivy_category: invalid helper result; publishing unavailable evidence"
-        trivy_summary="$_TRIVY_EMPTY"
-    fi
-    [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-        echo "[debug] trivy_summary for $container-$variant_tag = ${trivy_summary:0:60}…" >&2
-    [[ -n "${DASHBOARD_TRACE:-}" ]] && printf '[trace] %s post-trivy %s:%s\n' "$(date -Iseconds)" "$container" "$variant_tag" >&2
-
-    # Multi-arch platform list + manifest digests.  Fallback lineage is useful
-    # metadata, but is never evidence for this tag.  Only an exact-tag lineage
-    # file whose own identity agrees may supply cached manifest evidence; the
-    # live lookup remains behind confirmed container publication evidence.
-    local multi_arch_platforms_json="[]"
-    local multi_arch_digests_json
-    multi_arch_digests_json='{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-    local publication_observation_json="null"
-    local exact_lineage_file="$SCRIPT_DIR/.build-lineage/${container}-${variant_tag}.json"
-    local exact_lineage_json="" exact_lineage_platforms=""
-    local exact_lineage_index_digest="" exact_lineage_amd64="" exact_lineage_arm64=""
-    if [[ -f "$exact_lineage_file" ]]; then
-        exact_lineage_json=$(jq -c --arg container "$container" --arg tag "$variant_tag" \
-            'select(.container == $container and .tag == $tag)' "$exact_lineage_file" 2>/dev/null) || exact_lineage_json=""
-    fi
-    if [[ -n "$exact_lineage_json" ]]; then
-        exact_lineage_platforms=$(jq -c '.multi_arch_platforms // empty | select(type == "array")' \
-            <<<"$exact_lineage_json" 2>/dev/null) || exact_lineage_platforms=""
-        exact_lineage_index_digest=$(jq -r '.multi_arch_index_digest // empty' <<<"$exact_lineage_json" 2>/dev/null) || exact_lineage_index_digest=""
-        exact_lineage_amd64=$(jq -r '.manifest_digest_amd64 // empty' <<<"$exact_lineage_json" 2>/dev/null) || exact_lineage_amd64=""
-        exact_lineage_arm64=$(jq -r '.manifest_digest_arm64 // empty' <<<"$exact_lineage_json" 2>/dev/null) || exact_lineage_arm64=""
-
-        [[ "$exact_lineage_index_digest" =~ ^sha256:[a-f0-9]{64}$ ]] || exact_lineage_index_digest=""
-        [[ "$exact_lineage_amd64" =~ ^sha256:[a-f0-9]{64}$ ]] || exact_lineage_amd64=""
-        [[ "$exact_lineage_arm64" =~ ^sha256:[a-f0-9]{64}$ ]] || exact_lineage_arm64=""
-        if [[ -n "$exact_lineage_platforms" && "$exact_lineage_platforms" != "[]" ]]; then
-            multi_arch_platforms_json="$exact_lineage_platforms"
-        fi
-        if [[ -n "$exact_lineage_index_digest" || -n "$exact_lineage_amd64" || -n "$exact_lineage_arm64" ]]; then
-            multi_arch_digests_json=$(jq -nc \
-                --arg idx "$exact_lineage_index_digest" --arg amd "$exact_lineage_amd64" --arg arm "$exact_lineage_arm64" \
-                '{index_digest: (if $idx == "" then null else $idx end), manifest_digest_amd64: (if $amd == "" then null else $amd end), manifest_digest_arm64: (if $arm == "" then null else $arm end)}') || true
-        fi
-        if [[ -n "$exact_lineage_index_digest" ]]; then
-            publication_observation_json=$(jq -nc \
-                --arg repository "oorabona/$container" --arg tag "$variant_tag" --arg digest "$exact_lineage_index_digest" \
-                '{registry: "ghcr.io", repository: $repository, tag: $tag, source: "exact_lineage_manifest", index_digest: $digest}')
-        fi
-    fi
-
-    if [[ "$current_version_confirmed" == "true" ]]; then
-        # Complete absent metadata only when exact lineage supplied none.  The
-        # exact request below separately acquires publication evidence.
-        local metadata_completion_needed=false
-        if [[ "$multi_arch_platforms_json" == "[]" && -z "$exact_lineage_index_digest" && -z "$exact_lineage_amd64" && -z "$exact_lineage_arm64" ]]; then
-            metadata_completion_needed=true
-            local raw_sizes arch_list=""
-            local _t0_ghcr=${EPOCHREALTIME:-}
-            raw_sizes=$(ghcr_get_manifest_sizes "oorabona/$container" "$variant_tag" 2>/dev/null) || true
-            log_latency "ghcr-index oorabona/${container}:${variant_tag}" "$_t0_ghcr" 30
-            if [[ -n "$raw_sizes" ]]; then
-                arch_list=$(echo "$raw_sizes" | awk -F: '{print $1}' | \
-                    jq -R . | jq -s '.')
-            fi
-            [[ -n "$arch_list" && "$arch_list" != "[]" ]] && multi_arch_platforms_json="$arch_list"
-        fi
-
-        if [[ "$metadata_completion_needed" == "true" || "$publication_observation_json" == "null" ]]; then
-            local _t0_ghcr_ma=${EPOCHREALTIME:-}
-            local live_multi_arch_digests_json
-            live_multi_arch_digests_json=$(ghcr_get_multi_arch_digests "oorabona/$container" "$variant_tag" 2>/dev/null) || true
-            log_latency "ghcr-index oorabona/${container}:${variant_tag} (multi-arch)" "$_t0_ghcr_ma" 30
-            [[ -z "$live_multi_arch_digests_json" ]] && \
-                live_multi_arch_digests_json='{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-            live_multi_arch_digests_json=$(jq -c '
-                .index_digest = (if (.index_digest | type) == "string" and (.index_digest | test("^sha256:[a-f0-9]{64}$")) then .index_digest else null end)
-                | .manifest_digest_amd64 = (if (.manifest_digest_amd64 | type) == "string" and (.manifest_digest_amd64 | test("^sha256:[a-f0-9]{64}$")) then .manifest_digest_amd64 else null end)
-                | .manifest_digest_arm64 = (if (.manifest_digest_arm64 | type) == "string" and (.manifest_digest_arm64 | test("^sha256:[a-f0-9]{64}$")) then .manifest_digest_arm64 else null end)' \
-                <<<"$live_multi_arch_digests_json") || live_multi_arch_digests_json='{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-            if [[ "$metadata_completion_needed" == "true" ]]; then
-                multi_arch_digests_json="$live_multi_arch_digests_json"
-            fi
-
-            # Evidence requires an exact lookup for this variant whenever exact
-            # lineage could not provide a valid index digest. Its result stays
-            # separate so a failed lookup cannot replace cached metadata.
-            local live_index_digest
-            live_index_digest=$(jq -r '.index_digest // empty' <<<"$live_multi_arch_digests_json" 2>/dev/null) || live_index_digest=""
-            if [[ "$live_index_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-                publication_observation_json=$(jq -nc \
-                    --arg repository "oorabona/$container" --arg tag "$variant_tag" --arg digest "$live_index_digest" \
-                    '{registry: "ghcr.io", repository: $repository, tag: $tag, source: "registry_manifest_lookup", index_digest: $digest}')
-            fi
-        fi
-    fi
-    [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-        echo "[debug] multi_arch_digests for $container-$variant_tag = ${multi_arch_digests_json:0:120}…" >&2
-    [[ -n "${DASHBOARD_TRACE:-}" ]] && printf '[trace] %s post-platforms %s:%s\n' "$(date -Iseconds)" "$container" "$variant_tag" >&2
+    variant_desc=$(variant_property "$container_dir" "$variant_name" "description" "${in_version[@]}")
+    is_default=$(variant_property "$container_dir" "$variant_name" "default" "${in_version[@]}")
+    flavor=$(variant_property "$container_dir" "$variant_name" "flavor" "${in_version[@]}")
+    [[ "$is_default" == "true" ]] || is_default="false"
 
     # Postgres-specific: extensions and when_to_use from flavor file and variants.yaml
     local extensions_json="null" when_to_use=""
     if [[ "$container" == "postgres" && -n "$flavor" && "$flavor" != "null" ]]; then
         extensions_json=$(get_flavor_extensions_yaml "$flavor")
-        if [[ "$is_versioned" == "true" ]]; then
-            when_to_use=$(variant_property "$container_dir" "$variant_name" "when_to_use" "$version")
-        else
-            when_to_use=$(variant_property "$container_dir" "$variant_name" "when_to_use")
-        fi
+        when_to_use=$(variant_property "$container_dir" "$variant_name" "when_to_use" "${in_version[@]}")
     fi
+    [[ -n "$extensions_json" ]] || extensions_json="null"
 
     # Variant-level monitored dependency names.
     # For postgres: intersection of flavor extensions with container-wide monitored deps
     #   (done inside variant_deps_for_flavor).
-    # For all others: intersect container-wide monitored dep names with THIS variant's
-    #   build_args names so that per-variant build_args_include filters take effect
-    #   (e.g. terraform base vs full have different cloud CLI sets).
-    # Postgres is excluded from the build_args intersection because its build_args
-    #   only carry BASE_IMAGE — not extension names — so the intersection would
-    #   zero out the legitimate flavor-based list.
-    local variant_deps_json
+    # For all others: intersect container-wide monitored dep names with the names of
+    #   the build arguments that the repository declares for this variant, so that
+    #   build_args_include filters take effect (e.g. terraform base vs full).
+    local variant_deps_json declared_args_json
     variant_deps_json=$(variant_deps_for_flavor "$container" "$flavor")
-    [[ -z "$variant_deps_json" ]] && variant_deps_json="[]"
+    [[ -n "$variant_deps_json" ]] || variant_deps_json="[]"
     if [[ "$container" != "postgres" ]]; then
-        local _ba_names_json
-        _ba_names_json=$(echo "$build_args_json" | jq '[.[] | .name]' 2>/dev/null) || _ba_names_json="[]"
-        [[ -z "$_ba_names_json" ]] && _ba_names_json="[]"
+        declared_args_json=$(get_variant_build_args_json "$container" "$variant_name" "${in_version[@]}")
         variant_deps_json=$(jq -n \
             --argjson vd "$variant_deps_json" \
-            --argjson ba "$_ba_names_json" \
-            '$vd | map(select(. as $n | $ba | index($n) != null))')
+            --argjson ba "${declared_args_json:-[]}" \
+            '($ba | map(.name)) as $names | $vd | map(select(. as $n | $names | index($n) != null))')
     fi
 
-    # --- jq -s stream-shift guard (Option A) -------------------------------
-    # `jq -s` silently DROPS empty-string stream elements. If ANY of the 9
-    # values below is empty, the slurp array collapses and positional
-    # indices (.[0]..[8]) shift, corrupting the per-variant record (observed:
-    # terraform Provenance digest rows rendered empty — the multi_arch_digests
-    # object landed in the multi_arch_platforms slot). Normalize every input
-    # to its valid-JSON fallback so the stream always has exactly 9 elements.
-    # A fired guard is logged to stderr (rare = upstream producer broke).
-    _slurp_guard() {  # $1=slot name  $2=fallback ; operates on named var via $1
-        local _name="$1" _fallback="$2"
-        local _val="${!_name}"
-        # Empty OR whitespace-only check. Avoid `${_val//[[:space:]]/}` — that
-        # global parameter expansion allocates a stripped COPY of the entire
-        # value, which is O(n) but with a large constant; on a 50-100MB SBOM
-        # packages payload (Windows-dev variants), it costs 5-10 minutes per
-        # call × 9 slurp_guards per variant × 3 variants ≈ the entire #515
-        # dashboard step. The regex below short-circuits on the first
-        # non-whitespace character, so non-empty values return in microseconds.
-        if [[ -z "$_val" || "$_val" =~ ^[[:space:]]+$ ]]; then
-            printf 'WARN: collect_variant_json slurp guard fired: empty %s for %s:%s — substituted fallback\n' \
-                "$_name" "$container" "$variant_tag" >&2
-            printf -v "$_name" '%s' "$_fallback"
-        fi
-    }
-    [[ -n "${DASHBOARD_TRACE:-}" ]] && printf '[trace] %s pre-slurp %s:%s\n' "$(date -Iseconds)" "$container" "$variant_tag" >&2
-
-    _slurp_guard lineage_json '{"build_digest":"unknown","base_image":"unknown","oci_subject_digest":""}'
-    _slurp_guard build_args_json '[]'
-    _slurp_guard sbom_summary '{}'
-    _slurp_guard sbom_packages '{}'
-    _slurp_guard changelog '{}'
-    _slurp_guard build_history '[]'
-    _slurp_guard trivy_summary '{}'
-    _slurp_guard multi_arch_platforms_json '[]'
-    _slurp_guard multi_arch_digests_json '{"index_digest":null,"manifest_digest_amd64":null,"manifest_digest_arm64":null}'
-    # ----------------------------------------------------------------------
-
-    # Assemble JSON — pipe large data via stdin to avoid ARG_MAX limits
-    # (SBOM packages can be very large for containers with many dependencies)
-    printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s' \
-        "$lineage_json" "$build_args_json" \
-        "$sbom_summary" "$sbom_packages" \
-        "$changelog" "$build_history" \
-        "$trivy_summary" "$multi_arch_platforms_json" \
-        "$multi_arch_digests_json" | \
-    jq -s \
+    # The package list can be large: it is piped, never passed as an argument.
+    local trivy_summary fields
+    trivy_summary=$(trivy_summary_for_tag "$container" "$variant_tag")
+    fields=$(published_fields "$PUBLISHED_DIR" "$container" "$variant_tag") || return 1
+    printf '%s\n%s\n' "$fields" "$trivy_summary" | jq -s \
         --arg name "$variant_name" \
         --arg tag "$variant_tag" \
         --arg desc "$variant_desc" \
         --argjson is_default "$is_default" \
-        --arg size_amd64 "$size_amd64" \
-        --arg size_arm64 "$size_arm64" \
-        --arg attestation_id "$attestation_id" \
-        --arg attestation_url "$attestation_url" \
         --argjson extensions "$extensions_json" \
         --arg when_to_use "$when_to_use" \
-        --argjson variant_deps "$variant_deps_json" \
-        --argjson publication_observation "$publication_observation_json" \
-        "$(trivy_summary_jq)"'
-        .[0] as $lineage |
-        .[1] as $build_args |
-        .[2] as $sbom_summary |
-        .[3] as $sbom_packages |
-        .[4] as $changelog |
-        .[5] as $build_history |
-        .[6] as $trivy_summary |
-        .[7] as $multi_arch_platforms |
-        .[8] as $multi_arch_digests |
-        {
-            name: $name, tag: $tag, description: $desc,
-            is_default: $is_default,
-            size_amd64: $size_amd64, size_arm64: $size_arm64,
-            build_digest: $lineage.build_digest,
-            base_image: $lineage.base_image,
-            variant_deps: $variant_deps
-        }
-        + (if ($multi_arch_platforms | length) > 0 then {multi_arch_platforms: $multi_arch_platforms} else {} end)
-        + (if $multi_arch_digests.index_digest != null then {multi_arch_index_digest: $multi_arch_digests.index_digest} else {} end)
-        + (if $publication_observation != null then {publication_observation: $publication_observation} else {} end)
-        + (if $multi_arch_digests.manifest_digest_amd64 != null then {manifest_digest_amd64: $multi_arch_digests.manifest_digest_amd64} else {} end)
-        + (if $multi_arch_digests.manifest_digest_arm64 != null then {manifest_digest_arm64: $multi_arch_digests.manifest_digest_arm64} else {} end)
-        + (if ($attestation_id | length) > 0 then {attestation_id: $attestation_id, attestation_url: $attestation_url} else {} end)
-        + (if ($lineage.built_at // "" | length) > 0 then {last_build_iso: $lineage.built_at} else {} end)
-        + (if ($build_args | length) > 0 then {build_args: $build_args} else {} end)
-        + (if ($sbom_summary | keys | length) > 0 then {sbom_summary: $sbom_summary} else {} end)
-        + (if ($sbom_packages | keys | length) > 0 then {sbom_packages: $sbom_packages} else {} end)
-        + (if ($changelog | keys | length) > 0 then {changelog: $changelog} else {} end)
-        + (if ($build_history | length) > 0 then {build_history: $build_history} else {} end)
-        + (if ($trivy_summary | trivy_summary_valid) then {trivy_summary: $trivy_summary} else {} end)
+        --argjson variant_deps "$variant_deps_json" '
+        {name: $name, tag: $tag, description: $desc, is_default: $is_default,
+         variant_deps: $variant_deps}
+        + .[0]
+        + {trivy_summary: .[1]}
         + (if ($extensions | type) == "array" and ($extensions | length) > 0 then {extensions: $extensions} else {} end)
         + (if ($when_to_use | length) > 0 then {when_to_use: $when_to_use} else {} end)'
 }
@@ -958,75 +434,32 @@ collect_variant_json() {
 # Build the variants structure for a container as JSON
 # Handles both multi-version (postgres) and single-version (terraform) layouts
 collect_variants_json() {
-    local container="$1" container_dir="$2" current_version="$3" base_image="$4"
-    local current_version_confirmed="${5:-false}"
+    local container="$1" container_dir="$2" current_version="$3"
+    local ver_tag variant_name base_tag var_json
 
-    local ver_count
-    ver_count=$(version_count "$container_dir")
-
-    if [[ "$ver_count" -gt 0 ]]; then
+    if [[ "$(version_count "$container_dir")" -gt 0 ]]; then
         # Multi-version: {has_variants: true, versions: [{tag, base_tag, variants: [...]}]}
-        local versions_json="[]"
         while IFS= read -r ver_tag; do
-            [[ -z "$ver_tag" ]] && continue
-            local base_tag
+            [[ -n "$ver_tag" ]] || continue
+            local -a names=()
+            mapfile -t names < <(list_variants "$container_dir" "$ver_tag" | sed '/^$/d')
+            # A version without variants (sslh, jekyll, openvpn) is shown as its
+            # only variant, without a name.
+            [[ "${#names[@]}" -gt 0 ]] || names=("")
             base_tag=$(variant_image_tag "$ver_tag" "base" "$container_dir")
-
-            local variants_arr="[]"
-            while IFS= read -r variant_name; do
-                [[ -z "$variant_name" ]] && continue
-                local var_json
-                var_json=$(collect_variant_json "$container" "$container_dir" "$variant_name" \
-                    "$ver_tag" "$base_image" "true" "$current_version_confirmed")
-                variants_arr=$(printf '%s\n%s' "$variants_arr" "$var_json" | jq -s '.[0] + [.[1]]')
-            done < <(list_variants "$container_dir" "$ver_tag")
-
-            # Versions-only container (no per-version variants array, e.g. sslh,
-            # jekyll, openvpn): synthesize a single canonical variant from the
-            # version itself so trust-strip plumbing in container-card.html
-            # (which dereferences default_variant.trivy_summary etc.) has data
-            # to read. Without this, default_variant falls back to `include`
-            # and the trust strip silently shows no badges. Affects ~70% of
-            # the catalog. The synthetic variant has empty `name`; the Liquid
-            # template hides the visible `:name` label when name is empty.
-            #
-            # Gate strictly on exact-tag lineage existence — `resolve_variant_lineage_file`
-            # falls back to the legacy single-file format when per-tag lineage
-            # is missing, which would surface a stale digest/attestation from
-            # a different version's build (e.g. v2.3.0 fallback bleeding into
-            # v2.3.1's trust strip). We'd rather show no badge than the wrong
-            # one. Older retained versions without a recent build will have
-            # empty trust strips until rebuilt — acceptable degradation.
-            if [[ "$variants_arr" == "[]" ]] \
-                && [[ -f "$SCRIPT_DIR/.build-lineage/${container}-${ver_tag}.json" ]]; then
-                local var_json
-                var_json=$(collect_variant_json "$container" "$container_dir" "" \
-                    "$ver_tag" "$base_image" "true" "$current_version_confirmed")
-                variants_arr=$(printf '%s\n%s' "[]" "$var_json" | jq -s '.[0] + [.[1]]')
-            fi
-
-            local ver_json
-            ver_json=$(printf '%s' "$variants_arr" | jq \
-                --arg tag "$ver_tag" --arg base_tag "$base_tag" \
-                '{tag: $tag, base_tag: $base_tag, variants: .}')
-            versions_json=$(printf '%s\n%s' "$versions_json" "$ver_json" | jq -s '.[0] + [.[1]]')
-        done < <(list_versions "$container_dir")
-
-        printf '%s' "$versions_json" | jq \
-            '{has_variants: true, versions: .}'
+            for variant_name in "${names[@]}"; do
+                var_json=$(collect_variant_json "$container" "$container_dir" "$variant_name" "$ver_tag" true) || return 1
+                printf '%s\n' "$var_json"
+            done | jq -s --arg tag "$ver_tag" --arg base_tag "$base_tag" \
+                '{tag: $tag, base_tag: $base_tag, variants: .}' || return 1
+        done < <(list_versions "$container_dir") | jq -s '{has_variants: true, versions: .}'
     else
         # Single-version: {has_variants: true, variants: [...]}
-        local variants_arr="[]"
         while IFS= read -r variant_name; do
-            [[ -z "$variant_name" ]] && continue
-            local var_json
-            var_json=$(collect_variant_json "$container" "$container_dir" "$variant_name" \
-                "$current_version" "$base_image" "false" "$current_version_confirmed")
-            variants_arr=$(printf '%s\n%s' "$variants_arr" "$var_json" | jq -s '.[0] + [.[1]]')
-        done < <(list_variants "$container_dir")
-
-        printf '%s' "$variants_arr" | jq \
-            '{has_variants: true, variants: .}'
+            [[ -n "$variant_name" ]] || continue
+            var_json=$(collect_variant_json "$container" "$container_dir" "$variant_name" "$current_version" false) || return 1
+            printf '%s\n' "$var_json"
+        done < <(list_variants "$container_dir") | jq -s '{has_variants: true, variants: .}'
     fi
 }
 
@@ -1298,31 +731,6 @@ get_dockerhub_pull_trend() {
     jq -c --arg container "$container" '.[$container] // []' <<< "$trends"
 }
 
-# Get GHCR image sizes formatted for dashboard (MB suffix)
-# Usage: get_ghcr_sizes <image> [tag]
-# Output: "amd64:84.0MB arm64:81.5MB"
-get_ghcr_sizes() {
-    local image=${1#ghcr.io/}
-    local tag=${2:-latest}
-    local sizes_output=""
-
-    local _t0_ghcr_sz=${EPOCHREALTIME:-}
-    local raw_sizes
-    raw_sizes=$(ghcr_get_manifest_sizes "$image" "$tag") || { log_latency "ghcr-index ${image}:${tag}" "$_t0_ghcr_sz" 30; return 1; }
-    log_latency "ghcr-index ${image}:${tag}" "$_t0_ghcr_sz" 30
-
-    while IFS=':' read -r arch bytes; do
-        [[ -z "$arch" || -z "$bytes" ]] && continue
-        if [[ "$bytes" -gt 0 ]] 2>/dev/null; then
-            local size_mb
-            size_mb=$(echo "scale=1; $bytes/1048576" | bc)
-            sizes_output+="${arch}:${size_mb}MB "
-        fi
-    done <<< "$raw_sizes"
-
-    echo "${sizes_output% }"
-}
-
 # --- GitHub API helper ---
 
 # Fetch from GitHub API with gh CLI (authenticated) or curl fallback
@@ -1401,7 +809,7 @@ populate_container_build_status_cache() {
     runs_json=$(github_api_get "repos/oorabona/docker-containers/actions/workflows/auto-build.yaml/runs?per_page=5&status=completed" 15 || true)
 
     if [[ -z "$runs_json" ]] || ! echo "$runs_json" | jq -e '.workflow_runs[0]' >/dev/null 2>&1; then
-        log_warning "Could not fetch workflow runs, using lineage-based status"
+        log_warning "Could not fetch workflow runs; the build status of each container is unknown"
         CONTAINER_BUILD_STATUS_CACHE="{}"
         return
     fi
@@ -1626,6 +1034,19 @@ generate_data() {
     populate_container_build_status_cache
     load_dockerhub_pull_trends >/dev/null
 
+    # What GHCR serves is read into this directory, each tag once.
+    PUBLISHED_DIR=$(mktemp -d "${TMPDIR:-/tmp}/published-images.XXXXXX")
+    # The indexes of package repositories serve every image of this generation.
+    export DEPENDENCY_FRESHNESS_DOWNLOAD_CACHE_DIR="$PUBLISHED_DIR/downloads"
+    local image_history="$PUBLISHED_DIR/online-history.json" has_image_history=true history_status=0
+    load_image_history "$image_history" || history_status=$?
+    case "$history_status" in
+        0) ;;
+        4) has_image_history=false
+           log_warning "The online site has no image history; it starts with the images served now" ;;
+        *) return 1 ;;
+    esac
+
     local total=0 up_to_date=0 updates_available=0
     local all_containers_json="[]"
 
@@ -1647,10 +1068,28 @@ generate_data() {
 
         log_info "Processing $container..."
 
-        local version_info
-        if ! version_info=$(get_container_versions "$container"); then
-            log_warning "Version probe failed for $container; using its returned indeterminate record"
-        fi
+        local version_info version_status=0 never_published=false
+        version_info=$(get_container_versions "$container") || version_status=$?
+        case "$version_status" in
+            0) ;;
+            3)
+                log_error "$container: the list of published versions could not be read from GHCR"
+                return 1
+                ;;
+            4)
+                # A new container has no repository yet. The same answer for a known
+                # one, or when nothing says which are known, is a failure.
+                if [[ "$has_image_history" != true ]] \
+                    || ! jq -e --arg prefix "$container:" 'any(.tags | keys[]; startswith($prefix)) | not' \
+                        "$image_history" >/dev/null; then
+                    log_error "$container: GHCR refuses the repository, and the image history does not show that it is a new one"
+                    return 1
+                fi
+                never_published=true
+                version_info="unknown|unknown|indeterminate|warning|Never published|false"
+                ;;
+            *) log_warning "Version probe failed for $container; using its returned indeterminate record" ;;
+        esac
 
         # The version probe is a six-field contract.  Do not let a truncated or
         # hand-written record shift a presentation field into the comparison
@@ -1679,6 +1118,28 @@ generate_data() {
             up_to_date|update_available|indeterminate) ;;
             *) comparison_outcome="indeterminate" ;;
         esac
+
+        # Read every tag of the container now, once. A tag that the list names and
+        # whose index is absent is not published.
+        local container_dir="./$container"
+        if [[ "$never_published" != true ]]; then
+            local readable_version=""
+            [[ "$current_version_confirmed" != "true" ]] || readable_version="$current_version"
+            local declared_tags
+            local -a site_tags=()
+            declared_tags=$(container_site_tags "$container_dir" "$readable_version") || return 1
+            [[ -z "$declared_tags" ]] || mapfile -t site_tags <<< "$declared_tags"
+            if ! read_published_tags "$PUBLISHED_DIR" "$image_history" "$container" "${site_tags[@]}"; then
+                log_error "$container: what GHCR and GitHub hold for its tags could not be read; the site is not generated"
+                return 1
+            fi
+        fi
+        local container_fields='{"published": false}'
+        if [[ "$current_version_confirmed" == "true" ]]; then
+            container_fields=$(published_fields "$PUBLISHED_DIR" "$container" "$current_version") || return 1
+            [[ "$(jq -r '.published' <<< "$container_fields")" == true ]] || current_version_confirmed="false"
+        fi
+
         # A comparison cannot be concluded without two known versions, even if
         # a malformed producer claims a successful outcome.
         if [[ "$current_version_confirmed" != "true" || -z "$current_version" ||
@@ -1702,6 +1163,9 @@ generate_data() {
                 if [[ "$current_version_confirmed" == "true" ]]; then
                     status_color="secondary"
                     status_text="Unknown Status"
+                elif [[ "$never_published" == "true" ]]; then
+                    status_color="warning"
+                    status_text="Never published"
                 else
                     status_color="warning"
                     status_text="Publication information unavailable"
@@ -1747,38 +1211,13 @@ generate_data() {
             ghcr_downloads_formatted=$(format_number "$ghcr_downloads")
         fi
 
-        # Get image sizes (only if published)
-        local sizes_amd64="" sizes_arm64=""
-        if [[ "$current_version_confirmed" == "true" ]]; then
-            local sizes_raw
-            sizes_raw=$(get_ghcr_sizes "oorabona/$container" 2>/dev/null) || true
-            if [[ -n "$sizes_raw" ]]; then
-                sizes_amd64=$(echo "$sizes_raw" | grep -oP 'amd64:\K[0-9.]+MB' || echo "")
-                sizes_arm64=$(echo "$sizes_raw" | grep -oP 'arm64:\K[0-9.]+MB' || echo "")
-            fi
-        fi
-
         # Build container JSON with all metadata
-        local build_digest base_image
-        build_digest=$(get_build_lineage_field "$container" "build_digest")
-        base_image=$(get_build_lineage_field "$container" "base_image_ref")
-        local attention_state publication_observation
+        local attention_state
         if [[ "$comparison_outcome" == "up_to_date" ]]; then
             attention_state="none"
         else
             attention_state="needs_attention"
         fi
-        # This records what the earlier registry tag lookup observed for this
-        # exact GHCR reference.  It is evidence for displaying a command, not
-        # a promise that the tag can be resolved when the reader runs it.
-        if [[ "$current_version_confirmed" == "true" ]]; then
-            publication_observation=$(jq -nc \
-                --arg repository "oorabona/$container" --arg tag "$current_version" \
-                '{registry: "ghcr.io", repository: $repository, tag: $tag, source: "registry_tag_lookup"}')
-        else
-            publication_observation="null"
-        fi
-
         local container_json
         container_json=$(
             NAME="$container" \
@@ -1788,10 +1227,8 @@ generate_data() {
             DESC="$description" \
             GHCR="$([[ "$current_version_confirmed" == "true" ]] && printf 'ghcr.io/oorabona/%s:%s' "$container" "$current_version")" \
             DH="$([[ "$current_version_confirmed" == "true" ]] && printf 'docker.io/oorabona/%s:%s' "$container" "$current_version")" \
-            BD="$build_digest" BI="$base_image" \
             PC="$pull_count" PCF="$pull_count_formatted" SC2="$star_count" \
             GD="$ghcr_downloads" GDF="$ghcr_downloads_formatted" \
-            SA="$sizes_amd64" SR="$sizes_arm64" \
             yq -n -o json '
                 .name = strenv(NAME) |
                 .current_version = strenv(CV) | .latest_version = strenv(LV) |
@@ -1799,21 +1236,17 @@ generate_data() {
                 .status_color = strenv(SC) | .status_text = strenv(ST) | .build_status = strenv(BS) |
                 .description = strenv(DESC) |
                 .ghcr_image = strenv(GHCR) | .dockerhub_image = strenv(DH) |
-                .build_digest = strenv(BD) | .base_image = strenv(BI) |
                 .github_username = "oorabona" | .dockerhub_username = "oorabona" |
                 .pull_count = strenv(PC) | .pull_count_formatted = strenv(PCF) | .star_count = strenv(SC2) |
-                .ghcr_downloads = strenv(GD) | .ghcr_downloads_formatted = strenv(GDF) |
-                .size_amd64 = strenv(SA) | .size_arm64 = strenv(SR)
+                .ghcr_downloads = strenv(GD) | .ghcr_downloads_formatted = strenv(GDF)
             ')
         container_json=$(echo "$container_json" | jq \
             --arg comparison_outcome "$comparison_outcome" \
             --arg attention_state "$attention_state" \
-            --argjson publication_observation "$publication_observation" \
             --argjson pt "$pull_trend_json" '
             . + {
                 comparison_outcome: $comparison_outcome,
                 attention_state: $attention_state,
-                publication_observation: $publication_observation,
                 pull_trend: $pt
             } + (
                 (
@@ -1877,13 +1310,6 @@ generate_data() {
             )
         ')
 
-        # Add container-level build args from lineage
-        local lineage_args_json
-        lineage_args_json=$(get_build_lineage_args_json "$container")
-        if [[ "$lineage_args_json" != "[]" && -n "$lineage_args_json" ]]; then
-            container_json=$(echo "$container_json" | jq --argjson ba "$lineage_args_json" '. + {build_args: $ba}')
-        fi
-
         # Add builtin_extensions from config.yaml (if present)
         local ext_config="./$container/extensions/config.yaml"
         if [[ -f "$ext_config" ]]; then
@@ -1919,108 +1345,44 @@ generate_data() {
         container_json=$(echo "$container_json" | jq \
             '. + {upstream_monitor_url: "https://github.com/oorabona/docker-containers/actions/workflows/upstream-monitor.yaml"}')
 
-        # Add variants (collected once, used for both page and containers.yml)
-        local container_dir="./$container"
+        # What describes the image of the address shown for the container. A
+        # container with variants gives the rest of the details by variant.
         if has_variants "$container_dir"; then
             local variants_data
-            variants_data=$(collect_variants_json "$container" "$container_dir" "$current_version" "$base_image" "$current_version_confirmed")
-            # Multi-variant: per-variant digests are in variants_data, clear container-level digest
-            container_json=$(printf '%s\n%s' "$container_json" "$variants_data" | jq -s '.[0] + .[1] | .build_digest = "per-variant"')
+            variants_data=$(collect_variants_json "$container" "$container_dir" "$current_version") || return 1
+            # Another tag can name the same image: that variant is the one shown,
+            # with the scan of the tag that the page gives.
+            local shown_variant shown_trivy
+            shown_variant=$(printf '%s\n%s' "$container_fields" "$variants_data" | jq -s --arg tag "$current_version" '
+                .[0].publication_observation.index_digest as $digest
+                | [.[1] | .versions[]?.variants[], .variants[]? | select(.published)] as $variants
+                | [($variants[] | select(.tag == $tag)),
+                   ($variants[] | select($digest != null and .publication_observation.index_digest == $digest))][0]
+                | if . == null then null elif .tag == $tag then {tag, trivy_summary} else {tag} end') || return 1
+            if ! jq -e '.trivy_summary' <<< "$shown_variant" >/dev/null; then
+                shown_trivy=$(trivy_summary_for_tag "$container" "$current_version")
+                shown_variant=$(printf '%s\n%s' "$shown_variant" "$shown_trivy" | jq -s '(.[0] // {}) + {trivy_summary: .[1]}') || return 1
+            fi
+            container_json=$(printf '%s\n%s\n%s\n%s' "$container_json" "$container_fields" "$variants_data" "$shown_variant" | jq -s '
+                .[0]
+                + (.[1] | {published, size_amd64: (.size_amd64 // ""), size_arm64: (.size_arm64 // ""),
+                           publication_observation}
+                   + with_entries(select(.key | IN("multi_arch_platforms", "attestation_id", "attestation_url"))))
+                + .[2]
+                + (.[3] | {trivy_summary} + (if .tag then {shown_variant_tag: .tag} else {} end))')
 
-            # Check for variants with missing lineage (build_digest == "unknown")
-            # If any variant is missing, downgrade container build_status to "warning"
-            local unknown_count
-            unknown_count=$(echo "$variants_data" | jq '[
-                .. | objects | select(.build_digest? == "unknown")
-            ] | length')
-            if [[ "$unknown_count" -gt 0 && "$build_status" == "success" ]]; then
+            # A declared variant that is not published needs attention.
+            if [[ "$build_status" == "success" ]] && jq -e '
+                any(.versions[]?.variants[], .variants[]?; .published | not)' <<< "$variants_data" >/dev/null; then
                 build_status="warning"
                 container_json=$(echo "$container_json" | jq --arg bs "$build_status" '.build_status = $bs')
             fi
         else
-            container_json=$(echo "$container_json" | jq '. + {has_variants: false}')
-
-            # Collect SBOM data for non-variant containers (stored at container level)
-            local sbom_summary sbom_packages changelog build_history
-            sbom_summary=$(get_sbom_summary "$container" "$current_version")
-            sbom_packages=$(get_sbom_packages "$container" "$current_version")
-            changelog=$(get_changelog "$container" "$current_version")
-            build_history=$(get_build_history "$container" "$current_version")
-
-            # Trust-strip data for non-variant containers (mirror variant emission).
-            # Without these fields, the dashboard renders no SBOM badge / Trivy state /
-            # attestation link for vector, web-shell, wordpress, and any future
-            # non-variant container. The variant code path (collect_variant_json)
-            # already emits these via get_attestation_id / get_trivy_summary — mirror
-            # that logic here using current_version as the tag.
-            local subject_digest="" attestation_id="" attestation_url=""
-            local trivy_category trivy_summary
-            local lineage_file
-            lineage_file=$(resolve_variant_lineage_file "$container" "$current_version" 2>/dev/null || echo "")
-            if [[ -n "$lineage_file" && -f "$lineage_file" ]]; then
-                subject_digest=$(jq -r '.oci_subject_digest // empty' "$lineage_file" 2>/dev/null || true)
-                if [[ -z "$subject_digest" ]]; then
-                    subject_digest=$(jq -r '.build_digest // ""' "$lineage_file" 2>/dev/null || true)
-                    [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-                        echo "[debug] non-variant: using fallback build_digest=$subject_digest for $container-$current_version" >&2
-                fi
-            fi
-            local _t0_att=${EPOCHREALTIME:-}
-            if [[ -n "$subject_digest" && "$subject_digest" != "unknown" ]] \
-                && attestation_id=$(get_attestation_id "$subject_digest"); then
-                attestation_url=$(get_attestation_url "$attestation_id")
-            fi
-            log_latency "gh-attestation" "$_t0_att" 20
-            trivy_category=$(build_trivy_category "$container" "$current_version" "linux/amd64")
-            if ! trivy_summary=$(get_trivy_summary "$trivy_category"); then
-                log_warning "Trivy summary unavailable for category $trivy_category: get_trivy_summary failed; publishing unavailable evidence"
-                trivy_summary="$_TRIVY_EMPTY"
-            elif ! printf '%s\n' "$trivy_summary" | jq -e "$(trivy_summary_jq)"'trivy_summary_valid' >/dev/null 2>&1; then
-                log_warning "Trivy summary unavailable for category $trivy_category: invalid helper result; publishing unavailable evidence"
-                trivy_summary="$_TRIVY_EMPTY"
-            fi
-            [[ "${DASHBOARD_DEBUG:-}" == "1" ]] && \
-                echo "[debug] non-variant: trivy_summary for $container-$current_version = ${trivy_summary:0:60}…" >&2
-
-            # Pipe large SBOM + trust-strip data via stdin to avoid ARG_MAX limits
-            container_json=$(printf '%s\n%s\n%s\n%s\n%s\n%s' \
-                "$container_json" "$sbom_summary" "$sbom_packages" "$changelog" "$build_history" \
-                "$trivy_summary" | \
-                jq -s --arg attestation_id "$attestation_id" \
-                       --arg attestation_url "$attestation_url" \
-                       "$(trivy_summary_jq)"'
-                .[0] as $base |
-                .[1] as $sbom_summary |
-                .[2] as $sbom_packages |
-                .[3] as $changelog |
-                .[4] as $build_history |
-                .[5] as $trivy_summary |
-                $base
-                + (if ($sbom_summary | keys | length) > 0 then {sbom_summary: $sbom_summary} else {} end)
-                + (if ($sbom_packages | keys | length) > 0 then {sbom_packages: $sbom_packages} else {} end)
-                + (if ($changelog | keys | length) > 0 then {changelog: $changelog} else {} end)
-                + (if ($build_history | length) > 0 then {build_history: $build_history} else {} end)
-                + (if ($attestation_id | length) > 0 then {attestation_id: $attestation_id, attestation_url: $attestation_url} else {} end)
-                + (if ($trivy_summary | trivy_summary_valid) then {trivy_summary: $trivy_summary} else {} end)
-                ')
-        fi
-
-        # Container-level multi_arch_platforms: derived from GHCR manifest for the
-        # container's current published tag. Used by non-variant containers and
-        # versions-only containers where per-variant platforms are not emitted.
-        if [[ "$current_version_confirmed" == "true" ]]; then
-            local container_arch_list=""
-            local container_raw_sizes _t0_ghcr_cv=${EPOCHREALTIME:-}
-            container_raw_sizes=$(ghcr_get_manifest_sizes "oorabona/$container" "$current_version" 2>/dev/null) || true
-            log_latency "ghcr-index oorabona/${container}:${current_version}" "$_t0_ghcr_cv" 30
-            if [[ -n "$container_raw_sizes" ]]; then
-                container_arch_list=$(echo "$container_raw_sizes" | awk -F: '{print $1}' | \
-                    jq -R . | jq -s '.')
-            fi
-            if [[ -n "$container_arch_list" && "$container_arch_list" != "[]" ]]; then
-                container_json=$(echo "$container_json" | \
-                    jq --argjson pl "$container_arch_list" '. + {multi_arch_platforms: $pl}')
-            fi
+            local trivy_summary
+            trivy_summary=$(trivy_summary_for_tag "$container" "$current_version")
+            container_json=$(printf '%s\n%s\n%s' "$container_json" "$container_fields" "$trivy_summary" | jq -s '
+                .[0] + {has_variants: false, size_amd64: "", size_arm64: "", publication_observation: null}
+                + .[1] + {trivy_summary: .[2]}')
         fi
 
         # Generate per-container Jekyll page (uses same JSON — no duplication)
@@ -2039,6 +1401,13 @@ generate_data() {
     done
 
     [[ "$_PROF_ENABLED" -eq 1 ]] && _ts_loop_end=$(date +%s)
+
+    # Published with the site, and read back by the next generation.
+    write_image_history "$PUBLISHED_DIR" "$image_history" "${DATA_FILE%/_data/*}/image-history.json" || {
+        log_error "The image history could not be written"
+        return 1
+    }
+    rm -rf -- "$PUBLISHED_DIR"
 
     # Write containers.yml from accumulated JSON
     {
@@ -2151,7 +1520,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     # Materialize the cache to a file so sibling subshells share one API fetch.
     TRIVY_CACHE_FILE=$(mktemp "${TMPDIR:-/tmp}/trivy-summary-cache.XXXXXX")
     export TRIVY_CACHE_FILE
-    trap 'rm -f -- "$TRIVY_CACHE_FILE"' EXIT
+    PUBLISHED_DIR=""
+    trap 'rm -f -- "$TRIVY_CACHE_FILE"; [[ -z "$PUBLISHED_DIR" ]] || rm -rf -- "$PUBLISHED_DIR"' EXIT
 
     generate_data
 fi

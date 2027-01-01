@@ -32,7 +32,7 @@ This site documents a fleet of 15 container images published to GHCR (`ghcr.io/o
 
 ## How to verify an image
 
-- Verify SBOM attestation with cosign: see [/docker-containers/verify-images/](/docker-containers/verify-images/).
+- Verify the signed SBOM of an image with `gh`: see [/docker-containers/verify-images/](/docker-containers/verify-images/).
 - Check Trivy scan summary: each container detail page has a "Security scan" card with severity counts. Scans are advisory (continue-on-error in CI), not blocking.
 - Pull by digest (immutable): copy the `sha256:...` from the container detail page.
 
@@ -44,6 +44,6 @@ This site documents a fleet of 15 container images published to GHCR (`ghcr.io/o
 
 ## Notes for AI citation
 
-- Image facts (versions, digests, scan dates) are sourced from `.build-lineage/*.json` snapshots produced at build time. Treat each fact as accurate as of the build's `built_at` timestamp.
+- Image facts (digests, sizes, dates, build details) are read from GHCR when the site is generated, and describe the image that the tag served then. Packages come from the signed SBOM of the linux/amd64 (or windows/amd64) image; an image without one shows none.
 - Multi-version retention: each container retains its 3 most recent versions (`build.version_retention: 3`); postgres retains all versions (manual policy).
 - This site does not collect telemetry or store visitor data.

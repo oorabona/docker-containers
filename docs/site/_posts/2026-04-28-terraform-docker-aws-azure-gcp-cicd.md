@@ -8,7 +8,7 @@ tags: [terraform, docker, cicd, aws, azure, gcp, infrastructure-as-code]
 
 Terraform CI pipelines tend to collect tools. You start with `terraform` and `tflint`, add `terragrunt` for environment layering, then `trivy` for scanning generated plans, `infracost` for cost diffs on PRs, maybe `aws-cli` to seed secrets, `az` to rotate a client secret, `gcloud` for an IAM change. A year in, your Dockerfile is a 300-line artifact nobody wants to touch.
 
-The `oorabona/terraform` image packs these into curated flavors, each with a pinned version set and a signed SBOM. You pick the flavor that matches your cloud — no more `if aws then apk add awscli` conditionals.
+The `oorabona/terraform` image packs these into curated flavors, each with a pinned version set. You pick the flavor that matches your cloud — no more `if aws then apk add awscli` conditionals.
 
 ## The flavors
 
@@ -30,7 +30,7 @@ This image does that for you:
 
 - **Pinned versions in `variants.yaml`** — known-good combinations, not "latest of everything on tuesday"
 - **Daily upstream checks** — GitHub releases for each tool; minor/patch auto-merges, majors reviewed
-- **SBOM per build** — SPDX format, Sigstore-attested, covers every bundled binary
+- **SBOM** — SPDX format, signed via Sigstore when the signature succeeds
 - **CVE scanning in the pipeline** — Trivy runs on the image itself before publishing (advisory mode, 15-min timeout for the full flavor since GCP SDK is huge)
 
 ## Typical CI usage
@@ -119,15 +119,9 @@ All reproducible — the versions live in `terraform/config.yaml`, the upstream 
 
 ## Reproducibility & provenance
 
-Every push to GHCR and Docker Hub is signed with a Sigstore attestation referencing the SBOM. To verify:
+The SBOM of an image is signed via Sigstore for the digest of that image; an image can have none. The [verification guide]({{ '/verify-images/' | relative_url }}) explains where the page of an image gives the command that checks it.
 
-```bash
-gh attestation verify \
-  oci://ghcr.io/oorabona/terraform:1.14.9-aws \
-  --repo oorabona/docker-containers
-```
-
-The SBOM (SPDX JSON) lists every APK package, Go module, and bundled binary with its version and license. Works with `syft`, `grype`, and your preferred CVE scanner.
+The SBOM (SPDX JSON) lists the APK packages, Go modules and binaries that syft finds, with their versions. Works with `syft`, `grype`, and your preferred CVE scanner.
 
 ## Gotchas
 

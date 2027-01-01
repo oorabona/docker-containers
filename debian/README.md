@@ -26,13 +26,7 @@ A small, opinionated Debian base built `FROM debian:trixie` (Debian 13) with the
 
 ## Verify this image
 
-Every build ships a Sigstore-signed SBOM and a full Trivy scan — verify them yourself, no login required:
-
-```bash
-gh attestation verify oci://ghcr.io/oorabona/debian:latest --owner oorabona
-```
-
-Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, upstream dependency tracking) → <https://oorabona.github.io/docker-containers/verify-images/>
+The page of this image on the [dashboard](https://oorabona.github.io/docker-containers/container/debian/) shows its packages and scan results. When the image has a signed SBOM, the page also gives the command that checks it. How to run these checks → <https://oorabona.github.io/docker-containers/verify-images/>
 
 ## Usage
 

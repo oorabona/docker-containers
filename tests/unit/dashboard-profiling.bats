@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load "../fixtures/site-services/site"
+
 # Tests for DASHBOARD_PROFILE instrumentation in generate-dashboard.sh
 #
 # Verifies four contracts:
@@ -17,29 +19,18 @@ setup() {
 
     source "$ORIG_DIR/helpers/logging.sh" 2>/dev/null || true
     source "$ORIG_DIR/helpers/variant-utils.sh" 2>/dev/null || true
+    source "$ORIG_DIR/helpers/published-image.sh"
     source "$ORIG_DIR/generate-dashboard.sh" 2>/dev/null || true
     source "$ORIG_DIR/helpers/trivy-utils.sh" 2>/dev/null || true
 
     # Override SCRIPT_DIR after sourcing
     export SCRIPT_DIR="$TEST_DIR"
 
-    # ---- Fixture: minimal non-variant container dir + lineage ----
+    # ---- Fixture: minimal non-variant container dir ----
     mkdir -p "$TEST_DIR/myprof"
     printf '#!/bin/bash\necho "2.0.0"\n' > "$TEST_DIR/myprof/version.sh"
     chmod +x "$TEST_DIR/myprof/version.sh"
     printf 'FROM alpine:3.19\n' > "$TEST_DIR/myprof/Dockerfile"
-
-    mkdir -p "$TEST_DIR/.build-lineage"
-    cat > "$TEST_DIR/.build-lineage/myprof-2.0.0.json" <<'EOF'
-{
-  "container": "myprof",
-  "version": "2.0.0",
-  "build_digest": "sha256:prof123abc",
-  "oci_subject_digest": "sha256:subjdigest456",
-  "base_image_ref": "alpine:3.19",
-  "built_at": "2026-05-17T00:00:00+00:00"
-}
-EOF
 
     # Output dirs expected by generate_data
     mkdir -p "$TEST_DIR/docs/site/_data"
@@ -55,15 +46,8 @@ EOF
     get_container_build_status()     { echo "success"; }
     populate_container_build_status_cache() { :; }
     get_dockerhub_stats()            { echo "pulls:10 stars:2"; }
-    get_ghcr_sizes()                 { echo ""; }
-    ghcr_get_manifest_sizes()        { echo ""; }
-    get_sbom_summary()               { echo "{}"; }
-    get_sbom_packages()              { echo "{}"; }
-    get_changelog()                  { echo "{}"; }
-    get_build_history()              { echo "[]"; }
+    mock_published_images
     build_trivy_category()           { echo "myprof:2.0.0"; }
-    get_attestation_id()             { echo "att-prof-id"; }
-    get_attestation_url()            { echo "https://example.com/att/att-prof-id"; }
     get_trivy_summary()              { echo '{"display_source":"scan-record","last_scan":"2026-05-17T12:00:00Z","as_of":"2026-05-17T12:00:00Z","counts":{"critical":0,"high":0,"medium":0,"low":1,"info":0},"top_advisories":[],"scan_record":{"scan_at":"2026-05-17T12:00:00Z","counts":{"critical":0,"high":0,"medium":0,"low":1,"info":0}},"code_scanning":null}'; }
     generate_container_page()        { :; }
     fetch_recent_activity()          { echo "[]"; }
@@ -71,9 +55,7 @@ EOF
     write_stats_file()               { :; }
     export -f get_current_published_version get_container_build_status \
               populate_container_build_status_cache get_dockerhub_stats \
-              get_ghcr_sizes ghcr_get_manifest_sizes get_sbom_summary \
-              get_sbom_packages get_changelog get_build_history \
-              build_trivy_category get_attestation_id get_attestation_url \
+              build_trivy_category \
               get_trivy_summary generate_container_page fetch_recent_activity \
               calculate_build_success_rate write_stats_file
 }

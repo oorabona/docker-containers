@@ -85,6 +85,9 @@ outputs:
   ghcr_pushed:
     description: Whether GHCR push succeeded
     value: ${{ steps.push-ghcr.outputs.success }}
+  pushed_digest:
+    description: Digest of the image that the push to GHCR reported, empty when it reported none
+    value: ${{ steps.push-ghcr.outputs.pushed_digest }}
   dockerhub_pushed:
     description: Whether Docker Hub push succeeded
     value: ${{ steps.push-dockerhub.outputs.success }}
@@ -853,8 +856,11 @@ runs:
         docker tag "$ghcr_image" "$ghcr_image_platform"
 
         # retry_with_backoff 3 10: docker push of the same digest is idempotent.
-        if retry_with_backoff 3 10 docker push "$ghcr_image_platform"; then
+        push_log=$(mktemp)
+        if retry_with_backoff 3 10 docker push "$ghcr_image_platform" | tee "$push_log"; then
           echo "success=true" >> $GITHUB_OUTPUT
+          pushed_digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) .*/\1/p' "$push_log" | tail -n 1)
+          echo "pushed_digest=$pushed_digest" >> $GITHUB_OUTPUT
           echo "::notice::GHCR push successful for $ghcr_image_platform"
         else
           echo "success=false" >> $GITHUB_OUTPUT
@@ -936,55 +942,6 @@ runs:
           echo "::notice::Layers flattened for $image_ref" || \
           echo "::warning::Layer flattening failed — image still usable with original layers"
         echo "::endgroup::"
-      continue-on-error: true
-
-    # Capture the FINAL OCI subject digest for the platform-suffixed image — this
-    # must run after `crane flatten` so the digest reflects the published artifact,
-    # not the pre-flatten manifest. The dashboard's SBOM badge resolves attestations
-    # via this digest, so a stale value here means a broken attestation lookup.
-    - name: Capture OCI subject digest
-      if: ${{ steps.push-ghcr.outputs.success == 'true' && runner.os != 'Windows' }}
-      shell: bash
-      env:
-        IMAGE_NAME: ${{ steps.check-build.outputs.image_name }}
-        CURRENT_TAG: ${{ steps.check-build.outputs.current_tag }}
-        PLATFORM_SUFFIX: ${{ steps.check-build.outputs.platform_suffix }}
-      run: |
-        image_name="$IMAGE_NAME"
-        current_tag="$CURRENT_TAG"
-        platform_suffix="$PLATFORM_SUFFIX"
-        lineage_file=".build-lineage/${image_name##*/}-${current_tag}.json"
-
-        # Resolve the OCI digest of the platform-suffixed image that was just pushed
-        # AND flattened. The platform-suffixed tag was pushed in this very job and
-        # then rewritten in-place by `crane flatten`, so its current digest is the
-        # final published artifact — unambiguously this build's.
-        platform_tag="ghcr.io/$image_name:$current_tag-$platform_suffix"
-        # Compute the OCI subject digest by hashing the raw manifest content —
-        # this is what `actions/attest-sbom` signs (it does the same hash
-        # internally) and what the GitHub attestations API is keyed on. The
-        # `--format '{{.Digest}}'` and `--format '{{json .Manifest}}'` paths
-        # both proved unreliable in CI (empty output for some image types,
-        # version-dependent template fields). `--raw | sha256sum` is the
-        # documented fallback also used by the workflow's SBOM step (see
-        # auto-build.yaml's `Generate SBOM` step), so digest sources match.
-        raw_manifest=$(docker buildx imagetools inspect "$platform_tag" --raw 2>/dev/null || true)
-        if [[ -n "$raw_manifest" ]]; then
-          oci_digest="sha256:$(printf '%s' "$raw_manifest" | sha256sum | awk '{print $1}')"
-        else
-          oci_digest=""
-        fi
-
-        if [[ -z "$oci_digest" ]]; then
-          echo "::warning::Could not resolve OCI subject digest for $platform_tag — skipping"
-        elif [[ -f "$lineage_file" ]]; then
-          tmp=$(mktemp)
-          jq --arg d "$oci_digest" '.oci_subject_digest = $d' "$lineage_file" > "$tmp" \
-            && mv "$tmp" "$lineage_file"
-          echo "::notice::OCI subject digest captured (post-flatten): $oci_digest"
-        else
-          echo "::warning::Lineage file not found at $lineage_file — OCI digest not saved"
-        fi
       continue-on-error: true
 
     # Push bare tag immediately so images are pullable without waiting for manifest job.

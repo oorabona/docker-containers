@@ -10,7 +10,7 @@ This guide covers the automated workflows and actions used for container managem
 - **7 Actions**: All used across workflows
 - **Core Scripts**: Fully integrated with automation
 - **Make Script**: All functions utilized by workflows
-- **Recent**: SBOM generation (syft) + GitHub attestation, package changelog & build history, recreate-manifests workflow
+- **Recent**: SBOM generation (syft) + GitHub attestation, recreate-manifests workflow
 
 ## Architecture Overview
 
@@ -105,7 +105,7 @@ Builds and pushes containers when triggered by upstream monitor or code changes.
 3. `build-extensions` — Build PostgreSQL extension images (if postgres detected)
 4. `build-and-push` — Multi-platform builds (native amd64 + arm64 runners) + SBOM generation + GitHub attestation
 5. `create-manifest` — Multi-arch manifest lists (GHCR primary, Docker Hub via cross-registry from GHCR sources)
-6. `cache-lineage` — Cache `.build-lineage/` JSON artifacts + process SBOMs (changelog, build history)
+6. `cache-lineage` — Cache the `.build-lineage/` records, for the monitor of base images
 7. `update-dashboard` — Trigger dashboard regeneration
 
 Most images are built by the bake jobs instead of stages 4 and 5:
@@ -124,8 +124,7 @@ An image that fails its test is not published, and the run is red. See
 - Build lineage tracking (base image digest, build args, timestamps)
 - **SBOM generation** via syft (SPDX JSON format, amd64 only — packages identical across arches)
 - **GitHub attestation** via `actions/attest-sbom` (Sigstore-signed supply chain compliance)
-- **Package changelog** — inter-version package diffs (added/removed/updated)
-- **Build history** — last 10 builds per variant with package counts
+- **Package changes and history** — read by the site generation from the signed SBOMs of the images that each tag served
 
 **Scoped Build Inputs (optional):**
 - `scope_versions`: Comma-separated major versions (e.g., `"18"`). Empty = all.

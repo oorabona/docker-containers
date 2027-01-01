@@ -157,7 +157,8 @@ write_apk_index_tarball() {
     { "type": "updated", "name": "equal", "pkg_type": "pypi", "from": "4.5.5", "to": "4.5.6" },
     { "type": "updated", "name": "suffix", "pkg_type": "npm", "from": "1.2.2", "to": "1.2.3-beta.1" },
     { "type": "updated", "name": "apk-regressed", "pkg_type": "apk", "from": "2.9.0-r0", "to": "3.0.0-r0" },
-    { "type": "updated", "name": "unparseable", "pkg_type": "npm", "from": "older", "to": "release-candidate" }
+    { "type": "updated", "name": "unparseable", "pkg_type": "npm", "from": "older", "to": "release-candidate" },
+    { "type": "updated", "name": "advanced", "pkg_type": "gem", "from": "1.1.0", "to": "" }
   ]
 }
 JSON
@@ -198,7 +199,7 @@ JSON
     ' "$CHANGELOG" >/dev/null
     jq -e '
       .changes[]
-      | select(.name == "advanced")
+      | select(.name == "advanced" and .to != "")
       | .latest == "1.3.0"
         and .freshness == "update-available"
     ' "$CHANGELOG" >/dev/null
@@ -225,6 +226,12 @@ JSON
       | select(.name == "unparseable")
       | .latest == "2.0.0"
         and .freshness == "not-computed"
+    ' "$CHANGELOG" >/dev/null
+    # Without an installed version, nothing says that the latest one is newer.
+    jq -e '
+      .changes[]
+      | select(.to == "")
+      | (has("latest") or has("freshness")) | not
     ' "$CHANGELOG" >/dev/null
 }
 
@@ -438,7 +445,7 @@ SH
     docker_log="${TEST_TEMP_DIR}/docker.log"
     download_log="${TEST_TEMP_DIR}/downloads.log"
 
-    write_apk_index_tarball "$first_index" $'P:widget\nV:1.0.0-r0\n\n'
+    write_apk_index_tarball "$first_index" $'P:widget\nV:1.0.0-r0\n\nP:gadget\nV:3.0.0-r0\n\n'
     write_apk_index_tarball "$second_index" $'P:widget\nV:2.0.0-r0\n\n'
     printf '%s\n' "https://dl-cdn.alpinelinux.org/alpine/v3.20/main" > "$first_repos"
     printf '%s\n' "https://dl-cdn.alpinelinux.org/alpine/v3.21/main" > "$second_repos"
@@ -485,15 +492,9 @@ SH
   "generated_at": "2026-07-03T00:00:00Z",
   "summary": { "added": 0, "removed": 0, "updated": 1 },
   "changes": [
-    { "type": "updated", "name": "widget", "pkg_type": "apk", "from": "0.9.0-r0", "to": "1.0.0-r0" }
+    { "type": "updated", "name": "widget", "pkg_type": "apk", "from": "0.9.0-r0", "to": "1.0.0-r0" },
+    { "type": "updated", "name": "gadget", "pkg_type": "apk", "from": "1.0.0-r0", "to": "2.0.0-r0" }
   ]
-}
-JSON
-
-    cat > "${TEST_TEMP_DIR}/first.json" <<'JSON'
-{
-  "images": { "ghcr": "ghcr.io/example/first:latest" },
-  "platform": "linux/amd64"
 }
 JSON
 
@@ -504,13 +505,6 @@ JSON
   "changes": [
     { "type": "updated", "name": "widget", "pkg_type": "apk", "from": "1.9.0-r0", "to": "2.0.0-r0" }
   ]
-}
-JSON
-
-    cat > "${TEST_TEMP_DIR}/second.json" <<'JSON'
-{
-  "images": { "ghcr": "ghcr.io/example/second:latest" },
-  "platform": "linux/arm64"
 }
 JSON
 
@@ -535,8 +529,8 @@ JSON
               *) return 1 ;;
             esac
           }
-          enrich_changelog "$3"
-          enrich_changelog "$4"
+          enrich_changelog "$3" ghcr.io/example/first:latest linux/amd64
+          enrich_changelog "$4" ghcr.io/example/second:latest linux/arm64
         ' _ "$RESOLVER" "$SBOM_UTILS" "$first_changelog" "$second_changelog"
 
     [[ "$status" -eq 0 ]]
@@ -548,17 +542,22 @@ JSON
     ' "$first_changelog" >/dev/null
     jq -e '
       .changes[]
+      | select(.name == "gadget")
+      | .latest == "3.0.0-r0"
+        and .freshness == "update-available"
+    ' "$first_changelog" >/dev/null
+    jq -e '
+      .changes[]
       | select(.name == "widget")
       | .latest == "2.0.0-r0"
         and .freshness == "up-to-date"
     ' "$second_changelog" >/dev/null
-    grep -q '^ghcr.io/example/first:latest$' "$docker_log"
-    grep -q '^ghcr.io/example/second:latest$' "$docker_log"
-    grep -q '/v3.20/main/x86_64/APKINDEX.tar.gz$' "$download_log"
-    grep -q '/v3.21/main/aarch64/APKINDEX.tar.gz$' "$download_log"
+    # Once for an image, whatever the number of its packages.
+    [[ "$(cat "$docker_log")" == $'ghcr.io/example/first:latest\nghcr.io/example/second:latest' ]]
+    [[ "$(cat "$download_log")" == $'https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/APKINDEX.tar.gz\nhttps://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/APKINDEX.tar.gz' ]]
 }
 
-@test "enrich_changelog clears stale APK image and platform when lineage is missing" {
+@test "enrich_changelog clears stale APK image and platform when no image is given" {
     local first_changelog second_changelog first_index first_repos fakebin docker_log download_log
     first_changelog="${TEST_TEMP_DIR}/first.changelog.json"
     second_changelog="${TEST_TEMP_DIR}/second.changelog.json"
@@ -603,13 +602,6 @@ SH
 }
 JSON
 
-    cat > "${TEST_TEMP_DIR}/first.json" <<'JSON'
-{
-  "images": { "ghcr": "ghcr.io/example/first:latest" },
-  "platform": "linux/amd64"
-}
-JSON
-
     cat > "$second_changelog" <<'JSON'
 {
   "generated_at": "2026-07-03T00:00:00Z",
@@ -638,7 +630,7 @@ JSON
               *) return 1 ;;
             esac
           }
-          enrich_changelog "$3"
+          enrich_changelog "$3" ghcr.io/example/first:latest linux/amd64
           enrich_changelog "$4"
         ' _ "$RESOLVER" "$SBOM_UTILS" "$first_changelog" "$second_changelog"
 
@@ -733,16 +725,6 @@ JSON
     fi
     if grep -q '^latest gem ' "$CALL_LOG"; then
         fail "PyPI-only changelog should not query gem"
-    fi
-}
-
-@test "container detail layout escapes changelog JSON data attributes" {
-    local layout
-    layout="${PROJECT_ROOT}/docs/site/_layouts/container-detail.html"
-
-    [[ "$(grep -c "data-changelog='{{ .* | jsonify | escape }}" "$layout")" -eq 3 ]]
-    if grep -q "data-changelog='{{ .* | jsonify }}'" "$layout"; then
-        fail "changelog JSON data attributes should be escaped"
     fi
 }
 

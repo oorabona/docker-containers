@@ -146,6 +146,11 @@ class Expression:
             return True
         if name in STATUS:
             return self.context.get("status", "success") == name
+        if name == "contains":
+            searched, item = arguments
+            if isinstance(searched, list):
+                return any(equal(element, item) for element in searched)
+            return str(item or "").lower() in str(searched or "").lower()
         if name == "fromjson":
             return json.loads(arguments[0])
         if name == "tojson":

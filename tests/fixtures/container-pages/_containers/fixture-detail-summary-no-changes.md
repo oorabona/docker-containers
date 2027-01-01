@@ -8,27 +8,31 @@ dockerhub_username: fixture-owner
 has_variants: true
 pull_count_formatted: "328.7K"
 ghcr_downloads_formatted: ""
-build_digest: per-variant
+published: true
 versions:
   - tag: summary-no-changes
     base_tag: summary-no-changes
     variants:
       - name: alpine
         tag: summary-no-changes-alpine
+        published: true
+        size_amd64: 1.0MB
+        size_arm64: ""
+        multi_arch_platforms: [amd64]
+        manifest_digest_amd64: sha256:3333333333333333333333333333333333333333333333333333333333333333
+        image_platform: linux/amd64
+        image_digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
+        verify_command: gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-summary-no-changes@sha256:3333333333333333333333333333333333333333333333333333333333333333 --repo fixture-owner/docker-containers --predicate-type https://spdx.dev/Document/v2.3
         sbom_summary:
-          apk: 1
-          total: 1
+          total: 0
+        sbom_packages: {}
         changelog:
-          generated_at: "2026-09-26T10:00:00Z"
-          summary:
-            added: 0
-            removed: 0
-            updated: 0
+          summary: {added: 0, removed: 0, updated: 0}
           changes: []
         build_history:
-          - built_at: "2026-09-26T10:00:00Z"
-            version: summary-no-changes-alpine
-            build_digest: sha256:3b56ba6ead9da693b67297de02170d9241656e92321502f106752bf37e70b16c
-            packages_total: 1
+          - digest: sha256:3333333333333333333333333333333333333333333333333333333333333333
+            created: "2026-09-26T10:00:00Z"
+            packages: 0
+            changes: {added: 0, removed: 0, updated: 0}
 ---
-# Fixture: detail summary with no package changes
+# Fixture: an image with no package and no package change

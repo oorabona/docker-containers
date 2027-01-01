@@ -63,8 +63,7 @@ This document describes the complete CI/CD architecture: version detection, mult
 │  └────────────────────┬───────────────────────────────┘      │
 │                       │                                       │
 │  ┌────────────────────▼───────────────────────────────┐      │
-│  │ cache-lineage (.build-lineage/ + SBOM processing)   │      │
-│  │  compare SBOMs → changelog + build history          │      │
+│  │ cache-lineage (.build-lineage/ for the monitor)     │      │
 │  └────────────────────┬───────────────────────────────┘      │
 │                       │                                       │
 │  ┌────────────────────▼───────────────────────────────┐      │
@@ -113,7 +112,7 @@ detect-containers ──▶ bake-plan ──▶ bake-build-amd64 ──┬──
 | `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and push `<tag>-<arch>` to GHCR, one job per architecture | bake-plan |
 | `test-images-amd64`, `test-images-arm64` | Start every image just pushed on a machine of its architecture and run its `test.sh` | both bake builds |
 | `bake-merge` | Publish the final tags of the images that passed on both architectures, then copy them to Docker Hub | image tests |
-| `cache-lineage` | Cache `.build-lineage/` artifacts + process SBOMs (changelog, history) | manifest |
+| `cache-lineage` | Cache the `.build-lineage/` records for the monitor of base images | manifest |
 | `update-dashboard` | Trigger dashboard regeneration | cache-lineage |
 
 **Key features:**
@@ -310,39 +309,14 @@ This enables:
 
 ### SBOM & Supply Chain Compliance
 
-Each build also generates an SBOM (Software Bill of Materials) using **syft** in SPDX JSON format. SBOMs are generated from the amd64 image only (packages are identical across architectures).
+The jobs that push an image make its SBOM (Software Bill of Materials) with **syft**, in SPDX JSON format, from the amd64 image that they pushed. `actions/attest-sbom` signs it for the digest of that image, and GitHub keeps it in the attestations of the repository. An SBOM that describes another image is never signed. The signature is advisory: when it fails, the image is published without one.
 
-**SBOM artifacts** (per variant):
+The repository stores no package list. The site reads what is published, each time it is generated:
 
-| File | Purpose |
-|------|---------|
-| `<container>-<tag>.sbom.json` | Full SPDX SBOM (~100-500KB) |
-| `<container>-<tag>.changelog.json` | Package diff vs previous build |
-| `<container>-<tag>.history.json` | Last 10 builds with package counts |
-
-**Changelog JSON schema:**
-```json
-{
-  "generated_at": "2026-02-22T14:30:00Z",
-  "summary": { "added": 2, "removed": 0, "updated": 5 },
-  "changes": [
-    { "type": "updated", "name": "musl", "pkg_type": "apk", "from": "1.2.4-r2", "to": "1.2.5-r0" },
-    { "type": "added", "name": "libfoo", "pkg_type": "apk", "version": "1.0.0-r0" }
-  ]
-}
+```
+tag → GHCR: index → image → its BuildKit record (base images, commit, build arguments)
+image digest → `gh attestation verify` → signed SBOM → packages
+previous images of the tag (image-history.json of the published site) → history and changes
 ```
 
-**GitHub Attestation:** Each amd64 build is attested via `actions/attest-sbom` (Sigstore-signed). Attestations are visible in the repository's attestation page and can be verified with `gh attestation verify`.
-
-**Data flow:**
-```
-build-and-push (amd64) → syft scan → SBOM artifact
-                                   → GitHub attestation (Sigstore)
-cache-lineage          → download SBOM artifacts
-                       → compare with cached SBOM → changelog
-                       → extract summary → append to history
-                       → cache all in .build-lineage/
-update-dashboard       → restore cache (read only, never saved back)
-                       → generate-dashboard.sh reads SBOM data
-                       → dashboard shows package summary, changelog, history
-```
+Details: `helpers/published-image.sh` and `helpers/attestation-utils.sh`. The files of `.build-lineage/` serve the monitor of base images; the pages do not read them.

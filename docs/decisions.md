@@ -37,13 +37,11 @@ Five atomic fixes address base_image_ref leaking `${...}` placeholders into line
 
 | Consumer | Fields read | Handles schema v2? |
 |----------|-------------|-------------------|
-| `generate-dashboard.sh` | all fields incl. `base_image_ref`, `lineage_schema_version` | Yes — primary consumer; sanitize-at-read keyed on placeholder presence, not version field |
-| `scripts/enrich-lineage.sh` | `.container`, `.tag`, `.multi_arch_index_digest` | Yes — uses `// empty` guards; ignores unknown fields |
 | `helpers/extension-duration-utils.sh` | `.duration_seconds` | Yes — uses `// 0` guard; ignores unknown fields |
 | `.github/actions/build-container/action.yaml` | file existence check only (no jq field reads) | Yes — additive fields are transparent |
 | `scripts/detect-base-digest-drift.sh` | `base_image_ref`, `base_image_digest` | Yes — semantic reader; its workflow validation consumes its status result |
 
-The dashboard and drift detector are semantic consumers of the new fields. Future
+The drift detector is the semantic consumer of the new fields; the site reads GHCR instead (see `docs/WORKFLOW_ARCHITECTURE.md`). Future
 tools that read `base_image_ref` or `lineage_schema_version` must handle the
 field with a `// default` guard for backward compatibility with v1 files still
 present in the GHA cache.
@@ -74,7 +72,7 @@ Daily cron (via `upstream-monitor.yaml`) compares each container/variant's `base
 
 **Per-container grouping**: output is `[{container, variants[]}]` rather than one record per variant. This enables one PR per container (not one per variant), reducing PR noise.
 
-**`is_lineage_sidecar()` helper** (`helpers/lineage-utils.sh`): what the whole-directory readers — `detect-base-digest-drift.sh` and `enrich-lineage.sh` — use to skip `.sbom.json`, `.changelog.json`, `.history.json`, `ext-*.json` and `.bake-attest-entries.json`. Read the predicate for the current list rather than copying it here. It does not cover every non-lineage file in the directory: `build-result-*.json` is kept away from those readers by the artifact upload's exclusion list, not by this helper, and the lineage-count diagnostic in `auto-build.yaml` still hand-writes its own filter.
+**`is_lineage_sidecar()` helper** (`helpers/lineage-utils.sh`): what the whole-directory reader, `detect-base-digest-drift.sh`, uses to skip `.sbom.json`, `.changelog.json`, `.history.json`, `ext-*.json` and `.bake-attest-entries.json`. Read the predicate for the current list rather than copying it here. It does not cover every non-lineage file in the directory: `build-result-*.json` is kept away from those readers by the artifact upload's exclusion list, not by this helper, and the lineage-count diagnostic in `auto-build.yaml` still hand-writes its own filter.
 
 **`LAST_REBUILD.md` reuse**: the existing `<container>/LAST_REBUILD.md` pattern (written by upstream-monitor for version updates, watched by auto-build path filter) is reused with a distinct `## base-digest-drift (YYYY-MM-DD)` section header. No new marker file needed.
 

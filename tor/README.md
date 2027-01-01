@@ -18,17 +18,11 @@ The Tor Docker landscape already has several images, each making a different tra
 | [dockur/tor](https://github.com/dockur/tor) | Full feature breadth — relay, exit, bridge, hidden-service, Lyrebird, Nyx | No SBOM/CVE scanning; ships `PASSWORD=password` as a control-port default, and its own compose example maps that port to the host |
 | [leplusorg/docker-tor](https://github.com/leplusorg/docker-tor) | Clear supply-chain documentation | Deliberately SOCKS5-only — no relay, bridge, or hidden-service support |
 
-This image is the combination none of them cover: dockur's feature breadth, wrapped in this fleet's supply-chain pipeline (multi-arch builds, a Sigstore-attested SBOM, a Trivy scan on every image, daily upstream version tracking) — with a control port that is loopback-bound and cookie-authenticated by default, never a shipped password.
+This image is the combination none of them cover: dockur's feature breadth, wrapped in this fleet's supply-chain pipeline (multi-arch builds, an SBOM signed via Sigstore when the signature succeeds, an advisory Trivy scan, daily upstream version tracking) — with a control port that is loopback-bound and cookie-authenticated by default, never a shipped password.
 
 ## Verify this image
 
-Every build ships a Sigstore-signed SBOM and a full Trivy scan — verify them yourself, no login required:
-
-```bash
-gh attestation verify oci://ghcr.io/oorabona/tor:latest --owner oorabona
-```
-
-Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, upstream dependency tracking) → <https://oorabona.github.io/docker-containers/verify-images/>
+The page of this image on the [dashboard](https://oorabona.github.io/docker-containers/container/tor/) shows its packages and scan results. When the image has a signed SBOM, the page also gives the command that checks it. How to run these checks → <https://oorabona.github.io/docker-containers/verify-images/>
 
 ## Platforms
 

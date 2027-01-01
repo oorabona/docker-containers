@@ -64,7 +64,7 @@ Upstream releases new version
 - **Build lineage tracking** — full provenance chain from source to published image ([ADR-004](docs/adr/ADR-004-build-lineage-tracking.md))
 - **Native multi-arch & multi-OS** — parallel `linux/amd64` + `linux/arm64` builds on dedicated runners with no emulation, plus `windows-ltsc2022` for the github-runner image ([ADR-001](docs/adr/ADR-001-multi-platform-native-runners.md))
 - **Multi-distro from one source** — github-runner and web-shell expand a single template into per-distro Dockerfiles at build time ([ADR-006](docs/adr/ADR-006-multi-distro-template-pattern.md))
-- **Supply-chain transparency** — every published image carries a Sigstore-attested SBOM, a Trivy CRITICAL scan history, and a multi-arch manifest reference. The dashboard surfaces these as click-through trust badges; the `/verify-images/` page documents how to reproduce each check locally.
+- **Supply-chain transparency** — the dashboard shows, for each published image, the digests that GHCR serves, its Trivy scan results and, when the image has one, its signed SBOM. These are click-through trust badges; the `/verify-images/` page documents how to reproduce each check locally.
 
 ## Quick start
 

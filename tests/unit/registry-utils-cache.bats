@@ -490,6 +490,23 @@ CURL_SINGLE
     [ "$tmp_count" -eq 0 ]
 }
 
+@test "two reads of one process, one after the other, write the token in two files of mode 600" {
+    source "$REPO_ROOT/helpers/logging.sh" 2>/dev/null || true
+    source "$REPO_ROOT/helpers/registry-utils.sh"
+    mv() { stat -c '%a %n' "${@: -2:1}" >> "$WORK_DIR/token-files"; command mv "$@"; }
+
+    # The second follows the first and finds no token in the cache. Both are
+    # subshells of one process: two of them at once must not share a file.
+    for _ in 1 2; do
+        rm -f "$GHCR_CACHE_DIR"/token-*
+        (umask 000; ghcr_get_token "oorabona/postgres" > /dev/null)
+    done
+    run cut -d' ' -f1 "$WORK_DIR/token-files"
+    [ "$output" = "$(printf '600\n600')" ] || { echo "$output"; return 1; }
+    [ "$(sort -u "$WORK_DIR/token-files" | wc -l)" -eq 2 ]
+    [ "$(find "$GHCR_CACHE_DIR" -maxdepth 1 -name 'token-*' | wc -l)" -eq 1 ]
+}
+
 # ---------------------------------------------------------------------------
 # D2-test-6 (FIX S): perarch/ subdir is disjoint from _ghcr_invalidate_index
 #   — calling _ghcr_invalidate_index does NOT delete any file under perarch/

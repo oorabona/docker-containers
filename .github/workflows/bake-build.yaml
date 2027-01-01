@@ -141,6 +141,19 @@ jobs:
             exit 1
           fi
 
+          # Every image carries a build record that holds its build arguments.
+          bad=$(jq -r '
+            .target | to_entries[]
+            | select([.value.attest[]?
+                | if type == "string" then (split(",") | map(split("=") | {(.[0]): .[1]}) | add) else . end
+                | select(.type == "provenance" and .mode == "max")] | length != 1)
+            | .key
+          ' bake-resolved.json)
+          if [[ -n "$bad" ]]; then
+            echo "::error::assertion failed: targets without a build record in mode max: $bad"
+            exit 1
+          fi
+
           # 3. no unexpanded @@ markers anywhere in the resolved output
           if grep -q '@@' bake-resolved.json; then
             echo "::error::assertion failed: unexpanded @@ marker found in bake-resolved.json"

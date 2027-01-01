@@ -87,10 +87,10 @@
       </div>
       <h1 id="dashboard-hero-title" class="dashboard-hero-title">
         Open-source Docker images,<br>
-        <span class="dashboard-hero-accent">built and signed every day.</span>
+        <span class="dashboard-hero-accent">built and scanned every day.</span>
       </h1>
       <p class="dashboard-hero-subtitle">
-        A curated fleet of Docker container images published to GHCR, with Docker Hub mirrored on a best-effort basis. Each image is built with automated upstream version monitoring, signed SBOM attestation via Sigstore, and an advisory Trivy CVE scan. Every detail page surfaces the build commit, manifest digest, and verifiable attestation so operators can audit provenance without leaving the dashboard.
+        A curated fleet of Docker container images published to GHCR, with Docker Hub mirrored on a best-effort basis. Each image is built with automated upstream version monitoring and an advisory Trivy CVE scan. The page of an image shows the digests that GHCR serves and, for an image that has a signed SBOM, its packages and the command that checks the signature.
       </p>
       <p class="dashboard-hero-cta">
         <a href="{{ '/about/' | relative_url }}" class="dashboard-hero-cta-link">Want to learn more? → About</a>
