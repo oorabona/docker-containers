@@ -225,7 +225,7 @@
                  data-trust="multi-arch"
                  href="https://github.com/{{ site.github_username | default: site.github.owner_name }}/{{ site.repository | default: site.github.repository_name }}/pkgs/container/{{ page.name }}"
                  rel="noopener noreferrer"
-                 title="View this image's multi-arch manifest on GHCR">🏗 {{ default_variant.multi_arch_platforms | join: " + " | upcase }}</a>
+                 title="View this image's {% if default_variant.multi_arch_platforms.size > 1 %}multi-arch manifest{% else %}platforms{% endif %} on GHCR">🏗 {{ default_variant.multi_arch_platforms | join: " + " | upcase }}</a>
             {%- else -%}
               <!-- aria-hidden hides the anchor from the AT tree while it carries display:none (WCAG 4.1.2). trust-strip.js removes the attribute on the show path. href matches the visible-branch destination so a future variant change reveals a working link. -->
               <a class="trust-badge trust-badge--multi-arch" data-trust="multi-arch" style="display: none" aria-hidden="true" href="https://github.com/{{ site.github_username | default: site.github.owner_name }}/{{ site.repository | default: site.github.repository_name }}/pkgs/container/{{ page.name }}" rel="noopener noreferrer"></a>

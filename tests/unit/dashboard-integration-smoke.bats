@@ -368,6 +368,8 @@ ALPHA='.versions[0].variants[0]'
     [ "$(site_value alpha "$ALPHA.size_arm64")" = "3.0MB" ]
     [ "$(site_value alpha "$ALPHA.image_platform")" = "linux/amd64" ]
     [ "$(site_value alpha "$ALPHA.manifest_digest_arm64")" = "sha256:$arm64" ]
+    # Without a signed document, the build details stay.
+    [ "$(site_value alpha "$ALPHA | [.last_build_iso, .build_commit, has(\"sbom_summary\")] | tojson")" = "[\"2026-12-01T10:00:00Z\",\"$COMMIT_A\",false]" ]
 }
 
 @test "site: an index made again around the same image keeps what belongs to the image" {
@@ -445,7 +447,7 @@ ALPHA='.versions[0].variants[0]'
     run site_generate
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 
-    [ "$(site_value alpha "$ALPHA | has(\"build_commit\") or has(\"build_args\")")" = false ]
+    [ "$(site_value alpha "$ALPHA | has(\"build_commit\") or has(\"build_args\") or has(\"base_images\")")" = false ]
     [ "$(site_value alpha "$ALPHA.base_image_digest")" = "$BASE_DIGEST" ]
     [ "$(site_value alpha "$ALPHA.last_build_iso")" = "2026-12-01T10:00:00Z" ]
 }
@@ -469,6 +471,7 @@ ALPHA='.versions[0].variants[0]'
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
 
     [ "$(site_value alpha "$ALPHA.attestation_id")" = 11 ]
+    [ "$(site_value alpha "$ALPHA.attestation_url")" = "https://github.com/oorabona/docker-containers/attestations/11" ]
     [ "$(site_value alpha "$ALPHA.sbom_packages | tojson")" = '{"apk":[{"n":"musl","v":"1.0"}]}' ]
 }
 
@@ -497,6 +500,7 @@ ALPHA='.versions[0].variants[0]'
 
     [ "$(site_value alpha "$ALPHA.published")" = true ]
     [ "$(site_value alpha "$ALPHA | has(\"sbom_summary\") or has(\"verify_command\") or has(\"attestation_url\")")" = false ]
+    [ "$(site_value alpha "$ALPHA.last_build_iso")" = 2026-12-01T10:00:00Z ]
 }
 
 @test "site: a document that lists only the image gives zero packages, a known number" {
@@ -584,6 +588,8 @@ ALPHA='.versions[0].variants[0]'
     base=$(put_image 2026-12-01T10:00:00Z)
     full=$(put_image 2026-12-02T10:00:00Z linux arm64)
     serve gamma 3.0-alpine "$(put_index "linux/amd64=$base")"
+    # "latest" names another image, of 4 MB.
+    serve gamma latest "$(put_index "linux/amd64=$(put_image 2026-12-03T10:00:00Z linux amd64 '{}' 2621440)")"
     serve gamma 3.0-alpine-full "$(put_index "linux/arm64=$full")"
 
     run site_generate
@@ -608,12 +614,22 @@ ALPHA='.versions[0].variants[0]'
     serve delta 3-alpine "$index"
     serve delta 3.1-alpine "$index"
     sign "$current" 21 2026-12-02T11:00:00Z "$current" musl@1.0@apk
+    # Each tag has its own scan: 3 findings for the one that the page gives.
+    mkdir -p "$SITE/.trivy-scan-history"
+    local tag high
+    for tag in 3-alpine:5 3.1-alpine:3; do
+        high=${tag#*:}
+        jq -n --argjson high "$high" '{last_scan: "2026-12-02T12:00:00Z", status: "dirty", alert_count: $high,
+            counts: {critical: 0, high: $high, medium: 0, low: 0, info: 0}}' \
+            > "$SITE/.trivy-scan-history/delta-${tag%:*}-linux-amd64.json"
+    done
 
     run site_generate
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [ "$(site_value delta .attestation_id)" = 21 ]
     [ "$(site_value delta '.multi_arch_platforms | tojson')" = '["amd64"]' ]
-    [ "$(site_value delta .trivy_summary.display_source)" = unavailable ]
+    [ "$(site_value delta .trivy_summary.counts.high)" = 3 ]
+    [ "$(site_value delta '.versions[0].variants[1].trivy_summary.counts.high')" = 5 ]
     # Another declared tag names the same image: it is the variant selected.
     [ "$(site_value delta .shown_variant_tag)" = 3-alpine ]
 
@@ -622,6 +638,7 @@ ALPHA='.versions[0].variants[0]'
     run site_generate
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [ "$(site_value delta .shown_variant_tag)" = null ]
+    [ "$(site_value delta .trivy_summary.counts.high)" = 3 ]
     [ "$(site_value delta .attestation_id)" = 21 ]
 }
 
@@ -734,8 +751,12 @@ assert_red() { # <text that the log must hold>
     [ "$(site_value alpha "$ALPHA.tag")" = 1.0 ]
     rm "$SITE/docs/site/image-history.json"
 
-    printf 'versions: [\n' > "$SITE/alpha/variants.yaml"
-    assert_red "alpha/variants.yaml"
+    local declaration
+    for declaration in 'versions: [' 'versions: abc' 'versions: {tag: "1.0"}' 'versions: [abc]' \
+        'versions: [{tag: "1.0", variants: abc}]' 'versions: [{tag: "1.0", variants: [abc]}]'; do
+        printf '%s\n' "$declaration" > "$SITE/alpha/variants.yaml"
+        assert_red "alpha/variants.yaml" || { echo "$declaration"; return 1; }
+    done
 }
 
 # read_tags <tag>...: what read_published_tags answers under bash -c, when every
@@ -804,26 +825,26 @@ read_tags() {
 
 @test "site: a repository that GHCR refuses is new only when the history shows it" {
     site_alpha
-    touch "$SERVICES/refused/alpha"
     rm "$SERVICES/versions/alpha"
-
-    # No history says which containers are known.
-    assert_red "alpha"
-
-    # The history knows this one.
-    printf '{"format":1,"tags":{"alpha:1.0":[{"digest":"%s","created":null,"packages":1,"changes":null}]}}' "$BASE_DIGEST" > "$SERVICES/history"
-    assert_red "alpha"
-
-    # The history knows others only.
-    sed -i 's/alpha:1.0/other:1.0/' "$SERVICES/history"
     local refusal
     for refusal in denied unknown; do
         echo "$refusal" > "$SERVICES/refused/alpha"
+        # No history says which containers are known.
+        rm -f "$SERVICES/history"
+        assert_red "alpha" || { echo "$refusal, no history"; return 1; }
+
+        # The history knows this one.
+        printf '{"format":1,"tags":{"alpha:1.0":[{"digest":"%s","created":null,"packages":1,"changes":null}]}}' "$BASE_DIGEST" > "$SERVICES/history"
+        assert_red "alpha" || { echo "$refusal, known"; return 1; }
+
+        # The history knows others only.
+        sed -i 's/alpha:1.0/other:1.0/' "$SERVICES/history"
         run site_generate
         [ "$status" -eq 0 ] || { echo "$refusal: $output"; return 1; }
         [ "$(site_value alpha .status_text)" = "Never published" ]
         [ "$(site_value alpha "$ALPHA.published")" = false ]
         [ "$(site_history other:1.0 length)" = 1 ]
+        rm "$SITE/docs/site/image-history.json"
     done
 }
 
@@ -892,8 +913,10 @@ changes_of() { # <row>
 
     # No change: the same rows, and the changes are not computed again.
     : > "$SERVICES/gh-requests"
+    echo '{"latest":{"npm":{"leftpad":{"latest":"3.0.0"}}}}' > "$_DEPENDENCY_FRESHNESS_FIXTURE"
+    cp "$SERVICES/history" "$TEST_TEMP_DIR/history-before"
     generate_and_deploy
-    cmp "$SITE/docs/site/image-history.json" "$SERVICES/history"
+    cmp "$SITE/docs/site/image-history.json" "$TEST_TEMP_DIR/history-before"
     [ "$(site_history alpha:1.0 length)" = 2 ]
     [ "$(changes_of 0)" = "+3 -2 ~1" ]
     run grep -c "attestation verify.*${first#sha256:}" "$SERVICES/gh-requests"
@@ -915,6 +938,10 @@ changes_of() { # <row>
     run bash -c 'cd "$1" && source helpers/published-image.sh && write_image_history "$2/read" "$2/online.json" "$2/new.json"' \
         _ "$PROJECT_ROOT" "$TEST_TEMP_DIR"
     chmod 700 "$TEST_TEMP_DIR/read/beta"
+    [ "$status" -ne 0 ]
+    [ ! -e "$TEST_TEMP_DIR/new.json" ]
+    run bash -c 'cd "$1" && source helpers/published-image.sh && sort() { return 1; }
+        write_image_history "$2/read" "$2/online.json" "$2/new.json"' _ "$PROJECT_ROOT" "$TEST_TEMP_DIR"
     [ "$status" -ne 0 ]
     [ ! -e "$TEST_TEMP_DIR/new.json" ]
 }
@@ -999,6 +1026,7 @@ changes_of() { # <row>
     [ "$(site_history alpha:1.0 length)" = 2 ]
     [ "$(site_history alpha:1.0 '.[0].packages')" = 2 ]
     [ "$(changes_of 0)" = "+1 -0 ~1" ]
+    [ "$(site_history alpha:1.0 '.[1].packages')" = 1 ]
 
     # The document that arrives late is the one of the previous image.
     local third
@@ -1010,6 +1038,8 @@ changes_of() { # <row>
     sign "${third#sha256:}" 98 2026-12-05T11:00:00Z "${third#sha256:}" musl@1.1@apk zlib@1@apk
     generate_and_deploy
     [ "$(changes_of 0)" = "+0 -1 ~0" ]
+    # The row of that previous image does not change.
+    [ "$(site_history alpha:1.0 '.[1] | [.packages, .changes] | tojson')" = "[null,null]" ]
 }
 
 @test "history: the image itself is not one of its changes" {
@@ -1142,7 +1172,7 @@ site_job_runs() {
 }
 
 @test "the site is made and published after a green or a red build on master, and no other" {
-    local job conclusion
+    local job conclusion event
     for job in build deploy; do
         for conclusion in success failure; do
             [ "$(site_job_runs "$job" workflow_run ".github.event.workflow_run.conclusion = \"$conclusion\"")" = true ] \
@@ -1158,14 +1188,21 @@ site_job_runs() {
     done
     # A site that could not be made is never published.
     [ "$(yq -r '.jobs.deploy.needs' "$PROJECT_ROOT/.github/workflows/update-dashboard.yaml")" = build ]
-    [ "$(site_job_runs deploy workflow_run '.status = "failure"')" = false ]
+    for event in workflow_run push schedule workflow_dispatch; do
+        [ "$(site_job_runs deploy "$event" '.status = "failure"')" = false ] || { echo "deploy runs after a red $event"; return 1; }
+    done
 }
 
 @test "the statistics jobs still wait for a green build" {
-    local job
+    local job event
     for job in collect-stats-snapshot commit-stats-snapshot; do
         [ "$(site_job_runs "$job" workflow_run '.needs."collect-stats-snapshot".result = "success"')" = true ]
         [ "$(site_job_runs "$job" workflow_run '.needs."collect-stats-snapshot".result = "success" | .github.event.workflow_run.conclusion = "failure"')" = false ]
         [ "$(site_job_runs "$job" workflow_run '.needs."collect-stats-snapshot".result = "success" | .github.event.workflow_run.event = "pull_request"')" = false ]
+    done
+    # Nothing is committed when the collection failed.
+    for event in workflow_run push schedule workflow_dispatch; do
+        [ "$(site_job_runs commit-stats-snapshot "$event" '.needs."collect-stats-snapshot".result = "failure" | .status = "failure"')" = false ] \
+            || { echo "the snapshot is committed after a red $event"; return 1; }
     done
 }

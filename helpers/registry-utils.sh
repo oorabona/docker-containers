@@ -299,10 +299,14 @@ ghcr_get_token() {
 
     # Cache write: only non-empty tokens and only when cache is enabled.
     # When cache is disabled, token is returned but not persisted (degraded mode).
-    # (atomic write to avoid torn reads; umask 077 subshell ensures tmp is born
-    # 0600 even if chmod fails; chmod kept as belt-and-suspenders; mv preserves mode.)
+    # (atomic write to avoid torn reads: mktemp gives each writer, parallel
+    # subshells included, its own file with mode 0600; mv preserves the mode.)
     if [[ -n "$token" && -n "$keyfile" ]] && _ghcr_cache_enabled; then
-        ( umask 077; printf '%s' "$token" > "${keyfile}.tmp.$$" ) 2>/dev/null && chmod 600 "${keyfile}.tmp.$$" 2>/dev/null && mv -f "${keyfile}.tmp.$$" "$keyfile" 2>/dev/null || true
+        local token_tmp
+        if token_tmp=$(mktemp "${keyfile}.tmp.XXXXXX" 2>/dev/null); then
+            { printf '%s' "$token" > "$token_tmp" && mv -f "$token_tmp" "$keyfile"; } 2>/dev/null \
+                || rm -f "$token_tmp"
+        fi
     fi
 
     echo "$token"

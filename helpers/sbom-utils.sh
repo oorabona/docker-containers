@@ -745,35 +745,34 @@ _enrich_changelog_latest_results() {
         )
     fi
 
-    jq -cn --argjson non_apk "$non_apk_results" --argjson apk "$apk_results" '$non_apk + $apk'
+    # One argument of a command holds 128 KiB: a list goes through a pipe or a file.
+    printf '%s\n%s\n' "$non_apk_results" "$apk_results" | jq -cs 'add'
 }
 
-_enrich_changelog_add_enrichment() {
-    local enrichments_json="$1"
-    local pkg_type="$2"
-    local name="$3"
-    local installed="$4"
-    local latest="$5"
-    local freshness="$6"
+_enrich_changelog_enrichment() {
+    local pkg_type="$1"
+    local name="$2"
+    local installed="$3"
+    local latest="$4"
+    local freshness="$5"
     local latest_is_null=false
 
     [[ -z "$latest" || "$latest" == "null" ]] && latest_is_null=true
 
     jq -cn \
-        --argjson enrichments "$enrichments_json" \
         --arg pkg_type "$pkg_type" \
         --arg name "$name" \
         --arg installed "$installed" \
         --arg latest "$latest" \
         --arg freshness "$freshness" \
         --argjson latest_is_null "$latest_is_null" \
-        '$enrichments + [{
+        '{
             pkg_type: $pkg_type,
             name: $name,
             installed: $installed,
             latest: (if $latest_is_null then null else $latest end),
             freshness: $freshness
-        }]'
+        }'
 }
 
 # Enrich compare_sboms output with latest-version and freshness metadata.
@@ -895,13 +894,12 @@ enrich_changelog() (
         log_warning "Dependency freshness latest-version batch returned malformed JSON; marking affected checks as query-failed"
         latest_results="[]"
     fi
-    if ! latest_results=$(jq -cn --argjson latest "$latest_results" --argjson skipped "$skipped_results_json" '$latest + $skipped'); then
+    if ! latest_results=$(printf '%s\n%s\n' "$latest_results" "$skipped_results_json" | jq -cs 'add'); then
         log_error "Failed to combine dependency freshness results: $changelog_file"
         return 1
     fi
 
-    local enrichments row pkg_type name installed resolver latest_record latest query_failed skipped freshness version_gt_status
-    enrichments="[]"
+    local enrichments="" enrichment row pkg_type name installed resolver latest_record latest query_failed skipped freshness version_gt_status
     local eligible_rows
     if ! eligible_rows=$(jq -c '.[]' <<< "$eligible_json"); then
         log_error "Failed to enumerate eligible changelog changes: $changelog_file"
@@ -959,11 +957,12 @@ enrich_changelog() (
             freshness="query-failed"
         fi
 
-        if ! enrichments=$(_enrich_changelog_add_enrichment \
-            "$enrichments" "$pkg_type" "$name" "$installed" "$latest" "$freshness"); then
+        if ! enrichment=$(_enrich_changelog_enrichment \
+            "$pkg_type" "$name" "$installed" "$latest" "$freshness"); then
             log_error "Failed to construct dependency freshness enrichment: $changelog_file"
             return 1
         fi
+        enrichments+="$enrichment"$'\n'
     done <<< "$eligible_rows"
 
     local tmp_file
@@ -971,7 +970,7 @@ enrich_changelog() (
         log_error "Failed to create temporary enriched changelog: $changelog_file"
         return 1
     fi
-    if ! jq --argjson enrichments "$enrichments" '
+    if ! jq --slurpfile enrichments <(printf '%s' "$enrichments") '
         def installed_version: .to // .version;
         ($enrichments
             | map({

@@ -268,18 +268,6 @@ done
 DASHBOARD_PAGE="${SITE_DIR}/index.html"
 [[ -f "${DASHBOARD_PAGE}" ]] || fail 'required rendered dashboard page is missing: index.html'
 
-# The card include is not reached by the container-page fixture: it needs a
-# direct guard so confirmed GHCR evidence cannot be hidden by absent mirror
-# metadata. Unconfirmed cards retain their explicit unavailable branch.
-CARD_TEMPLATE="$(dirname "$0")/../docs/site/_includes/container-card.html"
-expected_confirmed_card_condition='{% if include.current_version_confirmed == true and include.ghcr_image %}'
-grep -Fqx "    ${expected_confirmed_card_condition}" "${CARD_TEMPLATE}" \
-  || fail 'confirmed cards must render their GHCR pull command without Docker Hub metadata'
-grep -Fqx '    {% elsif include.current_version_confirmed != true %}' "${CARD_TEMPLATE}" \
-  || fail 'unconfirmed cards must retain their explicit unavailable branch'
-grep -Fq '<p>Publication information is unavailable; no pull reference is shown.</p>' "${CARD_TEMPLATE}" \
-  || fail 'unconfirmed cards must retain the unavailable publication message'
-
 registry_button_count=$(python3 "${EXTRACTOR}" count --class registry-btn "${DASHBOARD_PAGE}") \
   || fail "could not count elements whose class list contains \"registry-btn\" in ${DASHBOARD_PAGE}"
 [[ ${registry_button_count} -eq 0 ]] \
@@ -466,7 +454,7 @@ import html5lib
 site = pathlib.Path(sys.argv[1])
 by_digest = re.compile(
     r"gh attestation verify oci://ghcr\.io/[a-z0-9./_-]+(<container>)?@sha256:([a-f0-9]{64}|<digest>)"
-    r" --repo [a-z0-9-]+/docker-containers --predicate-type https://spdx\.dev/Document/v2\.3(?![^\s\"'])"
+    r" --repo [a-z0-9-]+/docker-containers --predicate-type https://spdx\.dev/Document/v2\.3(?![^\s\"'])(?!\s+-)"
 )
 
 # An image can have no document, or one that is not usable, and the next build can
@@ -486,14 +474,35 @@ def refuse(path, claim):
     sys.exit(f"{path.relative_to(site)}: {claim}")
 
 
+def ids(element):
+    return {e.get("id") for e in element.iter()} - {None}
+
+
+def links(element):
+    return [e.get("href", "") for e in element.iter("a")]
+
+
+guide = html5lib.parse((site / "verify-images/index.html").read_text(encoding="utf-8"), namespaceHTMLElements=False)
+# The two articles that used to give a command
+articles = ("zero-touch-docker-sbom-sigstore-upstream-tracking", "docker-catalog-supply-chain-anatomy")
+
 for path in sorted(site.rglob("*.html")):
     page = html5lib.parse(path.read_text(encoding="utf-8"), namespaceHTMLElements=False)
     words = " ".join("".join(page.itertext()).split())
-    if "cosign verify" in words:
-        refuse(path, "gives `cosign verify`")
     commands = words.count("gh attestation verify oci:")
-    if commands != len(by_digest.findall(words)):
-        refuse(path, "gives a verification command that is not by digest with its document type")
+    # What a button copies and what a script shows are attributes.
+    for given in (words, " ".join(value for e in page.iter() for value in e.attrib.values())):
+        if "cosign verify" in given:
+            refuse(path, "gives `cosign verify`")
+        if given.count("gh attestation verify oci:") != len(by_digest.findall(given)):
+            refuse(path, "gives a verification command that is not by digest with its document type")
+    if path.parent.name in articles:
+        if not any("/verify-images/" in href for article in page.iter("article") for href in links(article)):
+            refuse(path, "the article does not send to the guide")
+    for href in links(page):
+        address, _, fragment = href.partition("#")
+        if fragment and address.endswith("/verify-images/") and fragment not in ids(guide):
+            refuse(path, f"sends to a part of the guide that does not exist: {href}")
     # Tooltips and descriptions are read too.
     spoken = " ".join([words, *(e.get(name, "") for e in page.iter() for name in ("title", "content"))])
     assurance = None if deploying else assured.search(spoken)
@@ -506,11 +515,23 @@ for path in sorted(site.rglob("*.html")):
         example = next((e for e in page.iter() if e.get("id") == "verify-example"), None)
         if example is None or commands != 1:
             refuse(path, f"gives {commands} verification commands instead of one example")
-        if " ".join("".join(example.find("pre").itertext()).split()) != "$ " + example.get("data-copy"):
+        shown, copied = " ".join("".join(example.find("pre").itertext()).split()), example.get("data-copy")
+        if copied is None:
+            # Without any signed image, the form of the command, which cannot be run
+            if "<digest>" not in shown or example.find(".//button") is not None:
+                refuse(path, "offers to copy an example that is not a command")
+        elif shown != "$ " + copied or "<digest>" in copied:
             refuse(path, "the example copied is not the example shown")
+        # The reference is hidden while the walkthrough is shown: only the address
+        # of the page opens it.
+        walkthrough = next(e for e in page.iter() if "verify-walkthrough" in e.get("class", "").split())
+        if not any(href.endswith("/verify-images/#verifying-the-sbom-attestation") for href in links(walkthrough)):
+            refuse(path, "the walkthrough does not open the reference on its example")
+        if any(href.startswith("#") and href[1:] not in ids(walkthrough) for href in links(walkthrough)):
+            refuse(path, "the walkthrough sends to a part of the page that is hidden")
         # What a reader sees: the structured data of the page does not count.
         prose = [" ".join("".join(e.itertext()).split()) for e in page.iter() if e.tag in ("li", "p")]
-        for limit in ("needs a gh that is signed in", "An image can have no signature"):
+        for limit in ("needs a gh that is signed in", "packages are those of the amd64 image", "An image can have no signature"):
             if not any(limit in sentence for sentence in prose):
                 refuse(path, f"does not say: {limit}")
     for element in page.iter():

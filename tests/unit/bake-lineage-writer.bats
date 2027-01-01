@@ -171,20 +171,36 @@ run_step_body() {
     if [ "$status" -eq 0 ]; then echo success; else echo failure; fi > "$TEST_TEMP_DIR/outcome"
 }
 
-# run_signing_step <job> <step id> [NAME=value]...
-run_signing_step() {
-    local job=$1 step=$2
-    shift 2
-    run_step_body "$(step_field "$job" "$step" .run)" "$@"
+# What the expressions of a job read when each of its steps has succeeded, for
+# the image app:1.
+job_context() { # <job> <jq change>
+    yq -o json ".jobs.\"$1\".steps" "$WORKFLOW" | jq -c '{status: "success", job: {status: "success"},
+        github: {event_name: "push", repository_owner: "example", run_id: "77"},
+        matrix: {build: {container: "app", tag: "1", variant: "base", os: "linux"}, arch: "amd64"},
+        runner: {temp: env.TEST_TEMP_DIR},
+        steps: (map(select(.id) | {(.id): {outcome: "success", outputs: {}}}) | add)}' | jq -c "$2"
 }
 
-# What the expressions of the job of app:1 read once the step <id> has run.
-context_after() { # <id>
-    jq -Rsc --arg step "$1" --arg outcome "$(< "$TEST_TEMP_DIR/outcome")" '{
-        github: {event_name: "push", repository_owner: "example", run_id: "77"},
-        matrix: {build: {container: "app", tag: "1"}, arch: "amd64"},
-        steps: {($step): {outcome: $outcome, outputs: (split("\n") | map(select(contains("="))
-            | capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries)}}}' "$TEST_TEMP_DIR/github-output"
+# run_job_step <job> <step id or name> [jq change to the context]: run a step with
+# the values that the workflow gives it, if its condition holds. CONTEXT is then
+# what the next steps read.
+run_job_step() {
+    local name value
+    local -a values=()
+    CONTEXT=$(job_context "$1" "${3:-.}")
+    [ "$(holds "$(step_field "$1" "$2" '.if // ""')" "$CONTEXT")" = true ] || { echo "the step $2 is skipped"; return 1; }
+    while IFS=$'\t' read -r name value; do
+        [ -z "$name" ] || values+=("$name=$(rendered "$value" "$CONTEXT")")
+    done < <(step_field "$1" "$2" '.env // {} | to_entries | .[] | [.key, .value] | @tsv')
+    run_step_body "$(step_field "$1" "$2" .run)" "${values[@]}"
+    CONTEXT=$(context_after "$2" "$CONTEXT")
+}
+
+# The context once the step <id> has run.
+context_after() { # <id> <context before>
+    jq -Rsc --arg step "$1" --arg outcome "$(< "$TEST_TEMP_DIR/outcome")" --argjson context "$2" '
+        (split("\n") | map(select(contains("=")) | capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries) as $outputs
+        | $context | .steps[$step] = {outcome: $outcome, outputs: $outputs}' "$TEST_TEMP_DIR/github-output"
 }
 
 holds() { # <condition> <context>
@@ -198,11 +214,9 @@ rendered() { # <text> <context>
 
 # What the signing action receives, "<name>@<digest> <document>", once the step
 # before it has run, or nothing when it is skipped.
-given_to_signing_action() { # <job> <step id> <name of the signing step>
-    local context
-    context=$(context_after "$2")
-    [ "$(holds "$(step_field "$1" "$3" .if)" "$context")" = true ] || return 0
-    rendered "$(step_field "$1" "$3" '.with | ."subject-name" + "@" + ."subject-digest" + " " + ."sbom-path"')" "$context"
+given_to_signing_action() { # <job> <name of the signing step>
+    [ "$(holds "$(step_field "$1" "$2" .if)" "$CONTEXT")" = true ] || return 0
+    rendered "$(step_field "$1" "$2" '.with | ."subject-name" + "@" + ."subject-digest" + " " + ."sbom-path"')" "$CONTEXT"
 }
 
 described_by() { # <document>
@@ -220,18 +234,18 @@ described_by() { # <document>
     echo other > "$REGISTRY/syft-${other#* sha256:}"
     # The tags of the intermediate images name another image by now.
     cp "$REGISTRY/${moved% *}" "$REGISTRY/good:1-amd64"
+    mkdir -p "$TEST_TEMP_DIR/.bake-plan" "$TEST_TEMP_DIR/.build-lineage"
     printf '[%s,%s,%s,%s]\n' \
         '{"container":"good","tag":"1","target_id":"t-good","intermediate_ref":"${REMOTE_CR}/good:1"}' \
         '{"container":"bad","tag":"2","target_id":"t-bad","intermediate_ref":"${REMOTE_CR}/bad:2"}' \
         '{"container":"other","tag":"3","target_id":"t-other","intermediate_ref":"${REMOTE_CR}/other:3"}' \
-        '{"container":"absent","tag":"4","target_id":"t-absent","intermediate_ref":"${REMOTE_CR}/absent:4"}' > "$PLAN"
+        '{"container":"absent","tag":"4","target_id":"t-absent","intermediate_ref":"${REMOTE_CR}/absent:4"}' > "$TEST_TEMP_DIR/.bake-plan/bake-plan.json"
     jq -n --arg good "${good% *}" --arg bad "${bad% *}" --arg other "${other% *}" '{
         "t-good": {"containerimage.digest": $good}, "t-bad": {"containerimage.digest": $bad},
         "t-other": {"containerimage.digest": $other}}' > "$METADATA"
-    mkdir -p "$TEST_TEMP_DIR/.build-lineage"
     echo '{}' > "$TEST_TEMP_DIR/.build-lineage/absent-4.sbom.json"
 
-    run_signing_step bake-build-amd64 bake-sbom BAKE_PLAN_FILE="$PLAN" BAKE_METADATA_FILE="$METADATA" REMOTE_CR=ghcr.io/example
+    run_job_step bake-build-amd64 bake-sbom
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [ "$(cd "$TEST_TEMP_DIR/.build-lineage" && ls)" = "good-1.sbom.json" ]
     [ "$(described_by .build-lineage/good-1.sbom.json)" = "${good#* }" ]
@@ -243,12 +257,11 @@ described_by() { # <document>
     [ "$output" -eq 0 ]
 
     # The lists made are kept under the name that the signing job asks for.
-    local context upload="Upload bake SBOM artifact"
-    context=$(context_after bake-sbom)
-    [ "$(holds "$(step_field bake-build-amd64 "$upload" .if)" "$context")" = true ]
+    local upload="Upload bake SBOM artifact"
+    [ "$(holds "$(step_field bake-build-amd64 "$upload" .if)" "$CONTEXT")" = true ]
     [ "$(step_field bake-build-amd64 "$upload" .with.path)" = ".build-lineage/*.sbom.json" ]
-    [ "$(rendered "$(step_field bake-build-amd64 "$upload" .with.name)" "$context")" = bake-sboms-77 ]
-    [ "$(rendered "$(step_field bake-attest download-sbom .with.name)" "$context")" = bake-sboms-77 ]
+    [ "$(rendered "$(step_field bake-build-amd64 "$upload" .with.name)" "$CONTEXT")" = bake-sboms-77 ]
+    [ "$(rendered "$(step_field bake-attest download-sbom .with.name)" "$CONTEXT")" = bake-sboms-77 ]
 
     # That job runs even when the build of another image, or the merge, failed.
     [ "$(holds "$(yq -r '.jobs."bake-attest".if' "$WORKFLOW")" '{"github": {"event_name": "push"}, "status": "failure", "needs": {
@@ -256,10 +269,22 @@ described_by() { # <document>
         "bake-build-amd64": {"result": "failure"}, "bake-merge": {"result": "failure"}}}')" = true ]
 }
 
-# sign_bake <container> <tag> <index digest of this build, or "">
+# sign_bake <container> <tag> [<container> <tag> <index digest>]...: the signing job
+# of an image, after an amd64 build that pushed these ones. The arm64 build pushed
+# the same tags with other digests.
 sign_bake() {
-    run_signing_step bake-attest attest-setup MATRIX_CONTAINER="$1" MATRIX_TAG="$2" REMOTE_CR=ghcr.io/example \
-        PUSHED_CELLS="$(jq -nc --arg c "$1" --arg t "$2" --arg d "$3" 'if $d == "" then [] else [{container: $c, tag: $t, digest: $d}] end')"
+    local image arch cells needs='{}'
+    image=$(jq -nc '{container: $ARGS.positional[0], tag: $ARGS.positional[1]}' --args "$1" "$2")
+    shift 2
+    for arch in amd64 arm64; do
+        cells=$(jq -nc --arg arch "$arch" '[$ARGS.positional | _nwise(3) | {container: .[0], tag: .[1],
+            digest: (if $arch == "amd64" then .[2] else "sha256:" + "d" * 64 end)}] | tojson' --args "$@")
+        needs=$(jq -c --arg job "bake-build-$arch" --arg cells "$(rendered \
+            "$(JOB="bake-build-$arch" yq -r '.jobs[strenv(JOB)].outputs.pushed_cells' "$WORKFLOW")" \
+            "$(jq -c '{steps: {"build-results": {outputs: {pushed_cells: .}}}}' <<< "$cells")")" \
+            '.[$job].outputs.pushed_cells = $cells' <<< "$needs")
+    done
+    run_job_step bake-attest attest-setup ".matrix.build = $image | .needs = $needs"
 }
 
 # document_for <file> <sha256:digest described> [sha256:digest of an inner package]
@@ -279,9 +304,9 @@ document_for() {
     cp "$REGISTRY/${moved% *}" "$REGISTRY/app:1-amd64"
     document_for "$TEST_TEMP_DIR/.sbom-attest/app-1.sbom.json" "${pushed#* }"
 
-    sign_bake app 1 "${pushed% *}"
+    sign_bake app 1 app 1 "${pushed% *}"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" = "ghcr.io/example/app@${pushed#* } .sbom-attest/app-1.sbom.json" ]
+    [ "$(given_to_signing_action bake-attest "Attest SBOM (bake)")" = "ghcr.io/example/app@${pushed#* } .sbom-attest/app-1.sbom.json" ]
 }
 
 @test "bake: a package list of another image is never signed, and the log names the image" {
@@ -293,51 +318,69 @@ document_for() {
 
     # Left by an earlier attempt of the run.
     document_for "$document" "${earlier#* }"
-    sign_bake app 1 "${pushed% *}"
+    sign_bake app 1 app 1 "${pushed% *}"
     [ "$status" -eq 0 ]
-    [ -z "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" ]
+    [ -z "$(given_to_signing_action bake-attest "Attest SBOM (bake)")" ]
     [[ "$output" == *"::warning::"*"app:1"* ]]
 
     # Only a package inside it has the digest of the image.
     document_for "$document" "${earlier#* }" "${pushed#* }"
-    sign_bake app 1 "${pushed% *}"
-    [ -z "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" ]
+    sign_bake app 1 app 1 "${pushed% *}"
+    [ -z "$(given_to_signing_action bake-attest "Attest SBOM (bake)")" ]
 
     # The right document, but this build pushed no such image.
     document_for "$document" "${pushed#* }"
-    sign_bake app 1 ""
+    sign_bake app 1
     [ "$status" -eq 0 ]
-    [ -z "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" ]
+    [ -z "$(given_to_signing_action bake-attest "Attest SBOM (bake)")" ]
     [[ "$output" == *"::warning::"*"app:1"* ]]
 
     rm "$document"
-    sign_bake app 1 "${pushed% *}"
+    sign_bake app 1 app 1 "${pushed% *}"
     [ "$status" -eq 0 ]
-    [ -z "$(given_to_signing_action bake-attest attest-setup "Attest SBOM (bake)")" ]
+    [ -z "$(given_to_signing_action bake-attest "Attest SBOM (bake)")" ]
     [[ "$output" == *"::warning::"*"app:1"* ]]
+}
+
+@test "bake: an image without a package list does not prevent the signature of the next one" {
+    install_registry_tools
+    local first pushed
+    first=$(push_image linux first)
+    pushed=$(push_image linux app)
+    document_for "$TEST_TEMP_DIR/.sbom-attest/app-1.sbom.json" "${pushed#* }"
+
+    sign_bake first 1 first 1 "${first% *}" app 1 "${pushed% *}"
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ -z "$(given_to_signing_action bake-attest "Attest SBOM (bake)")" ]
+    [[ "$output" == *"::warning::"*"first:1"* ]]
+    sign_bake app 1 first 1 "${first% *}" app 1 "${pushed% *}"
+    [ "$(given_to_signing_action bake-attest "Attest SBOM (bake)")" = "ghcr.io/example/app@${pushed#* } .sbom-attest/app-1.sbom.json" ]
+    # The failure of one job of the matrix does not cancel the others.
+    [ "$(yq -r '.jobs."bake-attest".strategy."fail-fast"' "$WORKFLOW")" = false ]
 }
 
 @test "matrix: the image that the job left at its tag is described and signed" {
     install_registry_tools
     mkdir -p "$TEST_TEMP_DIR/.build-lineage"
-    local pushed
+    local pushed loaded='.steps.build.outputs.image_loaded = "true"'
     pushed=$(push_image linux app)
+    [ "$(holds "$(step_field build-and-push install-syft .if)" "$(job_context build-and-push "$loaded")")" = true ]
 
     # Flattened to a manifest, or still an index when the flattening failed.
     local served
     for served in "${pushed#* }" "${pushed% *}"; do
         cp "$REGISTRY/$served" "$REGISTRY/app:1-amd64"
-        run_signing_step build-and-push sbom CONTAINER=app TAG=1 GITHUB_USERNAME=example
+        run_job_step build-and-push sbom "$loaded"
         [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-        [ "$(given_to_signing_action build-and-push sbom "Attest SBOM")" = "ghcr.io/example/app@${pushed#* } .build-lineage/app-1.sbom.json" ]
+        [ "$(given_to_signing_action build-and-push "Attest SBOM")" = "ghcr.io/example/app@${pushed#* } .build-lineage/app-1.sbom.json" ]
         [ "$(described_by .build-lineage/app-1.sbom.json)" = "${pushed#* }" ]
     done
 
     local how
     for how in fails other; do
         echo "$how" > "$REGISTRY/syft-${pushed#* sha256:}"
-        run_signing_step build-and-push sbom CONTAINER=app TAG=1 GITHUB_USERNAME=example
-        [ -z "$(given_to_signing_action build-and-push sbom "Attest SBOM")" ]
+        run_job_step build-and-push sbom "$loaded"
+        [ -z "$(given_to_signing_action build-and-push "Attest SBOM")" ]
         [[ "$output" == *"example/app@${pushed#* }"* ]] || { echo "$how: $output"; return 1; }
     done
 }
@@ -355,34 +398,64 @@ document_for() {
     run_step_body "$(yq -r '.runs.steps[] | select(.id == "push-ghcr") | .run' "$action")" \
         IMAGE_NAME=example/app CURRENT_TAG=1 PLATFORM_SUFFIX=amd64
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    context=$(context_after push-ghcr)
-    context=$(jq -c --arg digest "$(rendered "$(yq -r '.outputs.pushed_digest.value' "$action")" "$context")" \
-        '.steps.build.outputs.pushed_digest = $digest' <<< "$context")
-    run_step_body "$(step_field build-and-push "$emit" .run)" JOB_STATUS=success \
-        BUILD_CONTAINER=app BUILD_VARIANT=base BUILD_TAG=1 BUILD_ARCH=amd64 \
-        PUSHED_DIGEST="$(rendered "$(step_field build-and-push "$emit" .env.PUSHED_DIGEST)" "$context")"
+    context=$(context_after push-ghcr '{}')
+    run_job_step build-and-push "$emit" \
+        ".steps.build.outputs.pushed_digest = \"$(rendered "$(yq -r '.outputs.pushed_digest.value' "$action")" "$context")\""
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    context=$CONTEXT
     [ "$(rendered "$(step_field build-and-push upload_build_result .with.name)" "$context")" = build-result-app-1-amd64 ]
     [ "$(rendered "$(step_field create-manifest windows-build-result .with.name)" "$context")" = build-result-app-1-amd64 ]
     mv "$TEST_TEMP_DIR/$(rendered "$(step_field build-and-push upload_build_result .with.path)" "$context")" \
         "$TEST_TEMP_DIR/$(step_field create-manifest windows-build-result .with.path)"
 
     cp "$REGISTRY/${moved#* }" "$REGISTRY/app:1-amd64"
-    run_signing_step create-manifest sbom-windows CONTAINER=app TAG=1 GITHUB_USERNAME=example
+    local windows='.matrix.build.os = "windows"'
+    [ "$(holds "$(step_field create-manifest install-syft-windows .if)" "$(job_context create-manifest "$windows")")" = true ]
+    run_job_step create-manifest sbom-windows "$windows"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-    [ "$(given_to_signing_action create-manifest sbom-windows "Attest SBOM (Windows)")" = "ghcr.io/example/app@${pushed#* } .build-lineage/app-1.sbom.json" ]
+    [ "$(given_to_signing_action create-manifest "Attest SBOM (Windows)")" = "ghcr.io/example/app@${pushed#* } .build-lineage/app-1.sbom.json" ]
+    [ "$(described_by .build-lineage/app-1.sbom.json)" = "${pushed#* }" ]
+
+    echo fails > "$REGISTRY/syft-${pushed#* sha256:}"
+    run_job_step create-manifest sbom-windows "$windows"
+    [ -z "$(given_to_signing_action create-manifest "Attest SBOM (Windows)")" ]
+    [[ "$output" == *"example/app@${pushed#* }"* ]] || { echo "$output"; return 1; }
 
     echo '{"container":"app","tag":"1"}' > "$result"
-    run_signing_step create-manifest sbom-windows CONTAINER=app TAG=1 GITHUB_USERNAME=example
-    [ -z "$(given_to_signing_action create-manifest sbom-windows "Attest SBOM (Windows)")" ]
+    run_job_step create-manifest sbom-windows "$windows"
+    [ -z "$(given_to_signing_action create-manifest "Attest SBOM (Windows)")" ]
     [[ "$output" == *"::warning::"*"app:1"* ]]
 }
 
-@test "a package list or a signature that fails does not fail the build" {
-    run yq -o=json '[.jobs[].steps[] | select((.uses // "" | test("^actions/attest-sbom@")) or .id == "sbom" or .id == "sbom-windows" or .id == "bake-sbom")
-        | {"name": .name, "tolerated": (."continue-on-error" == true)}]' "$WORKFLOW"
-    [ "$status" -eq 0 ]
-    [ "$(jq 'length' <<< "$output")" -eq 6 ]
-    [ "$(jq -c '[.[] | select(.tolerated | not) | .name]' <<< "$output")" = '[]' ]
+# after_failure <job> <step id or name>: the colour of the job once that step has
+# failed, and the later steps that run.
+after_failure() {
+    local context condition name ran="" found=""
+    context=$(job_context "$1" '.matrix.build.os = "windows"')
+    [ "$(step_field "$1" "$2" '."continue-on-error"')" = true ] || context=$(jq -c '.status = "failure"' <<< "$context")
+    context=$(jq -c --arg step "$2" '.steps[$step].outcome = "failure"' <<< "$context")
+    while IFS= read -r name; do
+        if [ -n "$found" ]; then
+            condition=$(step_field "$1" "$name" '.if // ""')
+            [ "$(holds "$condition" "$context")" != true ] || ran+=", $name"
+        elif [ "$name" = "$(step_field "$1" "$2" .name)" ]; then
+            found=yes
+        fi
+    done < <(JOB="$1" yq -r '.jobs[strenv(JOB)].steps[].name' "$WORKFLOW")
+    printf '%s: %s\n' "$(jq -r .status <<< "$context")" "${ran#, }"
+}
+
+@test "after a package list or a signature that fails, the job is green and no step reads that failure" {
+    local after="success: Emit build-result artifact (manifest), Upload build-result artifact (manifest)"
+    [ "$(after_failure build-and-push sbom)" = "success: " ]
+    [ "$(after_failure build-and-push "Attest SBOM")" = "success: " ]
+    [ "$(after_failure create-manifest sbom-windows)" = "$after" ]
+    [ "$(after_failure create-manifest "Attest SBOM (Windows)")" = "$after" ]
+    [ "$(after_failure bake-build-amd64 bake-sbom)" = "success: Upload build lineage (bake amd64)" ]
+    [ "$(after_failure bake-attest "Attest SBOM (bake)")" = "success: " ]
+    # There is no other signature.
+    [ "$(yq -o json '[.jobs[].steps[] | select(.uses == "actions/attest-sbom@*") | .name]' "$WORKFLOW" | jq -c .)" \
+        = '["Attest SBOM","Attest SBOM (Windows)","Attest SBOM (bake)"]' ]
 }
 
 # ---------------------------------------------------------------------------

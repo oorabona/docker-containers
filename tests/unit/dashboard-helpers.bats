@@ -333,17 +333,28 @@ NODE
 const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert');
-global.HTMLElement = class {};
+// Each component hears its own events, and those that reach the document.
+const listeners = {};
+global.HTMLElement = class {
+  addEventListener(type, listener) { (this.heard ||= {})[type] = listener; }
+  dispatchEvent(event) { document.dispatchEvent(event); }
+  contains() { return true; }
+  click(selector, element) { this.heard.click({ target: { closest: (asked) => asked === selector ? element : null } }); }
+};
 const definitions = {};
 global.customElements = { get: () => undefined, define: (name, value) => { definitions[name] = value; } };
 global.window = global;
 global.isSecureContext = true;
-global.CustomEvent = class {};
-global.document = { dispatchEvent() {}, body: { dispatchEvent() {} } };
+global.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options.detail; } };
+global.document = {
+  addEventListener: (type, listener) => { (listeners[type] ||= []).push(listener); },
+  dispatchEvent: (event) => (listeners[event.type] || []).forEach((listener) => listener(event)),
+  body: { dispatchEvent: (event) => document.dispatchEvent(event) }
+};
 let copied;
 Object.defineProperty(global, 'navigator', { configurable: true,
   value: { clipboard: { writeText: (value) => { copied = value; return new Promise(() => {}); } } } });
-for (const path of ['/variant-selection-model.js', '/phase-b-variant-payload.js', '/components/variant-action-bar.js']) {
+for (const path of ['/variant-selection-model.js', '/phase-b-variant-payload.js', '/components/variant-action-bar.js', '/components/version-tabs.js']) {
   const file = process.argv[2].replace('/components/variant-action-bar.js', path);
   vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: file });
 }
@@ -378,24 +389,30 @@ bar.querySelector = (selector) => {
 };
 bar._updateCollapsedActionsState = () => {};
 bar._updateStickyCommand = () => {};
-const click = (selector, element) => bar._onClick({ target: { closest: (asked) => asked === selector ? element : null } });
+bar._attachListeners();
+// The list of versions of the page
+const versions = Object.keys(commands).map((tag) => ({
+  dataset: { tag }, classList: { toggle() {} }, focus() {}, setAttribute() {}, getAttribute: () => null }));
+const tabs = new definitions['version-tabs']();
+tabs.querySelectorAll = () => versions;
+tabs.connectedCallback();
 function expectImage(tag) {
   assert.strictEqual(blocks.pull.hidden, false, tag);
   assert.strictEqual(blocks.verify.hidden, commands[tag] === '', tag);
   assert.strictEqual(blocks.verify.code.textContent, commands[tag], tag);
-  click('.vab-copy-btn', blocks.pull.copy);
+  bar.click('.vab-copy-btn', blocks.pull.copy);
   assert.strictEqual(copied, 'docker pull ghcr.io/o/app:' + tag);
   if (commands[tag] === '') return;
-  click('.vab-copy-btn', blocks.verify.copy);
+  bar.click('.vab-copy-btn', blocks.verify.copy);
   assert.strictEqual(copied, commands[tag], tag);
 }
 // Chosen in the bar, then in the list of versions of the page
 for (const tag of ['1-plain', '1-other', '1-signed']) {
-  click('.vab-flavor-pill', { dataset: { value: tag.slice(2) } });
+  bar.click('.vab-flavor-pill', { dataset: { value: tag.slice(2) } });
   expectImage(tag);
 }
 for (const tag of ['1-plain', '1-other', '1-signed']) {
-  bar._onVersionTabsChanged({ detail: { tag } });
+  tabs.click('[role="tab"]', versions.find((version) => version.dataset.tag === tag));
   expectImage(tag);
 }
 NODE
@@ -445,6 +462,11 @@ tab('zero', {
   buildHistory: json([{ digest: 'sha256:' + 'b'.repeat(64), created: '2026-01-02T00:00:00Z', packages: 0,
                         changes: { added: 0, removed: 0, updated: 0 } }])
 });
+tab('many', {
+  imagePlatform: 'linux/amd64', sbomSummary: json({ total: 1, other: 1 }), sbomPackages: json({ other: [{ n: 'untyped', v: '3' }] }),
+  changelog: json({ summary: { added: 52, removed: 0, updated: 0 },
+                    changes: Array.from({ length: 52 }, (_, i) => ({ type: 'added', name: 'package-' + (i + 1), version: '1' })) })
+});
 tab('unsigned', {
   imagePlatform: 'windows/amd64',
   buildHistory: json([{ digest: 'sha256:' + 'c'.repeat(64), created: null, packages: null, changes: null }])
@@ -490,6 +512,7 @@ choose('zero');
 assert.strictEqual(shown('sbom-section'), true);
 assert.strictEqual(text('sbom-summary-metric'), '0 packages · linux/amd64');
 assert.strictEqual(text('sbom-total-badge'), '0 packages');
+assert.deepStrictEqual([shown('sbom-package-panel'), text('sbom-package-panel')], [false, '']);
 assert.strictEqual(text('changelog-empty'), 'No package changed.');
 assert.strictEqual(text('changelog-summary-metric'), '+0 −0 ~0');
 assert.strictEqual(row(), '2026-01-02|sha256:bbbbbbbbbbbb|0|+0 −0 ~0');
@@ -503,6 +526,18 @@ assert.strictEqual(shown('changelog-section'), false);
 assert.ok(text('changelog-empty').includes('are unknown'));
 assert.strictEqual(text('changelog-summary-metric'), 'unknown');
 assert.strictEqual(row(), 'unknown|sha256:cccccccccccc|unknown|unknown');
+
+// The list of packages without a type opens like another, and the table of
+// changes says how many it does not show.
+choose('many');
+assert.strictEqual(text('sbom-breakdown'), 'other 1');
+document.dispatchEvent({ type: 'click', target: {
+  closest: (selector) => selector === '.sbom-type-chip-clickable' ? { dataset: { type: 'other' } } : null } });
+assert.ok(text('sbom-package-panel').endsWith('untyped|3'), text('sbom-package-panel'));
+const changes = () => byId['changelog-table-wrap'].children[0].children[1].children.map((child) => child.textContent);
+assert.strictEqual(changes().length, 51);
+assert.ok(changes()[49].includes('package-50'), changes()[49]);
+assert.strictEqual(changes()[50], '2 more changes not shown');
 
 choose('unpublished');
 assert.strictEqual(shown('history-section'), false);

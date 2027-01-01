@@ -14,19 +14,21 @@ The trust badges on each container card link here so anyone can replicate every 
 
 The SBOM of an image lists its packages. It is made from the image that was pushed and signed via Sigstore with `actions/attest-sbom`, for the digest of that image. GitHub keeps the signed document in the attestations of the repository.
 
-The page of an image gives the command that checks it, ready to copy, in the command bar and under **Provenance**. The command names the image by its digest and gives the type of the document. For example:
+The page of an image gives the command that checks it, ready to copy, in the command bar and under **Provenance**. The command names the image by its digest and gives the type of the document.
 
 {%- assign _verify_example = "" -%}
 {%- for _container in site.data.containers -%}
+{%- if _verify_example == "" and _container.verify_command -%}{%- assign _verify_example = _container.verify_command -%}{%- endif -%}
+{%- for _variant in _container.variants -%}
+{%- if _verify_example == "" and _variant.verify_command -%}{%- assign _verify_example = _variant.verify_command -%}{%- endif -%}
+{%- endfor -%}
 {%- for _version in _container.versions -%}
 {%- for _variant in _version.variants -%}
 {%- if _verify_example == "" and _variant.verify_command -%}{%- assign _verify_example = _variant.verify_command -%}{%- endif -%}
 {%- endfor -%}
 {%- endfor -%}
 {%- endfor -%}
-{%- if _verify_example == "" -%}
-{%- assign _verify_example = "gh attestation verify oci://ghcr.io/oorabona/<container>@sha256:<digest> --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3" -%}
-{%- endif %}
+{%- if _verify_example != "" %} For example:
 
 <div class="code-block" id="verify-example" data-copy="{{ _verify_example | escape }}">
   <div class="code-block__header">
@@ -35,6 +37,12 @@ The page of an image gives the command that checks it, ready to copy, in the com
   </div>
   <pre><code><span class="prompt">$</span> {{ _verify_example | escape }}</code></pre>
 </div>
+{%- else %} Its form is:
+
+<div class="code-block" id="verify-example">
+  <pre><code>gh attestation verify oci://ghcr.io/oorabona/&lt;container&gt;@sha256:&lt;digest&gt; --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3</code></pre>
+</div>
+{%- endif %}
 
 - The command needs a `gh` that is signed in (`gh auth login`); no special scope is required.
 - The signature is for one image, not for the tag. For an image of two architectures, the same command with the tag fails.

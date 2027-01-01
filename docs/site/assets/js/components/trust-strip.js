@@ -152,8 +152,9 @@
       el.textContent = isCardSurface
         ? '🏗 ×' + platforms.length
         : '🏗 ' + archNames.join(' + ');
-      el.title = 'Multi-arch manifest: ' + platforms.join(', ');
-      el.setAttribute('aria-label', 'Multi-arch: ' + archNames.join(', '));
+      const multiArch = platforms.length > 1;
+      el.title = (multiArch ? 'Multi-arch manifest: ' : 'Platforms: ') + platforms.join(', ');
+      el.setAttribute('aria-label', (multiArch ? 'Multi-arch: ' : 'Platforms: ') + archNames.join(', '));
       el.style.display = '';
       el.removeAttribute('aria-hidden');
     }

@@ -763,6 +763,25 @@ JSON
     [[ "$output" == *"or-failure-observed"* ]] || return 1
 }
 
+@test "enrich_changelog marks a list of changes that is longer than one argument can be" {
+    local changelog_file="$TEST_TEMP_DIR/example.changelog.json"
+    # 130 npm packages with a newer version, as many of Alpine, as many over the
+    # limit of questions: each list of results is over 128 KiB.
+    export _DEPENDENCY_FRESHNESS_FIXTURE="$TEST_TEMP_DIR/newer.json" DEPENDENCY_FRESHNESS_MAX_QUERIES=260
+    jq -n --arg long "$(printf 'n%.0s' {1..1100})" '[range(100; 490) | "\($long)\(.)"] as $names
+        | {latest: {npm: ($names[:130] | map({(.): {latest: "2.0.0"}}) | add),
+                    apk: ($names[130:260] | map({(.): {latest: "3.0.0"}}) | add)},
+           changes: [$names | to_entries[] | {type: "updated", name: .value, from: "1.0.0", to: "1.0.1",
+                     pkg_type: (if .key >= 130 and .key < 260 then "apk" else "npm" end)}]}' > "$TEST_TEMP_DIR/all.json"
+    jq '{latest}' "$TEST_TEMP_DIR/all.json" > "$_DEPENDENCY_FRESHNESS_FIXTURE"
+    jq '{summary: {added: 0, removed: 0, updated: 390}, changes}' "$TEST_TEMP_DIR/all.json" > "$changelog_file"
+
+    run bash -c 'source "$1"; enrich_changelog "$2"' _ "$SBOM_UTILS" "$changelog_file"
+    [ "$status" -eq 0 ] || { echo "${output:0:2000}"; return 1; }
+    [ "$(jq -c '.changes | group_by([.freshness, .latest]) | map([.[0].freshness, .[0].latest, length])' "$changelog_file")" \
+        = '[["not-computed",null,130],["update-available","2.0.0",130],["update-available","3.0.0",130]]' ]
+}
+
 @test "enrich_changelog preserves the original changelog when final mv fails" {
     write_failing_mv_stub
     local changelog_file="$TEST_TEMP_DIR/example.changelog.json"

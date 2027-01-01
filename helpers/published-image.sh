@@ -447,7 +447,7 @@ published_fields() {
 # Usage: write_image_history <directory> <history_file> <output_file>
 write_image_history() {
     local root="$1" history="$2" output="$3" list rows key
-    list=$(find "$root" -mindepth 3 -maxdepth 3 -name rows.json) || {
+    { list=$(find "$root" -mindepth 3 -maxdepth 3 -name rows.json) && list=$(sort <<< "$list"); } || {
         log_error "The rows read in this generation cannot be listed"
         return 1
     }
@@ -456,6 +456,6 @@ write_image_history() {
         key="${rows%/rows.json}"
         key="${key#"$root"/}"
         jq -c --arg key "${key/\//:}" 'if length > 0 then {($key): .} else {} end' "$rows" || return 1
-    done < <(sort <<< "$list") > "$root/updates.json"
+    done <<< "$list" > "$root/updates.json"
     jq -c --slurpfile updates "$root/updates.json" '.tags += ($updates | add // {})' "$history" > "$output"
 }

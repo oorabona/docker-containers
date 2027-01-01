@@ -267,6 +267,7 @@
         }
       }
 
+      card.querySelector('.row-id-version').textContent = tag;
       showPullCommand(card, tag, element.dataset.published === 'true');
 
       var sizeAmd64El = card.querySelector('[data-meta="size-amd64"]');

@@ -337,30 +337,34 @@ trivy_summary_for_tag() {
 # declaration cannot be read.
 # Usage: container_site_tags <container_dir> <current_version or empty>
 container_site_tags() {
-    local container_dir="$1" current_version="$2" version variant
-    if has_variants "$container_dir" && ! yq -e 'tag == "!!map"' "$container_dir/variants.yaml" >/dev/null 2>&1; then
-        log_error "$container_dir/variants.yaml cannot be read"
-        return 1
+    local container_dir="$1" current_version="$2" declared="" variant
+    local variants_file="$1/variants.yaml"
+    local -a cells=()
+    if has_variants "$container_dir"; then
+        # A line for each version: its tag, then the names of its variants.
+        # Without versions, the variants are those of the current version.
+        # shellcheck disable=SC2016
+        declared=$(CURRENT="$current_version" yq -r '
+            with(select(tag != "!!map"); error("not a map"))
+            | with(.versions | select(tag != "!!null" and tag != "!!seq"); error("versions is not a list"))
+            | with(.versions[] | select(tag != "!!map"); error("a version is not a map"))
+            | with((.versions[].variants, .variants) | select(tag != "!!null" and tag != "!!seq"); error("variants is not a list"))
+            | with((.versions[].variants[], .variants[]) | select(tag != "!!map"); error("a variant is not a map"))
+            | ((.versions[] | [.tag] + [.variants[].name]),
+               (select((.versions | length) == 0 and strenv(CURRENT) != "") | [strenv(CURRENT)] + [.variants[].name]))
+            | @tsv' "$variants_file" 2>/dev/null) || {
+            log_error "$variants_file cannot be read"
+            return 1
+        }
     fi
     {
-        if has_variants "$container_dir"; then
-            if [[ "$(version_count "$container_dir")" -gt 0 ]]; then
-                while IFS= read -r version; do
-                    [[ -n "$version" ]] || continue
-                    local found=false
-                    while IFS= read -r variant; do
-                        [[ -n "$variant" ]] || continue
-                        found=true
-                        variant_image_tag "$version" "$variant" "$container_dir"
-                    done < <(list_variants "$container_dir" "$version")
-                    [[ "$found" == true ]] || variant_image_tag "$version" "" "$container_dir"
-                done < <(list_versions "$container_dir")
-            elif [[ -n "$current_version" ]]; then
-                while IFS= read -r variant; do
-                    [[ -z "$variant" ]] || variant_image_tag "$current_version" "$variant" "$container_dir"
-                done < <(list_variants "$container_dir")
-            fi
-        fi
+        while IFS=$'\t' read -r -a cells; do
+            [[ -n "${cells[0]:-}" ]] || continue
+            [[ "${#cells[@]}" -gt 1 ]] || cells+=("")
+            for variant in "${cells[@]:1}"; do
+                variant_image_tag "${cells[0]}" "$variant" "$container_dir"
+            done
+        done <<< "$declared"
         [[ -z "$current_version" ]] || printf '%s\n' "$current_version"
     } | sort -u
 }
@@ -1346,17 +1350,18 @@ generate_data() {
         if has_variants "$container_dir"; then
             local variants_data
             variants_data=$(collect_variants_json "$container" "$container_dir" "$current_version") || return 1
-            # Another tag can name the same image: that variant is the one shown.
+            # Another tag can name the same image: that variant is the one shown,
+            # with the scan of the tag that the page gives.
             local shown_variant shown_trivy
             shown_variant=$(printf '%s\n%s' "$container_fields" "$variants_data" | jq -s --arg tag "$current_version" '
                 .[0].publication_observation.index_digest as $digest
                 | [.[1] | .versions[]?.variants[], .variants[]? | select(.published)] as $variants
                 | [($variants[] | select(.tag == $tag)),
                    ($variants[] | select($digest != null and .publication_observation.index_digest == $digest))][0]
-                | if . == null then null else {tag, trivy_summary} end') || return 1
-            if [[ "$shown_variant" == null ]]; then
+                | if . == null then null elif .tag == $tag then {tag, trivy_summary} else {tag} end') || return 1
+            if ! jq -e '.trivy_summary' <<< "$shown_variant" >/dev/null; then
                 shown_trivy=$(trivy_summary_for_tag "$container" "$current_version")
-                shown_variant=$(jq '{tag: null, trivy_summary: .}' <<< "$shown_trivy") || return 1
+                shown_variant=$(printf '%s\n%s' "$shown_variant" "$shown_trivy" | jq -s '(.[0] // {}) + {trivy_summary: .[1]}') || return 1
             fi
             container_json=$(printf '%s\n%s\n%s\n%s' "$container_json" "$container_fields" "$variants_data" "$shown_variant" | jq -s '
                 .[0]

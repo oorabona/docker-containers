@@ -4,6 +4,7 @@
   current_version_confirmed: true
   ghcr_image: ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine
   shown_variant_tag: bogus-dashboard-alpine
+  verify_command: gh attestation verify oci://ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3
   attestation_id: "42"
   attestation_url: https://github.com/oorabona/docker-containers/attestations/42
   multi_arch_platforms: [amd64]
@@ -45,3 +46,31 @@
               medium: 7
               low: 6
               info: 5
+# The current version is not published; older images are, a Windows one among them.
+- name: fixture-dashboard-unpublished
+  current_version: "10.0"
+  latest_version: "10.0"
+  github_username: oorabona
+  current_version_confirmed: false
+  ghcr_image: ""
+  has_variants: true
+  variants:
+    - name: windows
+      tag: 9.0-windows
+      published: true
+      size_amd64: 5.0MB
+      multi_arch_platforms: [amd64]
+    - name: linux
+      tag: 9.0-linux
+      published: true
+      size_amd64: 6.0MB
+      size_arm64: 5.5MB
+      multi_arch_platforms: [amd64, arm64]
+
+# Nothing is known of its publication, and it has no variants.
+- name: fixture-dashboard-unknown
+  current_version: unknown
+  latest_version: "3.0"
+  github_username: oorabona
+  current_version_confirmed: false
+  ghcr_image: ""

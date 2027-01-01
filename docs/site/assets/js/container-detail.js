@@ -565,7 +565,8 @@
         table.appendChild(thead);
 
         var tbody = document.createElement('tbody');
-        changelog.changes.slice(0, 50).forEach(function(change, i) {
+        var shownChanges = changelog.changes.slice(0, 50);
+        shownChanges.forEach(function(change, i) {
           var tr = document.createElement('tr');
           tr.style.animationDelay = (i * 0.04) + 's';
 
@@ -603,6 +604,15 @@
 
           tbody.appendChild(tr);
         });
+        var hiddenChanges = changelog.changes.length - shownChanges.length;
+        if (hiddenChanges > 0) {
+          var trMore = document.createElement('tr');
+          var tdMore = document.createElement('td');
+          tdMore.colSpan = 5;
+          tdMore.textContent = hiddenChanges + ' more ' + (hiddenChanges === 1 ? 'change' : 'changes') + ' not shown';
+          trMore.appendChild(tdMore);
+          tbody.appendChild(trMore);
+        }
         table.appendChild(tbody);
         wrap.appendChild(table);
       }

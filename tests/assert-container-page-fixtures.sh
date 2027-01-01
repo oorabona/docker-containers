@@ -327,13 +327,14 @@ assert_silent() {
 # One page with a signed image, an unsigned one, an arm64-only tag and an unpublished tag.
 PAGE="${SITE_DIR}/container/fixture-detail-summary-metrics/index.html"
 SIGNED_COMMAND='gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-summary-metrics@sha256:2222222222222222222222222222222222222222222222222222222222222222 --repo fixture-owner/docker-containers --predicate-type https://spdx.dev/Document/v2.3'
-python3 - "${PAGE}" "${SIGNED_COMMAND}" <<'PY' || fail 'an image is not shown with its own published details'
+python3 - "${PAGE}" "${SIGNED_COMMAND}" "${SITE_DIR}/container/fixture-detail-no-variants/index.html" <<'PY' || fail 'an image is not shown with its own published details'
 import json
 import sys
 import html5lib
 
 page = html5lib.parse(open(sys.argv[1], encoding="utf-8").read(), namespaceHTMLElements=False)
 command = sys.argv[2]
+windows = html5lib.parse(open(sys.argv[3], encoding="utf-8").read(), namespaceHTMLElements=False)
 
 
 def check(claim, actual, expected):
@@ -367,7 +368,7 @@ check("commit", (text(rows["Build commit"]), rows["Build commit"].find(".//code"
 check("command shown", text(rows["Verify"].find(".//code")), command)
 check("command copied", rows["Verify"].find(".//button").get("data-copy"), command)
 check("source", "GHCR" in words and "linux/amd64" in words, True)
-check("image used", "docker.io/library/alpine:3.22" in text(rows["Images used"]), True)
+check("image used", text(rows["Images used"]), "docker.io/library/alpine:3.22@sha256:" + "4" * 64)
 
 rows, words = shown["summary-metrics-unsigned"]
 check("rows of an image without signature or build record",
@@ -396,9 +397,29 @@ check("commands of the action bar", {tag: v["verify_command"] for tag, v in vari
 check("published", {tag: v["published"] for tag, v in variants.items()},
       {"summary-metrics-alpine": True, "summary-metrics-unsigned": True,
        "summary-metrics-arm": True, "summary-metrics-absent": False})
-check("command without JavaScript",
-      [text(pre) for e in elements if "vab-noscript" in classes(e) for pre in e.findall("pre")],
+check("sizes of the action bar", {tag: [v["size_amd64"], v["size_arm64"]] for tag, v in variants.items()},
+      {"summary-metrics-alpine": ["10.0MB", "9.0MB"], "summary-metrics-unsigned": ["11.0MB", ""],
+       "summary-metrics-arm": ["", "8.0MB"], "summary-metrics-absent": ["", ""]})
+
+
+def without_javascript(page):
+    return [text(pre) for e in page.iter() if "vab-noscript" in classes(e) for pre in e.findall("pre")]
+
+
+check("command without JavaScript", without_javascript(page),
       ["docker pull ghcr.io/fixture-owner/fixture-detail-summary-metrics:summary-metrics-alpine", command])
+
+# The same four places for a Windows image, on a page without variants
+command = ("gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-no-variants@sha256:" + "9" * 64
+           + " --repo fixture-owner/docker-containers --predicate-type https://spdx.dev/Document/v2.3")
+section = next(e for e in windows.iter("section") if "provenance" in classes(e))
+verify = next(row for row in section.iter() if "evidence-row" in classes(row) and text(row.find("dt")) == "Verify")
+check("Windows command shown", text(verify.find(".//code")), command)
+check("Windows command copied", verify.find(".//button").get("data-copy"), command)
+bar = next(e for e in windows.iter() if e.get("id") == "variant-action-bar")
+check("Windows command of the action bar", [v["verify_command"] for v in json.loads(bar.get("data-variants"))], [command])
+check("Windows commands without JavaScript", without_javascript(windows),
+      ["docker pull ghcr.io/fixture-owner/fixture-detail-no-variants:1.0.0", command])
 PY
 assert_says "$(page_text --within builtin-extensions)" 'Declared in the configuration of the repository'
 assert_silent "$(page_text --within build-arguments)" 'pg_builtin'
@@ -408,9 +429,10 @@ PAGE="${SITE_DIR}/container/fixture-detail-no-variants/index.html"
 assert_summary_metric fixture-detail-no-variants 'Package summary' '3 packages · windows/amd64'
 assert_says "$(page_text)" 'build details and packages are those of the windows/amd64 image'
 assert_says "$(page_text)" 'Signed package list of the windows/amd64 image'
-# The provenance text and its copy button, the data of the action bar and its text without JavaScript
-[[ $(count_literal 'gh attestation verify oci://ghcr.io/fixture-owner/fixture-detail-no-variants@sha256:9999' "${PAGE}") -eq 4 ]] \
-  || fail 'the command of the image is not given in its four places'
+[[ $(python3 "${EXTRACTOR}" attribute title --class trust-badge--multi-arch "${PAGE}") == "View this image's platforms on GHCR" ]] \
+  || fail 'an image of one platform is not named so'
+[[ $(python3 "${EXTRACTOR}" attribute title --class trust-badge--multi-arch "${SITE_DIR}/container/fixture-detail-summary-metrics/index.html") == "View this image's multi-arch manifest on GHCR" ]] \
+  || fail 'an image of two platforms is not named so'
 [[ $(python3 "${EXTRACTOR}" attribute data-sbom-summary --id image-data-carrier "${PAGE}") == '{"apk":3,"total":3}' ]] \
   || fail 'the image of a container without variants does not reach the page script'
 
@@ -426,15 +448,43 @@ PAGE=${DASHBOARD_PAGE}
 
 dashboard_card_count=$(python3 "${EXTRACTOR}" count --class container-card "${DASHBOARD_PAGE}") \
   || fail 'could not count dashboard container cards'
-[[ ${dashboard_card_count} -eq 1 ]] \
-  || fail "expected exactly one dashboard container card; found ${dashboard_card_count}"
+[[ ${dashboard_card_count} -eq 3 ]] \
+  || fail "expected three dashboard container cards; found ${dashboard_card_count}"
 
-dashboard_trivy_state=$(python3 "${EXTRACTOR}" attribute data-severity --class trust-badge--trivy "${DASHBOARD_PAGE}") \
+# Each card by itself: its HTML, and its elements for the scripts of the page.
+cards=$(mktemp -d)
+trap 'rm -rf -- "${cards}"' EXIT
+python3 - "${DASHBOARD_PAGE}" "${cards}" <<'PY' || fail 'could not read the rendered cards'
+import json
+import pathlib
+import sys
+
+import html5lib
+
+page = html5lib.parse(open(sys.argv[1], "rb"), namespaceHTMLElements=False)
+cards = [e for e in page.iter("details") if "container-card" in e.get("class", "").split()]
+
+
+def node(element):
+    return {"attributes": dict(element.attrib), "text": " ".join("".join(element.itertext()).split()),
+            "children": [node(c) for c in element if isinstance(c.tag, str)]}
+
+
+for card in cards:
+    (pathlib.Path(sys.argv[2]) / (card.get("data-container") + ".html")).write_text(
+        html5lib.serialize(card, omit_optional_tags=False, quote_attr_values="always"), encoding="utf-8")
+(pathlib.Path(sys.argv[2]) / "all.json").write_text(json.dumps([node(card) for card in cards]), encoding="utf-8")
+PY
+grep -Fq '<p>Publication information is unavailable; no pull reference is shown.</p>' "${cards}/fixture-dashboard-unknown.html" \
+  || fail 'a card without variants does not say that its publication is unknown'
+CARD=${cards}/fixture-dashboard-invalid-security-evidence.html
+
+dashboard_trivy_state=$(python3 "${EXTRACTOR}" attribute data-severity --class trust-badge--trivy "${CARD}") \
   || fail 'could not read dashboard Trivy badge state'
 [[ ${dashboard_trivy_state} == not-recorded ]] \
   || fail "dashboard Trivy badge is not marked not-recorded; found ${dashboard_trivy_state}"
 
-dashboard_trivy_label=$(python3 "${EXTRACTOR}" attribute aria-label --class trust-badge--trivy "${DASHBOARD_PAGE}") \
+dashboard_trivy_label=$(python3 "${EXTRACTOR}" attribute aria-label --class trust-badge--trivy "${CARD}") \
   || fail 'could not read dashboard Trivy badge wording'
 [[ ${dashboard_trivy_label} == 'Security evidence is not recorded for this image' ]] \
   || fail "dashboard Trivy badge does not say security evidence is not recorded; found ${dashboard_trivy_label}"
@@ -442,12 +492,12 @@ dashboard_trivy_label=$(python3 "${EXTRACTOR}" attribute aria-label --class trus
 # Before a variant is chosen, the card is about the image of the current version,
 # and its first variant is another image.
 card_attribute() { # <attribute> <class>
-  python3 "${EXTRACTOR}" attribute "$1" --class "$2" "${DASHBOARD_PAGE}" \
+  python3 "${EXTRACTOR}" attribute "$1" --class "$2" "${CARD}" \
     || fail "could not read $1 of $2 on the card"
 }
 [[ $(card_attribute href trust-badge--sbom) == https://github.com/oorabona/docker-containers/attestations/42 ]] \
   || fail 'the SBOM badge of the card is not that of the current version'
-[[ $(card_attribute aria-label trust-badge--multi-arch) == 'Multi-arch manifest for fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine: amd64' ]] \
+[[ $(card_attribute aria-label trust-badge--multi-arch) == 'Platforms of fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine: amd64' ]] \
   || fail 'the platforms of the card are not those of the current version'
 [[ $(card_attribute value pull-input) == 'docker pull ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine' ]] \
   || fail 'the pull command of the card is not that of the current version'
@@ -456,27 +506,9 @@ card_attribute() { # <attribute> <class>
 [[ $(card_attribute data-tag selected) == bogus-dashboard-alpine && $(card_attribute aria-pressed selected) == true ]] \
   || fail 'the variant selected on the card is not that of the current version'
 
-# The script of the page, on the card as it is rendered: a variant that is not
+# The scripts of the page, on the cards as they are rendered: a variant that is not
 # published gives no command, and a published one gives its own.
-card_json=$(mktemp)
-trap 'rm -f -- "${card_json}"' EXIT
-python3 - "${DASHBOARD_PAGE}" > "${card_json}" <<'PY' || fail 'could not read the rendered card'
-import json
-import sys
-
-import html5lib
-
-page = html5lib.parse(open(sys.argv[1], "rb"), namespaceHTMLElements=False)
-card = next(e for e in page.iter("details") if "container-card" in e.get("class", "").split())
-
-
-def node(element):
-    return {"attributes": dict(element.attrib), "children": [node(c) for c in element if isinstance(c.tag, str)]}
-
-
-json.dump(node(card), sys.stdout)
-PY
-node - "${SITE_DIR}/assets/js/dashboard.js" "${card_json}" <<'NODE' || fail 'the card gives a wrong command when a variant is chosen'
+node - "${SITE_DIR}/assets/js" "${cards}/all.json" <<'NODE' || fail 'the card gives a wrong command when a variant is chosen'
 const assert = require('assert');
 const fs = require('fs');
 
@@ -487,7 +519,9 @@ class Element {
     this.children = tree.children.map((child) => new Element(child, this));
     this.hidden = 'hidden' in tree.attributes;
     this.value = tree.attributes.value;
-    this.style = {};
+    this.textContent = tree.text;
+    this.title = tree.attributes.title;
+    this.style = { display: (tree.attributes.style || '').includes('display: none') ? 'none' : '' };
     this.listeners = {};
     this.dataset = {};
     for (const [name, value] of Object.entries(tree.attributes)) {
@@ -525,38 +559,66 @@ class Element {
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   appendChild() {}
-  dispatchEvent() {}
+  dispatchEvent(event) { if (this.listeners[event.type]) this.listeners[event.type].call(this, event); }
 }
 
-const page = new Element({ attributes: {}, children: [JSON.parse(fs.readFileSync(process.argv[3], 'utf8'))] }, null);
+const page = new Element({ attributes: {}, children: JSON.parse(fs.readFileSync(process.argv[3], 'utf8')) }, null);
+// Without JavaScript, the card has its command or the message too.
+assert.deepStrictEqual(
+  page.querySelectorAll('.pull-section').map((section) =>
+    [section.querySelector('.pull-input-group').hidden, section.querySelector('.pull-unpublished').hidden]),
+  [[false, true], [true, false]]);
 const listeners = {};
 page.addEventListener = (name, listener) => { (listeners[name] ||= []).push(listener); };
 page.getElementById = (id) => page.querySelector('[id="' + id + '"]');
 page.createElement = () => new Element({ attributes: {}, children: [] }, null);
 global.document = page;
 global.localStorage = { getItem: () => null, setItem() {} };
-global.CustomEvent = class {};
-(0, eval)(fs.readFileSync(process.argv[2], 'utf8'));
+global.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options.detail; } };
+// The badges of a card are the component of the page, on the elements rendered.
+global.HTMLElement = class {};
+global.customElements = { define: (name, TrustStrip) => page.querySelectorAll('.container-card').forEach((card) => {
+  const badges = new TrustStrip();
+  badges.closest = (selector) => card.closest(selector);
+  badges.querySelector = (selector) => card.querySelector(selector);
+  badges.connectedCallback();
+}) };
+for (const script of ['phase-b-variant-payload.js', 'components/trust-strip.js', 'dashboard.js']) {
+  (0, eval)(fs.readFileSync(process.argv[2] + '/' + script, 'utf8'));
+}
 (listeners.DOMContentLoaded || []).forEach((listener) => listener({}));
 
-const image = 'docker pull ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:';
-const input = page.querySelector('.pull-input');
-const command = page.querySelector('.pull-input-group');
-const message = page.querySelector('.pull-unpublished');
 function choose(tag) {
   const variant = page.querySelectorAll('.variant-tag').find((element) => element.dataset.tag === tag);
   const listener = variant.listeners.click || ((event) => listeners.click.forEach((each) => each(event)));
   listener.call(variant, { target: variant, preventDefault() {}, stopPropagation() {} });
   assert(variant.classList.contains('selected'), tag);
 }
-function expectCommand(tag) {
-  assert.deepStrictEqual([input.value, command.hidden, message.hidden], [image + tag, false, true]);
+// What a card shows: the tag of its row, its size, its platforms, and a command or the message.
+function expectCard(card, tag, size, platforms, command) {
+  const of = (selector) => card.querySelector(selector);
+  const badge = of('.trust-badge--multi-arch');
+  assert.deepStrictEqual(
+    [of('.row-id-version').textContent, of('[data-meta="size-amd64"]').textContent,
+      badge.style.display === 'none' ? null : badge.title,
+      of('.pull-input').value, of('.pull-input-group').hidden, of('.pull-unpublished').hidden],
+    [tag, size, platforms, command, command === '', command !== '']);
 }
-expectCommand('bogus-dashboard-alpine');
+const [published, unpublished] = page.querySelectorAll('.container-card');
+const image = 'docker pull ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:';
+expectCard(published, 'bogus-dashboard-alpine', '4.0MB', "View this image's platforms on GHCR", image + 'bogus-dashboard-alpine');
 choose('bogus-dashboard-absent');
-assert.deepStrictEqual([input.value, command.hidden, message.hidden], ['', true, false]);
+expectCard(published, 'bogus-dashboard-absent', '—', 'Multi-arch manifest: amd64, arm64', '');
 choose('bogus-dashboard-alpine');
-expectCommand('bogus-dashboard-alpine');
+expectCard(published, 'bogus-dashboard-alpine', '2.0MB', null, image + 'bogus-dashboard-alpine');
+
+// The current version is not published: no command until a published variant is chosen.
+const other = 'docker pull ghcr.io/oorabona/fixture-dashboard-unpublished:';
+expectCard(unpublished, '10.0', '—', null, '');
+choose('9.0-windows');
+expectCard(unpublished, '9.0-windows', '5.0MB', 'Platforms: amd64', other + '9.0-windows');
+choose('9.0-linux');
+expectCard(unpublished, '9.0-linux', '6.0MB', 'Multi-arch manifest: amd64, arm64', other + '9.0-linux');
 NODE
 
 dashboard_text=$(python3 "${EXTRACTOR}" text "${DASHBOARD_PAGE}") \
@@ -566,7 +628,7 @@ dashboard_text=$(python3 "${EXTRACTOR}" text "${DASHBOARD_PAGE}") \
 [[ ${dashboard_text} == *'GHCR 434.3K 4.0MB '* ]] \
   || fail 'the card does not show the size of the container'
 assert_says "${dashboard_text}" 'for an image that has a signed SBOM, its packages and the command that checks the signature'
-assert_silent "${dashboard_text}" 'build commit'
+assert_silent "${dashboard_text,,}" 'build commit'
 # Not every image is signed: the title of the catalogue does not say so.
 assert_silent "$(page_text --within dashboard-hero-title)" 'signed'
 if grep -Eq '🛡[[:space:]]*[0-9]' <<<"${dashboard_text}"; then
@@ -574,6 +636,10 @@ if grep -Eq '🛡[[:space:]]*[0-9]' <<<"${dashboard_text}"; then
 else
   classify_grep_status $? 'could not check dashboard Trivy badge for a severity count' absent
 fi
+
+PAGE="${SITE_DIR}/verify-images/index.html"
+[[ $(python3 "${EXTRACTOR}" attribute data-copy --id verify-example "${PAGE}") == 'gh attestation verify oci://ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3' ]] \
+  || fail 'the example of the guide is not the command of a published image'
 
 PAGE="${SITE_DIR}/container/fixture-contract-invalid-security-evidence/index.html"
 selected_provenance_tag=$(python3 "${EXTRACTOR}" attribute data-variant-tag --class provenance "${PAGE}") \
