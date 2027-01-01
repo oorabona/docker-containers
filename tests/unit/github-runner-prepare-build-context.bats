@@ -127,6 +127,19 @@ STUB
     [ "$(cat "$CURL_COUNT_FILE")" -eq 0 ]
 }
 
+@test "prepare-build-context: the part left by one attempt is not the archive of the next" {
+    # The first attempt stops after a part of the file, the second says that it
+    # succeeded and gives nothing.
+    printf '%s\n' '#!/usr/bin/env bash' 'echo call >> "$CURL_COUNT_FILE"' \
+        '[[ "$(grep -c call "$CURL_COUNT_FILE")" == 1 ]] || exit 0' \
+        'printf "a part" > "${!#}"' 'exit 22' > "$TEST_TEMP_DIR/bin/curl"
+    RUNNER_FETCH_ATTEMPTS=2 run bash "$TEST_TEMP_DIR/github-runner/prepare-build-context.sh" 2.339.0 amd64 linux
+    [ "$(grep -c call "$CURL_COUNT_FILE")" -eq 2 ]
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Runner agent 2.339.0 was not downloaded"* ]]
+    [ "$(_archives)" = '' ]
+}
+
 @test "prepare-build-context: an attempt that does not end is stopped" {
     printf '%s\n' '#!/bin/sh' 'exec sleep 30' > "$TEST_TEMP_DIR/bin/curl"
     SECONDS=0

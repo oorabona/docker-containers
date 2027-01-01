@@ -2169,6 +2169,15 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$cells_json" > bake-plan.json
+          # An image that the run selected and that the plan leaves out would be lost
+          # without a trace.
+          left_out=$(jq -r --slurpfile plan bake-plan.json '
+            def images: map("\(.container):\(.tag)");
+            images - ($plan[0] | images) | join(" ")' <<< "$BAKE_BUILDS_JSON")
+          if [[ -n "$left_out" ]]; then
+            echo "::error::Bake plan: no target for ${left_out}"
+            exit 1
+          fi
           echo "::notice::Bake lineage plan contains $(jq -r 'length' bake-plan.json) cells"
 
       - name: Inspect planned external base indexes
@@ -2462,7 +2471,8 @@ jobs:
 
       - name: Emit build-result artifacts (amd64)
         id: build-results
-        if: always() && env.DRY_RUN != 'true'
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && env.DRY_RUN != 'true' && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
@@ -2986,7 +2996,8 @@ jobs:
 
       - name: Emit build-result artifacts (arm64)
         id: build-results
-        if: always() && env.DRY_RUN != 'true'
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && env.DRY_RUN != 'true' && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
@@ -3564,7 +3575,8 @@ jobs:
           mirror_to_dockerhub "${scope_args[@]}" ${BAKE_CONTAINERS}
 
       - name: Emit manifest build-result artifacts (bake)
-        if: always()
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}

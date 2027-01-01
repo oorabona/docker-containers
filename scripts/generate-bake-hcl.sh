@@ -708,15 +708,21 @@ _declared_base_ref_has_nested_image_path() {
 }
 
 # ---------------------------------------------------------------------------
-# Whether a ":latest" reference to an internal container must be left to the
-# registry because the selected bake target is an older version, as a scoped
-# build can select. Only an explicit ":latest" suffix is checked: other tags and
-# digests are not compared with the target. Bake contexts and --cells base
-# identities both use this decision.
+# Whether a reference to an internal container must be left to the registry
+# because it names another image than the selected bake target: ":latest" or no tag
+# when that target is an older version, and any other tag or a digest when it is not
+# the tag of that target. A reference that still holds a variable is not compared.
+# Bake contexts and --cells base identities both use this decision.
 # ---------------------------------------------------------------------------
-_latest_ref_excludes_selected_target() {
-    local container="$1" ref="$2"
-    [[ "$ref" == *:latest && "${_EC_first_target_is_latest[$container]:-true}" != "true" ]]
+_ref_excludes_selected_target() {
+    local container="$1" name="${2##*/}"
+    [[ "$name" != *'$'* ]] || return 1
+    [[ "$name" == *:* ]] || name+=":latest"
+    if [[ "$name" == *:latest ]]; then
+        [[ "${_EC_first_target_is_latest[$container]:-true}" != "true" ]]
+    else
+        [[ "${name#*:}" != "${_EC_first_target_tag[$container]:-${name#*:}}" ]]
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -827,7 +833,7 @@ _declared_base_identity() {
     fi
 
     if [[ -n "$internal_container" ]] && \
-            ! _latest_ref_excludes_selected_target "$internal_container" "$substituted_ref"; then
+            ! _ref_excludes_selected_target "$internal_container" "$substituted_ref"; then
         local supplier
         supplier=$(_declared_base_supplier "$internal_container" "$substituted_ref") || return 1
         jq -cn --argjson supplier "$supplier" '{kind:"sibling_target",supplier:$supplier}'
@@ -1250,7 +1256,7 @@ _contexts_for_cell() {
             local dep_target_id
             dep_target_id=$(jq -r --arg d "$dep" '.[$d] // ""' <<< "$dep_target_ids_json") || dep_target_id=""
             [[ -n "$dep_target_id" ]] || continue
-            if _latest_ref_excludes_selected_target "$dep" "$base_ref"; then
+            if _ref_excludes_selected_target "$dep" "$base_ref"; then
                 continue
             fi
             ctx=$(jq -cn --argjson base "$ctx" --arg k "${base_ref%:latest}" \
@@ -1319,6 +1325,7 @@ _validate_internal_dependency_base_refs() {
 #     _EC_all_matrix_json[container]        — list_build_matrix JSON array
 #     _EC_first_target_per_container[c]     — first target ID (for dep-contexts)
 #     _EC_first_target_is_latest[c]         — whether that target is the latest version
+#     _EC_first_target_tag[c]               — the tag of that target
 #   and one indexed array:
 #     _EC_closure_containers[...]           — topological order
 #
@@ -1435,6 +1442,7 @@ _enumerate_cells_init() {
             fi
             _EC_first_target_per_container[$c]="$ftid"
             _EC_first_target_is_latest[$c]="$_EC_cell_is_latest_version"
+            _EC_first_target_tag[$c]="$_EC_cell_tag"
         fi
     done
 }
@@ -1656,6 +1664,7 @@ _build_bake_json() {
     declare -A _EC_all_matrix_json=()
     declare -A _EC_first_target_per_container=()
     declare -A _EC_first_target_is_latest=()
+    declare -A _EC_first_target_tag=()
     declare -A _EC_scope_active=()
     if ! _enumerate_cells_init "${requested_containers[@]}"; then
         return 1
@@ -1844,6 +1853,7 @@ _emit_cells_json() {
     declare -A _EC_all_matrix_json=()
     declare -A _EC_first_target_per_container=()
     declare -A _EC_first_target_is_latest=()
+    declare -A _EC_first_target_tag=()
     declare -A _EC_scope_active=()
     if ! _enumerate_cells_init "${requested_containers[@]}"; then
         return 1
@@ -1972,6 +1982,15 @@ _emit_cells_json() {
                 "$args_json" "$base_identity" "$_EC_cell_version" "$full_version"
         done
     done
+
+    # Two cells with one target would be one image, published under both tags.
+    local shared
+    shared=$(jq -r 'group_by(.target_id)[] | select(length > 1)
+        | "\(.[0].target_id): \(map("\(.container):\(.tag)") | join(" "))"' <<< "$cells_json") || return 1
+    if [[ -n "$shared" ]]; then
+        gha_error 'several images have the same bake target %s' "${shared//$'\n'/, }" >&2
+        return 1
+    fi
 
     # Validate and emit
     jq -e 'if type == "array" then . else error("not array") end' <<< "$cells_json"

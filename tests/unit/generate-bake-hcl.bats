@@ -106,7 +106,7 @@ CALLER
     # Give the alpine cell a second, internal debian base while retaining the
     # normal debian cell's trixie base. The copied fixture keeps production
     # metadata and code untouched.
-    sed -i 's|FROM \\${REMOTE_CR}/library/alpine:\\${ALPINE_TAG}|FROM ghcr.io/oorabona/debian:bookworm|' \
+    sed -i 's|FROM \\${REMOTE_CR}/library/alpine:\\${ALPINE_TAG}|FROM ghcr.io/oorabona/debian:latest|' \
         "$fixture_root/web-shell/generate-dockerfile.sh"
 
     caller="${fixture_root}/build-conflicting-bake.sh"
@@ -126,8 +126,7 @@ CALLER
     [ "$status" -eq 1 ]
     [[ "$output" == *"web-shell"* ]]
     [[ "$output" == *"debian"* ]]
-    [[ "$output" == *"ghcr.io/oorabona/debian:bookworm"* ]]
-    [[ "$output" == *"ghcr.io/oorabona/debian:trixie"* ]]
+    [[ "$output" == *"ghcr.io/oorabona/debian, ghcr.io/oorabona/debian:trixie"* ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -1702,6 +1701,50 @@ _declared_target_ids() {
     [ "$(_wordpress_cell_bases <<< "$output")" = "$(for id in "${wp[@]}"; do
         printf '["%s","external","ghcr.io/oorabona/php:latest",null]\n' "$id"
     done | sort)" ]
+}
+
+# _pinned_base_plan <base version in FROM> <selected base version or ''>: plans the
+# container "user", whose FROM names a version of the container "base", declared in 3.1
+# and 3.0. Prints the contexts of its target, then the base of its cell.
+_pinned_base_plan() {
+    local root="${TEST_TEMP_DIR}/pinned-base" scope="{\"base\":{\"versions\":\"$2\"}}"
+    mkdir -p "$root/base" "$root/user"
+    cp -a "${PROJECT_ROOT}/scripts" "${PROJECT_ROOT}/helpers" "${PROJECT_ROOT}/make" "$root"
+    echo 'FROM alpine:3.21' > "$root/base/Dockerfile"
+    echo 'base_image: "alpine:3.21"' > "$root/base/config.yaml"
+    echo 'versions: [{tag: "3.1"}, {tag: "3.0"}]' > "$root/base/variants.yaml"
+    echo "FROM ghcr.io/oorabona/base$1" > "$root/user/Dockerfile"
+    echo "base_image: \"ghcr.io/oorabona/base$1\"" > "$root/user/config.yaml"
+    echo 'versions: [{tag: "1"}]' > "$root/user/variants.yaml"
+    (
+        export GITHUB_REPOSITORY_OWNER=oorabona _DEPGRAPH_CONTAINERS_OVERRIDE='base user'
+        bash "$root/scripts/generate-bake-hcl.sh" --all-retained --container-scopes "$scope" base user \
+            | jq -c '.target.user_1.contexts // {}'
+        bash "$root/scripts/generate-bake-hcl.sh" --cells --all-retained --container-scopes "$scope" base user \
+            | jq -c '.[] | select(.container == "user") | .base_identity
+                | [.kind, .ref // .supplier.textual_ref, .supplier.bake_target_id]'
+    )
+}
+
+@test "a base named by its version is replaced by the image of the run only when it is that version" {
+    local digest
+    digest="sha256:$(printf 'a%.0s' {1..64})"
+    [ "$(_pinned_base_plan :3.0 3.0)" = '{"ghcr.io/oorabona/base:3.0":"target:base_3_0"}
+["sibling_target","ghcr.io/oorabona/base:3.0","base_3_0"]' ]
+    [ "$(_pinned_base_plan :3.1 '')" = '{"ghcr.io/oorabona/base:3.1":"target:base_3_1"}
+["sibling_target","ghcr.io/oorabona/base:3.1","base_3_1"]' ]
+    # Another version, or a digest, comes from the registry.
+    [ "$(_pinned_base_plan :3.1 3.0)" = '{}
+["external","ghcr.io/oorabona/base:3.1",null]' ]
+    [ "$(_pinned_base_plan :3.0 '')" = '{}
+["external","ghcr.io/oorabona/base:3.0",null]' ]
+    [ "$(_pinned_base_plan ":3.1@$digest" '')" = "{}
+[\"external\",\"ghcr.io/oorabona/base:3.1@$digest\",null]" ]
+    # Without a tag, it is the latest version.
+    [ "$(_pinned_base_plan '' '')" = '{"ghcr.io/oorabona/base":"target:base_3_1"}
+["sibling_target","ghcr.io/oorabona/base:latest","base_3_1"]' ]
+    [ "$(_pinned_base_plan '' 3.0)" = '{}
+["external","ghcr.io/oorabona/base:latest",null]' ]
 }
 
 # ---------------------------------------------------------------------------

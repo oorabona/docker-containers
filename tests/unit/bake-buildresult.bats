@@ -540,7 +540,8 @@ _run_plan_step() {
     [[ -n "$resolver" && -n "$definition" ]] || return 90
     # The step must run after a merge that had this outcome.
     [[ "$(jq -cn --arg outcome "${STEP_MERGE_OUTCOME:-success}" --arg dry_run "$dry_run" \
-        '{status: $outcome, env: {DRY_RUN: $dry_run}, steps: {"bake-merge-step": {outcome: $outcome}}}' \
+        '{status: $outcome, env: {DRY_RUN: $dry_run}, steps: {"bake-merge-step": {outcome: $outcome},
+            "bake-containers": {outputs: {containers: "the list"}}}}' \
         | _condition "$(jq -r '.if // ""' <<< "$definition")")" == true ]] || return 94
     mkdir -p runner
     export CONTAINER_SCOPES="$scopes" GITHUB_OUTPUT=outputs RUNNER_TEMP="$PWD/runner" \
@@ -587,9 +588,10 @@ done
 echo "$plan $scopes ${containers[*]}${options[*]:+ ${options[*]}}" >> "$PLAN_LOG"
 jq -cn --arg output "$output" --argjson tags "$tags" '
     [$ARGS.positional[] as $c | $tags[] | {container: $c, tag: ., target_id: "\($c)_\(.)"}] as $cells
-    | if $output == "cells" then $cells | map(. + if .tag == "new"
+    | if $output == "cells" then ($cells | map(. + if .tag == "new"
         then {matrix_version: "2", variant: "", flavor: ""}
-        else {matrix_version: "1", variant: "old-slim", flavor: "slim"} end)
+        else {matrix_version: "1", variant: "old-slim", flavor: "slim"} end))
+        + if env.PLAN_HOLDS_BUILDS == "true" then env.BAKE_BUILDS_JSON | fromjson | map({container, tag, selected: true}) else [] end
       else {variable: {}, target: ($cells | map({(.target_id): {}}) | add),
             group: {default: {targets: ($cells | map(.target_id))}}}
       end' --args "${containers[@]}"
@@ -628,7 +630,7 @@ EOF
 # Prints the "<container>_<tag>" cells a step hands to the rest of the run.
 _delivered_cells() {
     case "$1" in
-        Compute*) jq -r '.[] | "\(.container)_\(.tag)"' bake-plan.json ;;
+        Compute*) jq -r '.[] | select(.selected | not) | "\(.container)_\(.tag)"' bake-plan.json ;;
         Generate*) cat built-targets ;;
         Emit*) jq -r '"\(.container)_\(.tag)\(if .result == "success" then "" else ":" + .result end)"' \
             .build-lineage/build-result-*.json ;;
@@ -648,7 +650,8 @@ _assert_every_step_requests() {
         # The merge recorded every cell as published.
         printf '%s\n' $expected_cells | jq -Rc 'split("_") | {container: .[0], tag: .[1], published_tags: [.[1]]}' \
             > .bake-merge-published-tags.jsonl
-        run _run_plan_step "$job" "$step" "$builds" "$scopes"
+        # The plan must hold the selected images: the stand-in adds them, marked.
+        PLAN_HOLDS_BUILDS=$([[ "$step" != Compute* ]] || echo true) run _run_plan_step "$job" "$step" "$builds" "$scopes"
         cells="$expected_cells"
         case "$step" in
             Compute*|Generate*|Emit*) [[ "$status" -ne 0 ]] || cells=$(_delivered_cells "$step") ;;
@@ -1474,4 +1477,62 @@ RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-240
     _setup_fleet
     _play_run '.inputs = {rebuild: "none", container: "github-runner", scope_versions: "2.339.0", scope: "debian-trixie-base"}'
     _assert_published github-runner:2.339.0-debian-trixie github-runner:2.339.0-debian-trixie
+}
+
+# _refused_run <container and tag> <message>: the last run stopped at its plan, which
+# named the image, and built nothing.
+_refused_run() {
+    [ "$PLAYED" = ' detect-containers=success select-builds=success bake-plan=failure' ] || { echo "$PLAYED"; return 1; }
+    [[ " $(_logged selected) " == *" $1 "* ]] || { _logged selected; return 1; }
+    grep -qF -- "$2" "$TEST_TEMP_DIR/play-log" || { tail -20 "$TEST_TEMP_DIR/play-log"; return 1; }
+}
+
+@test "run: when the plan cannot hold exactly the images selected, the run names the container and builds nothing" {
+    _setup_fleet
+    printf '%s\n' '#!/bin/sh' 'echo "$DEBIAN_VERSION"' > debian/version.sh
+    local declared="$FLEET/variants.yaml"
+    cp debian/variants.yaml "$declared"
+
+    # Variants without a list of versions.
+    yq -i 'del(.versions) | .variants = [{"name": "base", "suffix": "", "default": true}]' debian/variants.yaml
+    DEBIAN_VERSION=1.2.3 _play_run '.inputs = {rebuild: "none", container: "debian"}'
+    _refused_run debian:1.2.3 '::error::Bake plan: no target for debian:1.2.3'
+
+    # A version that only version.sh gives.
+    versions='[{"tag": "latest"}]' yq '.versions = env(versions)' "$declared" > debian/variants.yaml
+    DEBIAN_VERSION=1.2.3 _play_run '.inputs = {rebuild: "none", container: "debian"}'
+    _refused_run debian:1.2.3 'matched no Linux build cells for requested container(s): debian'
+
+    # The latest version is the beginning of an older one.
+    versions='[{"tag": "18"}, {"tag": "18.1"}]' yq '.versions = env(versions)' "$declared" > debian/variants.yaml
+    DEBIAN_VERSION=18 _play_run '.inputs = {rebuild: "none", container: "debian"}'
+    _refused_run debian:18 'could not resolve authoritative full_version for bake cell debian version=18.1'
+
+    # Two tags that give one name of target.
+    versions='[{"tag": "1.2-a"}, {"tag": "1.2_a"}]' yq '.versions = env(versions)' "$declared" > debian/variants.yaml
+    DEBIAN_VERSION=1.2-a _play_run '.inputs = {rebuild: "none", container: "debian", build_all_retained: "true"}'
+    _refused_run debian:1.2_a 'several images have the same bake target debian_1_2_a: debian:1.2-a debian:1.2_a'
+}
+
+@test "run: a job that stops before it reads the list of its containers writes a result for no image" {
+    _setup_fleet
+    local context job given
+    context=$(jq -cn '{status: "success", inputs: {}, secrets: {GITHUB_TOKEN: "token"},
+        github: {event_name: "workflow_dispatch", ref: "refs/heads/master", repository: "me/repo", repository_owner: "me", actor: "me",
+            run_id: "77", run_attempt: "1", event: {}},
+        needs: ({"detect-containers": {}, "select-builds": {bake_final_builds: "[]",
+                bake_builds: ([{container: "debian", tag: "trixie", version: "trixie", variant: "", flavor: ""}] | tojson)},
+            "sync-base-images": {}, "bake-plan": {}, "bake-build-amd64": {}, "bake-build-arm64": {},
+            "test-images-amd64": {}, "test-images-arm64": {}} | map_values({result: "success", outputs: .}))}')
+    for job in bake-build-amd64 bake-build-arm64 bake-merge; do
+        # With the list, the results are those of the selected image.
+        rm -rf .build-lineage .bake-merge*
+        play_job "$job" "$context" > /dev/null
+        [ "$(jq -r '"\(.container):\(.tag)"' .build-lineage/build-result-*.json)" = debian:trixie ]
+
+        rm -rf .build-lineage .bake-merge*
+        given=$(play_job "$job" "$context" '.fail = ["Log in to container registries"]')
+        [ "$(jq -r .result <<< "$given")" = failure ]
+        [ "$(find . -name 'build-result-*.json')" = '' ]
+    done
 }
