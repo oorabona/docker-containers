@@ -210,7 +210,7 @@ PHP-FPM for production applications with Composer.
 docker run -d \
   -v $(pwd)/app:/var/www/app \
   -e APP_ENV=dev \
-  ghcr.io/oorabona/php:8.3
+  ghcr.io/oorabona/php:latest
 ```
 
 ---
@@ -240,7 +240,7 @@ Default: 5432 (standard PostgreSQL)
 docker run -d \
   -v pgdata:/var/lib/postgresql/data \
   -e POSTGRES_PASSWORD=secret \
-  ghcr.io/oorabona/postgres:16
+  ghcr.io/oorabona/postgres:16-alpine
 ```
 
 ---

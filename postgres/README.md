@@ -20,16 +20,16 @@ docker pull ghcr.io/oorabona/postgres:17-alpine
 docker pull ghcr.io/oorabona/postgres:17-alpine-vector
 
 # With analytics extensions
-docker pull ghcr.io/oorabona/postgres:17-analytics-alpine
+docker pull ghcr.io/oorabona/postgres:17-alpine-analytics
 
 # With TimescaleDB for time-series data
-docker pull ghcr.io/oorabona/postgres:17-timeseries-alpine
+docker pull ghcr.io/oorabona/postgres:17-alpine-timeseries
 
 # With PostGIS for geospatial data
-docker pull ghcr.io/oorabona/postgres:17-spatial-alpine
+docker pull ghcr.io/oorabona/postgres:17-alpine-spatial
 
 # With Citus for distributed PostgreSQL
-docker pull ghcr.io/oorabona/postgres:17-distributed-alpine
+docker pull ghcr.io/oorabona/postgres:17-alpine-distributed
 
 # All extensions included
 docker pull ghcr.io/oorabona/postgres:17-alpine-full
@@ -176,13 +176,13 @@ All extensions for development and testing. Includes everything from all other f
 ### Image Tags
 
 ```
-ghcr.io/oorabona/postgres:{version}-{flavor}-alpine
+ghcr.io/oorabona/postgres:{version}-alpine-{flavor}
 ```
 
 Examples:
-- `17-alpine` or `17-base-alpine` - PG17 base
+- `17-alpine` - PG17 base
 - `17-alpine-vector` - PG17 with pgvector
-- `16-analytics-alpine` - PG16 with analytics extensions
+- `16-alpine-analytics` - PG16 with analytics extensions
 - `17-alpine-full` - PG17 with all extensions
 
 ## Usage

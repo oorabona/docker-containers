@@ -75,7 +75,7 @@ Requires a PAT with `repo` scope (repository runner) or `admin:org` scope (org r
 docker run --rm \
   -e GITHUB_TOKEN=ghp_xxxxxxxxxxxx \
   -e GITHUB_REPOSITORY=owner/repo \
-  ghcr.io/oorabona/github-runner:2.332.0
+  ghcr.io/oorabona/github-runner:latest
 ```
 
 ### GitHub App
@@ -88,7 +88,7 @@ docker run --rm \
   -e APP_ID=123456 \
   -e APP_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\nMII...\n-----END RSA PRIVATE KEY-----" \
   -e GITHUB_REPOSITORY=owner/repo \
-  ghcr.io/oorabona/github-runner:2.332.0
+  ghcr.io/oorabona/github-runner:latest
 
 # PEM from file (mount the key)
 docker run --rm \
@@ -96,7 +96,7 @@ docker run --rm \
   -e APP_PRIVATE_KEY_FILE=/run/secrets/app-key \
   -v /path/to/app.pem:/run/secrets/app-key:ro \
   -e GITHUB_REPOSITORY=owner/repo \
-  ghcr.io/oorabona/github-runner:2.332.0
+  ghcr.io/oorabona/github-runner:latest
 ```
 
 JWT generation uses `openssl` (pure bash, no extra dependencies).
@@ -114,7 +114,7 @@ Both Podman Desktop and Docker Desktop can run Linux runner images on Windows vi
 podman run --rm \
   -e RUNNER_TOKEN=AXXXXXXXXXXXXXXXXXX \
   -e GITHUB_REPOSITORY=owner/repo \
-  ghcr.io/oorabona/github-runner:2.332.0
+  ghcr.io/oorabona/github-runner:latest
 ```
 
 ### Windows runners (Docker Desktop only)
@@ -130,7 +130,7 @@ Podman does not support Windows containers.
 docker run --rm \
   -e RUNNER_TOKEN=AXXXXXXXXXXXXXXXXXX \
   -e GITHUB_REPOSITORY=owner/repo \
-  ghcr.io/oorabona/github-runner:2.332.0-windows-ltsc2022
+  ghcr.io/oorabona/github-runner:latest-windows-ltsc2022
 ```
 
 > **Note:** Windows containers require process isolation (default on Windows Server)
@@ -227,9 +227,9 @@ The `dev` flavor targets Tauri-based build pipelines. Language runtimes (Rust, N
 
 | Distro | Tag | Notes |
 |--------|-----|-------|
-| Ubuntu 24.04 | `2.332.0` (base), `2.332.0-dev` | Default, recommended |
-| Debian Trixie | `2.332.0-debian-trixie`, `2.332.0-debian-trixie-dev` | Smaller base image |
-| Windows Server 2022 | `2.332.0-windows-ltsc2022`, `2.332.0-windows-ltsc2022-dev` | Requires Windows host or `--profile windows` |
+| Ubuntu 24.04 | `latest` (base), `latest-ubuntu-2404-dev` | Default, recommended |
+| Debian Trixie | `latest-debian-trixie-base`, `latest-debian-trixie-dev` | Smaller base image |
+| Windows Server 2022 | `latest-windows-ltsc2022`, `latest-windows-ltsc2022-dev` | Requires Windows host or `--profile windows` |
 
 ## Scaling
 

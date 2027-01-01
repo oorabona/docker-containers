@@ -44,7 +44,7 @@ Vector is the pipeline. PostgreSQL is the store. You already know SQL. The bill 
 Our image:
 
 ```bash
-docker pull ghcr.io/oorabona/vector:latest-alpine
+docker pull ghcr.io/oorabona/vector:latest
 # 52 MB, multi-arch, static musl binary
 ```
 
@@ -234,7 +234,7 @@ For 95% of companies, though, this stack is under-specced for the bills they're 
 
 ```bash
 # Vector: the pipeline
-docker pull ghcr.io/oorabona/vector:latest-alpine              # 52 MB
+docker pull ghcr.io/oorabona/vector:latest                     # 52 MB
 
 # Postgres with everything: the store
 docker pull ghcr.io/oorabona/postgres:18-alpine-full           # 242 MB

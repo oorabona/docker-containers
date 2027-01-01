@@ -53,13 +53,13 @@ docker run -d --name runner \
   -e RUNNER_URL=https://github.com/myorg/myrepo \
   -e RUNNER_NAME=ci-01 \
   --restart unless-stopped \
-  ghcr.io/oorabona/github-runner:2.334.0
+  ghcr.io/oorabona/github-runner:latest
 
 # Mode 2: Personal Access Token (the runner exchanges it for a registration token)
 docker run -d --name runner \
   -e GITHUB_PAT=ghp_xxx \
   -e RUNNER_URL=https://github.com/myorg/myrepo \
-  ghcr.io/oorabona/github-runner:2.334.0
+  ghcr.io/oorabona/github-runner:latest
 
 # Mode 3: GitHub App (best — no long-lived secret, scoped permissions)
 docker run -d --name runner \
@@ -67,7 +67,7 @@ docker run -d --name runner \
   -e GITHUB_APP_INSTALLATION_ID=117019019 \
   -e GITHUB_APP_PRIVATE_KEY_PATH=/secrets/app.pem \
   -v /path/to/app.pem:/secrets/app.pem:ro \
-  ghcr.io/oorabona/github-runner:2.334.0
+  ghcr.io/oorabona/github-runner:latest
 ```
 
 The GitHub App mode mints a JWT with RS256, exchanges it for an installation token, then uses that to get a runner registration token — all before the runner process starts. No secret lives on disk longer than necessary.
@@ -84,7 +84,7 @@ But ephemeral + "fresh every time" = you re-download every `cargo` dep on every 
 # compose.yml
 services:
   runner:
-    image: ghcr.io/oorabona/github-runner:2.334.0-dev
+    image: ghcr.io/oorabona/github-runner:latest-ubuntu-2404-dev
     environment:
       RUNNER_TOKEN_FILE: /secrets/token
       RUNNER_URL: https://github.com/myorg/myrepo
@@ -129,7 +129,7 @@ docker run -d `
   -e RUNNER_TOKEN="$env:RUNNER_TOKEN" `
   -e RUNNER_URL="https://github.com/myorg/myrepo" `
   --restart unless-stopped `
-  ghcr.io/oorabona/github-runner:2.334.0-windows-ltsc2022
+  ghcr.io/oorabona/github-runner:latest-windows-ltsc2022
 ```
 
 ## Scaling beyond one runner
@@ -166,16 +166,16 @@ Minor/patch auto-merges; majors wait for review. If a new `runner` version break
 
 ```bash
 # Ubuntu, general use
-docker pull ghcr.io/oorabona/github-runner:2.334.0                 # 289 MB
+docker pull ghcr.io/oorabona/github-runner:latest                       # 289 MB
 
 # Ubuntu + build tools
-docker pull ghcr.io/oorabona/github-runner:2.334.0-dev             # 574 MB
+docker pull ghcr.io/oorabona/github-runner:latest-ubuntu-2404-dev       # 574 MB
 
 # Debian Trixie variant
-docker pull ghcr.io/oorabona/github-runner:2.334.0-debian-trixie   # 348 MB
+docker pull ghcr.io/oorabona/github-runner:latest-debian-trixie-base    # 348 MB
 
 # Windows
-docker pull ghcr.io/oorabona/github-runner:2.334.0-windows-ltsc2022
+docker pull ghcr.io/oorabona/github-runner:latest-windows-ltsc2022
 ```
 
 All variants and auth examples: [container dashboard](/docker-containers/container/github-runner/).

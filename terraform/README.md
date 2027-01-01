@@ -93,14 +93,14 @@ Includes all cloud CLIs. Recommended for:
 ### Image Tags
 
 ```
-ghcr.io/oorabona/terraform:{version}-{flavor}
+ghcr.io/oorabona/terraform:{version}-alpine-{flavor}
 ```
 
 Examples:
-- `latest` or `latest-full` - Latest Terraform, all clouds
+- `latest` - Latest Terraform, all clouds
 - `latest-base` - Latest Terraform, no cloud CLIs
 - `latest-aws` - Latest Terraform with AWS CLI
-- `1.10.3-azure` - Terraform 1.10.3 with Azure CLI
+- `<version>-alpine-azure` - That Terraform version with Azure CLI
 
 ## Tools Reference
 
