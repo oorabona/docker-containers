@@ -10,6 +10,7 @@
 #   target_id mismatch → all cells become failure even with valid metadata
 
 load "../test_helper"
+load "../bake_job"
 
 setup() {
     export PROJECT_ROOT
@@ -26,6 +27,8 @@ setup() {
     # PROJECT_ROOT only; use mktemp under /tmp and source the script).
     export TEST_OUT_DIR
     TEST_OUT_DIR=$(mktemp -d)
+    # tests/bake_job.bash makes its checkout there.
+    TEST_TEMP_DIR="$TEST_OUT_DIR"
 }
 
 teardown() {
@@ -46,7 +49,7 @@ _all_success_meta() {
     echo "$cells" | jq -c '
         reduce .[] as $cell (
             {};
-            . + {($cell.target_id): {"containerimage.digest":("sha256:" + $cell.target_id), "image.name":"ghcr.io/test"}}
+            . + {($cell.target_id): {"containerimage.digest":("sha256:" + "a" * 64), "image.name":"ghcr.io/test"}}
         )
     '
 }
@@ -65,7 +68,7 @@ _partial_meta() {
         .[0:($n-1)] |
         reduce .[] as $cell (
             {};
-            . + {($cell.target_id): {"containerimage.digest":("sha256:" + $cell.target_id), "image.name":"ghcr.io/test"}}
+            . + {($cell.target_id): {"containerimage.digest":("sha256:" + "a" * 64), "image.name":"ghcr.io/test"}}
         )
     '
 }
@@ -253,8 +256,8 @@ _partial_meta() {
 @test "wrong target_id keys in metadata → all cells failure (join must be tight)" {
     # Build a metadata file with wrong keys (e.g. containerids with a bogus prefix)
     jq -cn '{
-        "WRONG_KEY_1": {"containerimage.digest":"sha256:aaa","image.name":"ghcr.io/test"},
-        "WRONG_KEY_2": {"containerimage.digest":"sha256:bbb","image.name":"ghcr.io/test"}
+        "WRONG_KEY_1": {"containerimage.digest":("sha256:" + "a" * 64),"image.name":"ghcr.io/test"},
+        "WRONG_KEY_2": {"containerimage.digest":("sha256:" + "b" * 64),"image.name":"ghcr.io/test"}
     }' > "$TEST_OUT_DIR/meta_wrong.json"
 
     run bash "$BBR" "$TEST_OUT_DIR/meta_wrong.json" amd64 "$TEST_OUT_DIR/out" web-shell
@@ -331,7 +334,7 @@ _retained_cell_count() {
     echo "$cells_all" | jq -c '
         reduce .[] as $cell (
             {};
-            . + {($cell.target_id): {"containerimage.digest":("sha256:" + $cell.target_id), "image.name":"ghcr.io/test"}}
+            . + {($cell.target_id): {"containerimage.digest":("sha256:" + "a" * 64), "image.name":"ghcr.io/test"}}
         )
     ' > "$meta_file"
 
@@ -357,7 +360,7 @@ _retained_cell_count() {
     echo "$cells_all" | jq -c '
         reduce .[] as $cell (
             {};
-            . + {($cell.target_id): {"containerimage.digest":("sha256:" + $cell.target_id), "image.name":"ghcr.io/test"}}
+            . + {($cell.target_id): {"containerimage.digest":("sha256:" + "a" * 64), "image.name":"ghcr.io/test"}}
         )
     ' > "$meta_file"
 
@@ -384,7 +387,7 @@ _retained_cell_count() {
     echo "$scoped_cells" | jq -c '
         reduce .[] as $cell (
             {};
-            . + {($cell.target_id): {"containerimage.digest":("sha256:" + $cell.target_id), "image.name":"ghcr.io/test"}}
+            . + {($cell.target_id): {"containerimage.digest":("sha256:" + "a" * 64), "image.name":"ghcr.io/test"}}
         )
     ' > "$meta_file"
 
@@ -423,7 +426,7 @@ _retained_cell_count() {
     echo "$scoped_cells" | jq -c '
         reduce .[] as $cell (
             {};
-            . + {($cell.target_id): {"containerimage.digest":("sha256:" + $cell.target_id), "image.name":"ghcr.io/test"}}
+            . + {($cell.target_id): {"containerimage.digest":("sha256:" + "a" * 64), "image.name":"ghcr.io/test"}}
         )
     ' > "$meta_file"
 
@@ -443,174 +446,6 @@ _retained_cell_count() {
     actual_tags=$(find "$TEST_OUT_DIR/out" -name '*.json' \
         -exec jq -r '.tag' {} \; | sort)
     [ "$actual_tags" = "$expected_tags" ]
-}
-
-# ---------------------------------------------------------------------------
-# Failure attribution from the captured bake log (BAKE_LOG_FILE).
-#
-# buildx writes no --metadata-file when a target fails and cancels the sibling
-# targets, so without the log every cell is an undifferentiated "failure".
-#
-# Mutation guards:
-#   marking every no-digest cell cause=failed would blame the cancelled siblings
-#   annotating success cells would change the 5-key shape for good builds
-#   ignoring BAKE_LOG_FILE unset would crash or annotate without evidence
-#   a loose target regex would let a log line inject arbitrary target ids
-# ---------------------------------------------------------------------------
-
-# Two real containers, one cell each. Sets: OVPN_TID VEC_TID CELLS
-_attribution_cells() {
-    CELLS=$(bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --cells openvpn vector)
-    OVPN_TID=$(jq -r '[.[] | select(.container == "openvpn")][0].target_id' <<< "$CELLS")
-    VEC_TID=$(jq -r '[.[] | select(.container == "vector")][0].target_id' <<< "$CELLS")
-    [ -n "$OVPN_TID" ] && [ "$OVPN_TID" != null ]
-    [ -n "$VEC_TID" ] && [ "$VEC_TID" != null ]
-}
-
-_result_file() { # <container>
-    local f
-    f=$(find "$TEST_OUT_DIR" -name "build-result-${1}-*-amd64.json" | head -1)
-    cat "$f"
-}
-
-@test "attribution: the failing target is cause=failed, cancelled siblings are cause=aborted" {
-    _attribution_cells
-    local log="$TEST_OUT_DIR/bake.log"
-    printf 'some progress\nERROR: target %s: failed to solve: process "/bin/sh" did not complete\n' "$OVPN_TID" > "$log"
-
-    BAKE_LOG_FILE="$log" run bash "$BBR" "$TEST_OUT_DIR/absent.json" amd64 "$TEST_OUT_DIR" openvpn vector
-    [ "$status" -eq 0 ]
-
-    local o v
-    o=$(_result_file openvpn); v=$(_result_file vector)
-    # still fail-closed: neither has a digest, both are rebuilt next run
-    [ "$(jq -r .result <<< "$o")" = failure ]
-    [ "$(jq -r .result <<< "$v")" = failure ]
-    [ "$(jq -r .cause <<< "$o")" = failed ]
-    [ "$(jq -r .cause <<< "$v")" = aborted ]
-    [ "$(jq -c .culprits <<< "$v")" = '["openvpn"]' ]
-    [ "$(jq -c .failed_targets <<< "$v")" = "[\"$OVPN_TID\"]" ]
-}
-
-@test "attribution: a target that failed on every retry is listed once" {
-    _attribution_cells
-    local log="$TEST_OUT_DIR/bake.log"
-    for _ in 1 2 3; do
-        printf 'ERROR: target %s: failed to solve: boom\n' "$OVPN_TID"
-    done > "$log"
-
-    BAKE_LOG_FILE="$log" run bash "$BBR" "$TEST_OUT_DIR/absent.json" amd64 "$TEST_OUT_DIR" openvpn vector
-    [ "$status" -eq 0 ]
-    [ "$(_result_file vector | jq '.failed_targets | length')" -eq 1 ]
-}
-
-@test "attribution: no log, or a log naming no target, leaves exactly the five original keys" {
-    _attribution_cells
-    run bash "$BBR" "$TEST_OUT_DIR/absent.json" amd64 "$TEST_OUT_DIR" openvpn vector
-    [ "$status" -eq 0 ]
-    [ "$(_result_file openvpn | jq 'keys | length')" -eq 5 ]
-
-    local log="$TEST_OUT_DIR/bake.log"
-    printf 'ERROR: failed to build: unrelated\n' > "$log"
-    BAKE_LOG_FILE="$log" run bash "$BBR" "$TEST_OUT_DIR/absent.json" amd64 "$TEST_OUT_DIR" openvpn vector
-    [ "$status" -eq 0 ]
-    [ "$(_result_file openvpn | jq 'keys | length')" -eq 5 ]
-    [ "$(_result_file vector | jq 'keys | length')" -eq 5 ]
-}
-
-@test "attribution: a missing or unreadable log file is ignored, not fatal" {
-    _attribution_cells
-    BAKE_LOG_FILE="$TEST_OUT_DIR/does-not-exist.log" run bash "$BBR" "$TEST_OUT_DIR/absent.json" amd64 "$TEST_OUT_DIR" openvpn vector
-    [ "$status" -eq 0 ]
-    [ "$(_result_file openvpn | jq 'keys | length')" -eq 5 ]
-}
-
-@test "attribution: a built cell stays a plain success even when the log names another target" {
-    _attribution_cells
-    local meta="$TEST_OUT_DIR/meta.json" log="$TEST_OUT_DIR/bake.log"
-    jq -cn --arg t "$VEC_TID" '{($t): {"containerimage.digest": "sha256:abc"}}' > "$meta"
-    printf 'ERROR: target %s: failed to solve: boom\n' "$OVPN_TID" > "$log"
-
-    BAKE_LOG_FILE="$log" run bash "$BBR" "$meta" amd64 "$TEST_OUT_DIR" openvpn vector
-    [ "$status" -eq 0 ]
-    [ "$(_result_file vector | jq -r .result)" = success ]
-    [ "$(_result_file vector | jq 'keys | length')" -eq 5 ]
-    [ "$(_result_file openvpn | jq -r .cause)" = failed ]
-}
-
-@test "attribution: only well-formed target ids are accepted from the log" {
-    _attribution_cells
-    local log="$TEST_OUT_DIR/bake.log"
-    {
-        printf 'ERROR: target evil;touch /tmp/x: failed to solve\n'
-        printf 'x#ERROR: target %s: embedded mid-token\n' "$VEC_TID"
-        printf 'ERROR: target %s: failed to solve: boom\n' "$OVPN_TID"
-    } > "$log"
-
-    BAKE_LOG_FILE="$log" run bash "$BBR" "$TEST_OUT_DIR/absent.json" amd64 "$TEST_OUT_DIR" openvpn vector
-    [ "$status" -eq 0 ]
-    [ "$(_result_file vector | jq -c .failed_targets)" = "[\"$OVPN_TID\"]" ]
-    [ "$(_result_file vector | jq -r .cause)" = aborted ]
-}
-
-# ---------------------------------------------------------------------------
-# Replay of the real failure that motivated #2057: run 37623415329 (2026-10-07).
-# Only openvpn failed; the bake cancelled ansible, github-runner and vector,
-# which all got their own "Build failed" issue. The fixture is the captured tail
-# of that run's "Bake build (amd64)" job log. Cells are stubbed with that run's
-# target ids so the replay does not depend on today's pinned versions.
-# ---------------------------------------------------------------------------
-
-_replay_run() { # <log file> -> $REPLAY_RESULTS (JSON array of build-result records)
-    local stub="$TEST_OUT_DIR/stub"
-    mkdir -p "$stub/helpers" "$stub/scripts"
-    cp "$BBR" "${HELPERS_DIR}/logging.sh" "$stub/helpers/"
-    cat > "$stub/scripts/generate-bake-hcl.sh" <<'STUB'
-#!/usr/bin/env bash
-cat <<'JSON'
-[{"container":"openvpn","tag":"v2.7.8-alpine","variant":"","target_id":"openvpn_v2_7_8_alpine"},
- {"container":"vector","tag":"0.59.0-alpine","variant":"","target_id":"vector_0_59_0_alpine"},
- {"container":"ansible","tag":"14.5.0-ubuntu","variant":"","target_id":"ansible_14_5_0_ubuntu"},
- {"container":"github-runner","tag":"2.338.0-ubuntu-2404","variant":"ubuntu-2404","target_id":"github_runner_2_338_0_ubuntu_2404_base"}]
-JSON
-STUB
-    chmod +x "$stub/scripts/generate-bake-hcl.sh"
-    BAKE_LOG_FILE="$1" run bash "$stub/helpers/bake-buildresult.sh" "$TEST_OUT_DIR/absent.json" amd64 "$TEST_OUT_DIR/out" openvpn vector ansible github-runner
-    [ "$status" -eq 0 ]
-    REPLAY_RESULTS=$(jq -s -c '.' "$TEST_OUT_DIR"/out/*.json)
-}
-
-@test "replay run 37623415329: only openvpn gets an issue, the cancelled siblings are listed on it" {
-    source "${HELPERS_DIR}/coverage-checkpoint-utils.sh"
-    _replay_run "${FIXTURES_DIR}/bake-abort-run-37623415329-amd64.txt"
-
-    [ "$(jq -r '.[] | select(.container=="openvpn") | .cause' <<< "$REPLAY_RESULTS")" = failed ]
-    [ "$(jq -r '[.[] | select(.container!="openvpn") | .cause] | unique | join(",")' <<< "$REPLAY_RESULTS")" = aborted ]
-
-    local matrix='["ansible","github-runner","openvpn","vector"]' er ftr
-    er=$(aggregate_build_results "$REPLAY_RESULTS" "$matrix")
-    ftr=$(jq -c .failed_this_run <<< "$er")
-    # every container stays failed -> all four are retried next run
-    [ "$ftr" = '["ansible","github-runner","openvpn","vector"]' ]
-    [ "$(merge_failed_set '[]' "$ftr" '[]' "$matrix" false)" = "$ftr" ]
-
-    run split_aborted_failures "$REPLAY_RESULTS" "$ftr"
-    [ "$status" -eq 0 ]
-    [ "$(jq -c .open <<< "$output")" = '["openvpn"]' ]
-    [ "$(jq -c .aborted <<< "$output")" = '{"openvpn":["ansible","github-runner","vector"]}' ]
-}
-
-@test "replay run 37623415329: if buildx's 'ERROR: target' line changes, every failed container keeps its issue" {
-    source "${HELPERS_DIR}/coverage-checkpoint-utils.sh"
-    sed 's/ERROR: target /ERROR: job /' "${FIXTURES_DIR}/bake-abort-run-37623415329-amd64.txt" > "$TEST_OUT_DIR/changed.log"
-    _replay_run "$TEST_OUT_DIR/changed.log"
-
-    [ "$(jq -c '[.[] | keys | length] | unique' <<< "$REPLAY_RESULTS")" = '[5]' ]
-    local ftr='["ansible","github-runner","openvpn","vector"]'
-    run split_aborted_failures "$REPLAY_RESULTS" "$ftr"
-    [ "$status" -eq 0 ]
-    [ "$(jq -c .open <<< "$output")" = "$ftr" ]
-    [ "$(jq -c .aborted <<< "$output")" = '{}' ]
 }
 
 # ---------------------------------------------------------------------------
@@ -799,9 +634,9 @@ EOF
     } > scripts/bake-merge-manifests.sh
     chmod +x scripts/bake-merge-manifests.sh
     echo 'mirror_to_dockerhub() { bash scripts/log-request.sh "$@"; }' > helpers/mirror-dockerhub.sh
-    # docker buildx bake -f <file> ...: records the targets it is asked to build.
-    printf '%s\n' '#!/bin/sh' '[ "$1 $2 $3" = "buildx bake -f" ] || exit 1' \
-        'jq -r ".group.default.targets[]" "$4" > built-targets' > "$TEST_OUT_DIR/bin/docker"
+    # docker buildx bake <options> -f <file> ...: records the targets it is asked to build.
+    printf '%s\n' '#!/bin/sh' '[ "$1 $2 $4" = "buildx bake -f" ] || exit 1' \
+        'jq -r ".group.default.targets[]" "$5" > built-targets' > "$TEST_OUT_DIR/bin/docker"
     printf '%s\n' '#!/bin/sh' 'exit 0' > "$TEST_OUT_DIR/bin/sleep"
     chmod +x "$TEST_OUT_DIR/bin/docker" "$TEST_OUT_DIR/bin/sleep"
     PATH="$TEST_OUT_DIR/bin:$PATH"
@@ -838,7 +673,7 @@ _assert_every_step_requests() {
         rm -rf .build-lineage runner bake-plan.json built-targets
         # Each architecture's build leaves its own metadata; the other file is absent.
         mkdir runner
-        jq -cn '[$ARGS.positional[] | {(.): {"containerimage.digest": "sha256:0"}}] | add' \
+        jq -cn '[$ARGS.positional[] | {(.): {"containerimage.digest": ("sha256:" + "a" * 64)}}] | add' \
             --args $expected_cells > "runner/bake-metadata-${job##*-}.json"
         # The merge recorded every cell as published.
         printf '%s\n' $expected_cells | jq -Rc 'split("_") | {container: .[0], tag: .[1], published_tags: [.[1]]}' \
@@ -995,7 +830,10 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
             wordpress_old: $malformed} | map_values({"containerimage.digest": .})' > "runner/bake-metadata-$arch.json"
         run _run_plan_step "bake-build-$arch" "Emit build-result artifacts ($arch)" \
             "$(_cells debian:trixie:true debian:bookworm:false wordpress:7.2.0-alpine:true wordpress:6.9.4-alpine:false terraform:1.17.2-alpine:false)" ''
-        [ "$status" -eq 0 ]
+        # The list leaves the step, which names the others and is red.
+        [ "$status" -eq 1 ]
+        [ "$(grep -o '^::error::[^ ]* ([a-z0-9]*)' <<< "$output" | sort | paste -sd' ')" = \
+            "::error::terraform:new ($arch) ::error::wordpress:new ($arch) ::error::wordpress:old ($arch)" ]
         # The job gives what this step wrote.
         [ "$(yq -o=json ".jobs.\"bake-build-$arch\".outputs" "${PROJECT_ROOT}/.github/workflows/auto-build.yaml" \
             | jq -c --arg id "$(_workflow_step "bake-build-$arch" "Emit build-result artifacts ($arch)" | jq -r .id)" \
@@ -1139,11 +977,228 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
 EOF
 }
 
-@test "a bake build that pushed nothing gives an empty list" {
+@test "a bake build that pushed nothing gives an empty list, and its step is red" {
     _logging_checkout
     run _run_plan_step bake-build-amd64 "Emit build-result artifacts (amd64)" "$(_cells debian:trixie:true)" ''
-    [ "$status" -eq 0 ]
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"::error::debian:new (amd64) was not built and pushed"* ]]
     [ "$(grep '^pushed_cells=' outputs)" = 'pushed_cells=[]' ]
+}
+
+# ---------------------------------------------------------------------------
+# A bake build whose images do not all build: the whole job of an architecture, in
+# the checkout of tests/bake_job.bash, which describes the images and the attempts.
+# ---------------------------------------------------------------------------
+# _build <arch> <attempt>...
+_build() {
+    local arch="$1"
+    shift
+    if [[ -z "$(sent bake-plan-77)" ]]; then
+        run_job bake-plan || return 1
+        [[ "$(color)" == success ]] || return 1
+    fi
+    bake_attempts "$@"
+    run_job "bake-build-$arch"
+}
+
+# _assert_build <arch> <color> <attempts made> <list for the tests> <images named> <attempt>...
+# An image is in the list or it is named in the log and has a failure result.
+_assert_build() {
+    local arch="$1" color="$2" attempts="$3" list="$4" named="$5" image expected=''
+    _build "$arch" "${@:6}" || return 1
+    for image in debian:new debian:old php:new sslh:new wordpress:new; do
+        [[ " $named " == *" $image "* ]] && expected+=" $image=failure" || expected+=" $image=success"
+    done
+    if [[ "$(color)" != "$color" || "$(attempts_made)" != "$attempts" || "$(pushed)" != "$list" ||
+        "$(sed -n "s/^::error::\([^ ]*\) ($arch) was not built and pushed.*/\1/p" <<< "$output" | paste -sd' ')" != "$named" ||
+        " $(results "$arch")" != "$expected" ]]; then
+        printf '%s: %s\n' arch "$arch" color "$(color)" attempts "$(attempts_made)" list "$(pushed)" \
+            results "$(results "$arch")" log "$output"
+        return 1
+    fi
+}
+
+@test "an image that does not build leaves the others in the list, and the build is red and names it" {
+    local arch
+    setup_bake_job
+    for arch in amd64 arm64; do
+        # wordpress is built on php, and base_dep is no image of the plan.
+        _assert_build "$arch" failure 3 'debian:new=a debian:old=b sslh:new=c' 'php:new wordpress:new' \
+            'debian_new=a debian_old=b php_new=- sslh_new=c wordpress_new=- base_dep=d' \
+            'debian_new=a debian_old=b php_new=- sslh_new=c wordpress_new=- base_dep=d' \
+            'debian_new=a debian_old=b php_new=- sslh_new=c wordpress_new=- base_dep=d'
+        # base_dep does not build either: only the image on it is named.
+        _assert_build "$arch" failure 3 'debian:new=a debian:old=b php:new=c wordpress:new=d' 'sslh:new' \
+            'debian_new=a debian_old=b php_new=c sslh_new=- wordpress_new=d base_dep=-' \
+            'debian_new=a debian_old=b php_new=c sslh_new=- wordpress_new=d base_dep=-' \
+            'debian_new=a debian_old=b php_new=c sslh_new=- wordpress_new=d base_dep=-'
+        # Two independent failures, and an image built on one of them.
+        _assert_build "$arch" failure 3 'debian:old=b sslh:new=c' 'debian:new php:new wordpress:new' \
+            'debian_new=- debian_old=b php_new=- sslh_new=c wordpress_new=- base_dep=d' \
+            'debian_new=- debian_old=b php_new=- sslh_new=c wordpress_new=- base_dep=d' \
+            'debian_new=- debian_old=b php_new=- sslh_new=c wordpress_new=- base_dep=d'
+    done
+}
+
+@test "an image has the digest of its last attempt that gave a valid one" {
+    local arch last
+    setup_bake_job
+    for arch in amd64 arm64; do
+        # debian:new changes, the second attempt loses debian:old, the third php:new.
+        _assert_build "$arch" failure 3 'debian:new=e debian:old=b php:new=f sslh:new=c' 'wordpress:new' \
+            'debian_new=a debian_old=b php_new=- sslh_new=c wordpress_new=-' \
+            'debian_new=d debian_old=- php_new=f sslh_new=c wordpress_new=-' \
+            'debian_new=e debian_old=- php_new=- sslh_new=c wordpress_new=-'
+    done
+    # Upper case letters, and a line break after the digits.
+    _assert_build amd64 failure 3 'debian:new=a debian:old=e php:new=c sslh:new=f' 'wordpress:new' \
+        'debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=-' \
+        'debian_new=A debian_old=e php_new=b+ sslh_new=f wordpress_new=-' stop
+    # The last attempt leaves no metadata, or something that is not one object.
+    for last in stop truncated two-documents; do
+        _assert_build amd64 failure 3 'debian:new=d debian:old=b sslh:new=c' 'php:new wordpress:new' \
+            'debian_new=a debian_old=b php_new=- sslh_new=c wordpress_new=-' \
+            'debian_new=d debian_old=- php_new=- sslh_new=c wordpress_new=-' "$last"
+    done
+}
+
+@test "an attempt whose metadata cannot be written fails, and leaves what was kept" {
+    local arch all='debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
+    setup_bake_job
+    for arch in amd64 arm64; do
+        _assert_build "$arch" success 2 'debian:new=f debian:old=b php:new=c sslh:new=d wordpress:new=e' '' \
+            "full $all" "${all/=a/=f}"
+        [[ "$output" == *"::warning::The metadata of a bake attempt cannot be written"* ]]
+        _assert_build "$arch" failure 3 'debian:new=f debian:old=b sslh:new=d' 'php:new wordpress:new' \
+            'debian_new=f debian_old=b php_new=- sslh_new=d wordpress_new=-' "full $all" "full $all"
+    done
+}
+
+@test "a build result that cannot be read makes the job red" {
+    local arch content all='debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
+    setup_bake_job
+    mkdir "$STAND_IN/left"
+    for arch in amd64 arm64; do
+        for content in '' '{"container":'; do
+            printf '%s' "$content" > "$STAND_IN/left/build-result-other-1-$arch.json"
+            _build "$arch" "$all"
+            [ "$(color)" = failure ]
+            [[ "$output" == *"::error::build-result-other-1-$arch.json ($arch) was not built and pushed"* ]]
+            [ "$(pushed)" = 'debian:new=a debian:old=b php:new=c sslh:new=d wordpress:new=e' ]
+        done
+    done
+}
+
+@test "an image whose only digest is not valid makes the job of a green build red" {
+    local arch
+    setup_bake_job
+    for arch in amd64 arm64; do
+        _assert_build "$arch" failure 1 'debian:new=a php:new=c wordpress:new=e' 'debian:old sslh:new' \
+            'debian_new=a debian_old=b+ php_new=c sslh_new=D wordpress_new=e'
+        [ "$(outcome "Generate bake HCL and build ($arch)")" = success ]
+    done
+}
+
+@test "a build is green when its last attempt is, and red when it is not, whatever the list holds" {
+    local arch all='debian:new=a debian:old=b php:new=c sslh:new=d wordpress:new=e'
+    setup_bake_job
+    for arch in amd64 arm64; do
+        _assert_build "$arch" success 2 "$all" '' \
+            'debian_new=f debian_old=- php_new=- sslh_new=- wordpress_new=-' \
+            'debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
+        _assert_build "$arch" success 3 "$all" '' stop \
+            'debian_new=f debian_old=- php_new=- sslh_new=- wordpress_new=-' \
+            'debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
+        # Each attempt lost one image, and together they give them all.
+        _assert_build "$arch" failure 3 "$all" '' \
+            'debian_new=- debian_old=b php_new=c sslh_new=d wordpress_new=e' \
+            'debian_new=a debian_old=- php_new=c sslh_new=d wordpress_new=e' \
+            'debian_new=a debian_old=b php_new=- sslh_new=d wordpress_new=e'
+    done
+}
+
+@test "a build of a pull request stops at its first failure and pushes nothing" {
+    local arch image='debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new'
+    setup_bake_job
+    run_job bake-plan '.github.event_name = "pull_request"'
+    for arch in amd64 arm64; do
+        bake_attempts "$image=e"
+        run_job "bake-build-$arch" '.github.event_name = "pull_request"'
+        [ "$(color)" = success ]
+        [[ "$(cat "$STAND_IN/docker-calls")" != *--jobs* ]]
+        bake_attempts "$image=-" "$image=-" "$image=-"
+        run_job "bake-build-$arch" '.github.event_name = "pull_request"'
+        [ "$(color)" = failure ]
+        [ "$(attempts_made)" -eq 3 ]
+        [ ! -e "$STAND_IN/writes" ]
+    done
+}
+
+# The runner archive: the stand-in of the cache restored another one, and
+# <preparation> is the script that prepares the archive of this run.
+_build_runner() {
+    local arch="$1" preparation="$2" archive
+    for archive in runner.tar.gz runner.zip runner.sha256; do
+        rm -rf "github-runner/$archive"
+        echo "from the cache" > "github-runner/$archive"
+    done
+    echo "FROM scratch" > github-runner/Dockerfile
+    rm -f github-runner/prepare-build-context.sh
+    [[ "$preparation" == absent ]] || printf '%s\n' "$preparation" > github-runner/prepare-build-context.sh
+    bake_attempts "${@:3}"
+    run_job "bake-build-$arch"
+}
+
+@test "a runner archive that cannot be prepared is not in the build context, and the others are built" {
+    local arch preparation attempt='debian_new=a debian_old=b github-runner_new=- php_new=c sslh_new=d wordpress_new=e'
+    setup_bake_job
+    jq -c '. + [.[0] | .container = "github-runner" | .target_id = "github-runner_new"]' "$STAND_IN/cells.json" > cells
+    mv cells "$STAND_IN/cells.json"
+    BAKE_BUILDS=$(jq -c '. + [{container: "github-runner", tag: "new", version: "2.335.0", is_latest_version: true}]' <<< "$BAKE_BUILDS")
+    run_job bake-plan
+    for arch in amd64 arm64; do
+        for preparation in 'echo half > github-runner/runner.tar.gz; exit 1' absent; do
+            _build_runner "$arch" "$preparation" "$attempt" "$attempt" "$attempt"
+            [ "$(attempts_made)" -eq 3 ]
+            [ "$(cat "$STAND_IN/context")" = '' ]
+            [ "$(pushed)" = 'debian:new=a debian:old=b php:new=c sslh:new=d wordpress:new=e' ]
+            [[ "$output" == *"::warning::The runner archive 2.335.0 ($arch) could not be prepared"* ]]
+            [ "$(cat github-runner/Dockerfile)" = "FROM scratch" ]
+        done
+
+        # The archive cannot be removed: nothing is built with it.
+        _build_runner "$arch" 'rm github-runner/runner.zip; mkdir github-runner/runner.zip; exit 1' "$attempt"
+        [ "$(color)" = failure ]
+        [ "$(outcome "Generate bake HCL and build ($arch)")" = skipped ]
+        [ "$(attempts_made)" -eq 0 ]
+
+        # A prepared archive reaches the build as it is.
+        _build_runner "$arch" 'echo "$*" > github-runner/runner.tar.gz; echo sum > github-runner/runner.sha256' \
+            "${attempt/=-/=f}"
+        [ "$(color)" = success ]
+        [ "$(cat "$STAND_IN/context")" = "runner.sha256: sum
+runner.tar.gz: 2.335.0 $arch linux
+runner.zip: from the cache" ]
+    done
+}
+
+@test "without the list of an architecture, nothing is published and every image has a failure record" {
+    local arch builds calls="$TEST_OUT_DIR/calls"
+    _real_merge_checkout
+    builds=$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)
+    for arch in amd64 arm64; do
+        rm -f "$calls" .bake-merge-published-tags.jsonl
+        (
+            export "TESTED_${arch^^}="
+            run _run_plan_step bake-merge "$MERGE_STEP" "$builds" ''
+            [ "$status" -eq 1 ]
+            [ "$(grep -c "^::error::.* refused: no usable entry in the list of tested images of $arch\." <<< "$output")" -eq 4 ]
+        )
+        [ ! -e "$calls" ]
+        STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" "$builds" ''
+        [ "$status" -eq 0 ]
+        [ "$(_delivered_cells Emit)" = "debian_bad:failure debian_new:failure wordpress_new:failure wordpress_old:failure" ]
+    done
 }
 
 @test "failed merge: the cells of both plans are recorded as failed" {

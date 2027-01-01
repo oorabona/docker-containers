@@ -113,11 +113,12 @@ cell's build arguments. Consequently `sslh` and `terraform` are watched
 against their declared source stage rather than their runtime image (#1655).
 
 For an external identity, the plan snapshots the OCI image-index or manifest-list
-descriptor before either architecture builds. A BAKE LINEAGE record is written
-from the successful amd64 build using that descriptor's digest and the published
-image's build metadata; it is admitted to the durable cache only when the
-`bake-merge` job succeeds. Admission follows that job's overall result, so a
-merge where some cells publish and others fail admits nothing (#1829). The digest
+descriptor before either architecture builds. A base that cannot be read is left
+out with a warning, and the records of its images are refused. A BAKE LINEAGE
+record is written for each image that the amd64 job pushed, using that
+descriptor's digest and the image's build metadata. It is admitted to the durable
+cache when the `bake-merge` job succeeds. When that job fails, only the images
+that it published, each with a receipt, have their record admitted. The digest
 is a run snapshot, not a pin for either build (#1823) or dependency-closure target
 (#1824).
 

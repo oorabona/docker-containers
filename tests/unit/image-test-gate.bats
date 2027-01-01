@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# What auto-build.yaml does with the result of the image test jobs: which jobs run,
-# and the verdict of build-gate. The conditions and the scripts are the ones of the
+# What auto-build.yaml does with the result of the bake jobs and of the image test
+# jobs: which jobs run, and the verdict of build-gate. The conditions and the scripts are the ones of the
 # workflow, evaluated by tests/gha_expression.py.
 
 load "../test_helper"
@@ -22,7 +22,8 @@ runs() {
     context=$(jq -cn '{status: "success", github: {event_name: "push", repository: "me/repo"}, inputs: {},
         needs: {"detect-containers": {result: "success", outputs: {bake_builds: "[{\"container\":\"sslh\"}]", e2e_builds: "[{}]"}},
             "build-extensions": {result: "skipped"}, "merge-extension-manifests": {result: "skipped"}, "sync-base-images": {result: "success"},
-            "bake-build-amd64": {result: "success"}, "bake-build-arm64": {result: "success"},
+            "bake-build-amd64": {result: "success", outputs: {pushed_cells: "[{\"container\":\"sslh\"}]"}},
+            "bake-build-arm64": {result: "success", outputs: {pushed_cells: "[{\"container\":\"sslh\"}]"}},
             "test-images-amd64": {result: "success"}, "test-images-arm64": {result: "success"}}}' | jq -c "$2")
     context=$(jq -c --argjson needs "$(jq -c --arg job "$1" '.jobs[$job].needs' <<< "$WORKFLOW")" \
         '.needs |= with_entries(select(.key as $key | $needs | index($key)))' <<< "$context") || return 1
@@ -39,10 +40,60 @@ runs() {
         [ "$(runs "$job" '.github.event_name = "pull_request"')" = false ]
         [ "$(runs "$job" '.inputs.rebuild = "sync"')" = false ]
         [ "$(runs "$job" '.needs."detect-containers".outputs.bake_builds = "[]"')" = false ]
-        [ "$(runs "$job" '.needs."bake-build-amd64".result = "failure"')" = false ]
-        [ "$(runs "$job" '.needs."bake-build-arm64".result = "failure"')" = false ]
         [ "$(runs "$job" '.status = "cancelled"')" = false ]
     done
+}
+
+@test "an architecture with a list is tested after a red build of either one, and not without a list" {
+    local arch red list stopped built
+    for arch in amd64 arm64; do
+        for red in amd64 arm64; do
+            [ "$(runs "test-images-$arch" ".status = \"failure\" | .needs.\"bake-build-$red\".result = \"failure\"")" = true ]
+            # A build that did not end gives no list to trust, whatever it says.
+            for stopped in cancelled skipped; do
+                [ "$(runs "test-images-$arch" ".status = \"failure\" | .needs.\"bake-build-$red\".result = \"$stopped\"")" = false ]
+            done
+        done
+        [ "$(runs "test-images-$arch" '.status = "failure" | .needs."bake-build-amd64".result = "failure" | .needs."bake-build-arm64".result = "failure"')" = true ]
+        # No output at all, an output never written, and an empty list.
+        for list in 'del(.needs."bake-build-ARCH".outputs)' '.needs."bake-build-ARCH".outputs.pushed_cells = ""' \
+            '.needs."bake-build-ARCH".outputs.pushed_cells = "[]"'; do
+            for built in failure success; do
+                [ "$(runs "test-images-$arch" ".status = \"$built\" | .needs.\"bake-build-$arch\".result = \"$built\" | ${list//ARCH/$arch}")" = false ]
+                # The other architecture has its list.
+                [ "$(runs "test-images-$([[ "$arch" == amd64 ]] && echo arm64 || echo amd64)" \
+                    ".status = \"$built\" | .needs.\"bake-build-$arch\".result = \"$built\" | ${list//ARCH/$arch}")" = true ]
+            done
+        done
+    done
+}
+
+@test "the merge runs after bake builds that ended, green or red, and only then" {
+    local amd64 arm64 tests expected
+    for amd64 in success failure cancelled skipped; do
+        for arm64 in success failure cancelled skipped; do
+            expected=true
+            [[ "$amd64$arm64" != *cancelled* && "$amd64$arm64" != *skipped* ]] || expected=false
+            # An architecture without a list has its tests skipped.
+            for tests in 'success success' 'success skipped' 'skipped success' 'skipped skipped'; do
+                [ "$(runs bake-merge ".status = \"failure\" | .needs.\"bake-build-amd64\".result = \"$amd64\"
+                    | .needs.\"bake-build-arm64\".result = \"$arm64\" | .needs.\"test-images-amd64\".result = \"${tests% *}\"
+                    | .needs.\"test-images-arm64\".result = \"${tests#* }\"")" = "$expected" ]
+            done
+        done
+    done
+    # Two green builds of a pull request published nothing.
+    [ "$(runs bake-merge '.github.event_name = "pull_request" | .needs."test-images-amd64".result = "skipped" | .needs."test-images-arm64".result = "skipped"')" = false ]
+}
+
+@test "the signatures start after a red amd64 build" {
+    [ "$(runs bake-attest '.status = "failure" | .needs."bake-build-amd64".result = "failure"')" = true ]
+}
+
+@test "a run cancelled before its end publishes no coverage checkpoint" {
+    local push='.github = {event_name: "push", ref: "refs/heads/master"}'
+    [ "$(runs publish-coverage-checkpoint "$push | .status = \"failure\" | .needs.\"bake-build-amd64\".result = \"failure\"")" = true ]
+    [ "$(runs publish-coverage-checkpoint "$push | .status = \"cancelled\"")" = false ]
 }
 
 @test "the merge runs whatever the image tests gave, except in a cancelled run" {
@@ -86,15 +137,18 @@ arm64 ubuntu-24.04-arm
 EOF
 }
 
-# gate <results of jobs, JSON object>: runs the summary then build-gate, if their
-# conditions allow it. As on GitHub, the summary only sees the jobs of its own
+# gate <results of jobs, JSON object> [<bake images to build>] [<inputs>]: runs the summary then build-gate, if their
+# conditions allow it. A run with inputs is one started by hand, and the others are pushes.
+# As on GitHub, the summary only sees the jobs of its own
 # `needs`, and build-gate only what the summary declares in its outputs.
 gate() {
-    local context script outputs gate_env job
-    context=$(jq -c --argjson results "$1" '{github: {}, env: {DRY_RUN: "false"},
+    local context script outputs gate_env job builds='[{"container":"sslh"}]'
+    [[ $# -lt 2 ]] || builds="$2"
+    context=$(jq -c --argjson results "$1" --arg builds "$builds" --argjson inputs "${3:-null}" \
+        '{github: {event_name: (if $inputs then "workflow_dispatch" else "push" end)}, inputs: ($inputs // {}), env: {DRY_RUN: "false"},
         status: (if any($results[]; . == "failure" or . == "cancelled") then "failure" else "success" end),
         needs: (.jobs.summary.needs | map({(.): {result: ($results[.] // "success"),
-            outputs: (if . == "detect-containers" then {count: "1", containers: "[\"sslh\"]"} else {} end)}}) | add)}' <<< "$WORKFLOW")
+            outputs: (if . == "detect-containers" then {count: "1", containers: "[\"sslh\"]", bake_builds: $builds} else {} end)}}) | add)}' <<< "$WORKFLOW")
     for job in summary build-gate; do
         [ "$(python3 tests/gha_expression.py if "$(jq -r --arg job "$job" '.jobs[$job].if // ""' <<< "$WORKFLOW")" <<< "$context")" = true ] \
             || { echo "$job does not run"; return 91; }
@@ -133,5 +187,36 @@ gate() {
     done
     # Nothing to test, as in a pull request.
     gate '{"test-images-amd64":"skipped","test-images-arm64":"skipped","bake-merge":"skipped"}'
+    [ "$status" -eq 0 ]
+}
+
+@test "build-gate fails when the bake plan or a bake build is not green, skipped included" {
+    local job result inputs
+    for inputs in null '{"rebuild":"changed","dry_run":false}'; do
+        for job in bake-plan bake-build-amd64 bake-build-arm64; do
+            for result in failure cancelled skipped; do
+                gate "{\"$job\":\"$result\",\"build-and-push\":\"success\"}" '[{"container":"sslh"}]' "$inputs"
+                [ "$status" -eq 1 ]
+                [[ "$output" == *"build-gate FAIL"* ]]
+            done
+        done
+    done
+    # What a plan that failed, or that was skipped, leaves behind it.
+    for result in failure skipped; do
+        gate "{\"bake-plan\":\"$result\",\"bake-build-amd64\":\"skipped\",\"bake-build-arm64\":\"skipped\",
+            \"test-images-amd64\":\"skipped\",\"test-images-arm64\":\"skipped\",\"bake-merge\":\"skipped\"}"
+        [ "$status" -eq 1 ]
+    done
+}
+
+@test "build-gate does not wait for a bake that the run does not have" {
+    local builds none='{"bake-plan":"skipped","bake-build-amd64":"skipped","bake-build-arm64":"skipped",
+        "test-images-amd64":"skipped","test-images-arm64":"skipped","bake-merge":"skipped"}'
+    for builds in '[]' '' null; do
+        gate "$none" "$builds"
+        [ "$status" -eq 0 ]
+    done
+    # A copy of the registries has bake images in its list and builds none.
+    gate "$none" '[{"container":"sslh"}]' '{"rebuild":"sync"}'
     [ "$status" -eq 0 ]
 }

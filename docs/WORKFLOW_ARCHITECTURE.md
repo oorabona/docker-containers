@@ -109,8 +109,9 @@ detect-containers ──▶ bake-plan ──▶ bake-build-amd64 ──┬──
 | `build-extensions` | Build PostgreSQL extension images (pgvector, etc.) | sync |
 | `build-and-push` | Multi-platform builds per container (amd64 + arm64 runners) + SBOM + attestation | extensions |
 | `create-manifest` | Create multi-arch manifest lists and push | build |
+| `bake-plan` | Describe the bake images of the run and read their external base images, for the build records | extensions |
 | `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and push `<tag>-<arch>` to GHCR, one job per architecture | bake-plan |
-| `test-images-amd64`, `test-images-arm64` | Start every image just pushed on a machine of its architecture and run its `test.sh` | both bake builds |
+| `test-images-amd64`, `test-images-arm64` | Start every image just pushed on a machine of its architecture and run its `test.sh` | both bake builds, green or red |
 | `bake-merge` | Publish the final tags of the images that passed on both architectures, then copy them to Docker Hub | image tests |
 | `cache-lineage` | Cache the `.build-lineage/` records for the monitor of base images | manifest |
 | `update-dashboard` | Trigger dashboard regeneration | cache-lineage |
@@ -124,13 +125,38 @@ detect-containers ──▶ bake-plan ──▶ bake-build-amd64 ──┬──
 - **Scoped builds**: `scope_versions`, `scope_flavors`, `scope_extensions` inputs filter the build matrix to only affected builds. Upstream-monitor computes the scope automatically (e.g., PG 18 base update → only PG 18 variants, citus update → only distributed+full flavors). Empty scope = build everything (backward compatible).
 - Docker Hub manifests created via cross-registry from GHCR sources
 
+#### An image that does not build (bake images)
+
+Each bake build makes up to three attempts, and an attempt goes on with the other images when one fails.
+In a pull request, an attempt stops at its first failure, and nothing is pushed.
+The job is red if its last attempt failed. Outside pull requests and dry runs, it is also red if an image
+has no valid digest, its log names the images that were not built and pushed, and the others are tested
+and published as usual. An image built on one that failed does not build either.
+
+On amd64, a build record or a package list that cannot be made or sent gives a warning that names the image.
+It does not change the colour of the job, and the image is still tested and published.
+
+An external base image that `bake-plan` cannot read gives a warning. The builds of its images are still
+tried, and the build record of one that builds is refused with a warning.
+
+When a run has bake images to build and its `bake-plan` or a bake build is not green, `build-gate` is red.
+After a push to master, the job `publish-coverage-checkpoint` of such a run then does this:
+
+- every container of the run stays in the list to build again at the next push that builds images;
+- the general issue "Auto Build Failed" is opened or commented, and no issue of a container is closed.
+
+When a newer run has overtaken it, it changes neither the list nor the issues.
+
+Each container with an image that the run did not publish has its own issue too. It links to the run and does
+not say why: read the log. It is closed by the push to master that takes the container off the list.
+
 #### Tests before publication (bake images)
 
 `scripts/test-pushed-images.sh` pulls each image by the digest that the build pushed, and runs
 the test of its container. `scripts/bake-merge-manifests.sh` publishes the digests that passed, and nothing
-else. It refuses an image that did not pass on both architectures, or that a newer build replaced.
-A refused image does not hold back the others: the run is red, and the final tags of that image do not
-change. The images of `build-and-push` do not have this check yet.
+else. It refuses an image that did not pass on both architectures, or whose architecture tag names another
+digest when it reads it. A refused image does not hold back the others: the run is red, and the final tags
+of that image do not change. The images of `build-and-push` do not have this check yet.
 
 A pull request skips these test jobs and the merge of the bake images. A dry run tests no bake image and
 publishes no tag for it.
@@ -140,7 +166,9 @@ What to do when an image is not published:
 | Message | Action |
 |---------|--------|
 | `<image> failed its test`, `could not pull` | Read the log of `Test images (<arch>)`. For a passing problem, choose "Re-run failed jobs": the images already built are used. Otherwise fix the image |
-| `the list of tested images … is not usable`, `not in the list of images that passed` | Run the job `Test images (<arch>)` named in the message again. If its log does not list the image, start a new run |
+| `<image> … was not built and pushed with a valid digest` | Read the log of the build step of `Bake build (<arch>)`. For a passing problem, choose "Re-run failed jobs". Otherwise fix the image |
+| `no usable entry in the list of tested images of <arch>` | Read the logs of `Bake build (<arch>)` and `Test images (<arch>)`: the image was not built, or it did not pass its test. If both are green and name the image, start a new run |
+| `The bake plan of this run cannot be read` | Start a new run: the plan is kept for one day |
 | `The build gave no usable list`, `invalid entries` | Start a new run |
 | `a newer build replaced …`, `<branch> moved …` | Start a new run: this one would publish an older image |
 | `could not read the current digest` | Choose "Re-run failed jobs" |

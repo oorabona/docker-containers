@@ -12,7 +12,7 @@ import json
 import re
 import sys
 
-TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|(\d+)|([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*))")
+TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|(\d+)|([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)|\.([A-Za-z_][\w-]*))")
 STATUS = ("always", "success", "failure", "cancelled")
 
 
@@ -22,13 +22,15 @@ def tokens(text):
         match = TOKEN.match(text, position)
         if not match:
             raise SystemExit(f"unsupported expression near: {text[position:position + 40]}")
-        operator, string, number, name = match.groups()
+        operator, string, number, name, field = match.groups()
         if operator:
             found.append(("op", operator))
         elif string is not None:
             found.append(("value", string.replace("''", "'")))
         elif number:
             found.append(("value", int(number)))
+        elif field:
+            found.append(("field", field))
         else:
             found.append(("name", name))
         position = match.end()
@@ -69,6 +71,10 @@ def both(left, right):
         first = left()
         return right() if true(first) else first
     return value
+
+
+def field(value, key):
+    return value.get(key) if isinstance(value, dict) else None
 
 
 class Expression:
@@ -130,7 +136,11 @@ class Expression:
             while not self.take(")"):
                 arguments.append(self.any())
                 self.take(",")
-            return lambda: self.call(value.lower(), [argument() for argument in arguments])
+            result = lambda: self.call(value.lower(), [argument() for argument in arguments])
+            while self.at < len(self.tokens) and self.tokens[self.at][0] == "field":
+                result = (lambda of, key: lambda: field(of(), key))(result, self.tokens[self.at][1])
+                self.at += 1
+            return result
         if value in ("true", "false", "null"):
             return lambda: {"true": True, "false": False, "null": None}[value]
         return lambda: self.read(value)
@@ -138,7 +148,7 @@ class Expression:
     def read(self, name):
         found = self.context
         for key in name.split("."):
-            found = found.get(key) if isinstance(found, dict) else None
+            found = field(found, key)
         return found
 
     def call(self, name, arguments):
@@ -173,10 +183,13 @@ def shown(value):
     return value if isinstance(value, str) else json.dumps(value)
 
 
-if sys.argv[1] == "if":
-    print(str(condition(sys.argv[2], json.load(sys.stdin))).lower())
-else:
-    request = json.load(sys.stdin)
-    print(re.sub(r"\$\{\{(.*?)\}\}",
-                 lambda part: shown(Expression(part[1], request["context"]).result()),
-                 request["text"], flags=re.S))
+def render(text, context):
+    return re.sub(r"\$\{\{(.*?)\}\}", lambda part: shown(Expression(part[1], context).result()), text, flags=re.S)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "if":
+        print(str(condition(sys.argv[2], json.load(sys.stdin))).lower())
+    else:
+        request = json.load(sys.stdin)
+        print(render(request["text"], request["context"]))

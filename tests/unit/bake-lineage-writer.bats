@@ -1,10 +1,12 @@
 #!/usr/bin/env bats
 
-# Execute the steps of the build workflow that write, sign and keep what
-# describes an image, against local fixtures: the strict bake-lineage writer (which
-# reads no registry state), the SBOM and its signature, and the merge of records.
+# Execute the steps of the build workflow that write, sign and keep what describes an
+# image: the step that writes the records, run alone against local JSON fixtures (it
+# reads no registry state), the SBOM and its signature, and the merge of records. Then
+# the plan job and the amd64 build job as a whole, with tests/bake_job.bash.
 
 load "../test_helper"
+load "../bake_job"
 
 setup() {
     WORKFLOW="$PROJECT_ROOT/.github/workflows/auto-build.yaml"
@@ -22,6 +24,7 @@ setup() {
 }
 
 teardown() {
+    cd "$PROJECT_ROOT" || return 1
     teardown_temp_dir
 }
 
@@ -242,24 +245,20 @@ described_by() { # <document>
     echo other > "$REGISTRY/syft-${other#* sha256:}"
     # The tags of the intermediate images name another image by now.
     cp "$REGISTRY/${moved% *}" "$REGISTRY/good:1-amd64"
-    mkdir -p "$TEST_TEMP_DIR/.bake-plan" "$TEST_TEMP_DIR/.build-lineage"
-    printf '[%s,%s,%s,%s]\n' \
-        '{"container":"good","tag":"1","target_id":"t-good","intermediate_ref":"${REMOTE_CR}/good:1"}' \
-        '{"container":"bad","tag":"2","target_id":"t-bad","intermediate_ref":"${REMOTE_CR}/bad:2"}' \
-        '{"container":"other","tag":"3","target_id":"t-other","intermediate_ref":"${REMOTE_CR}/other:3"}' \
-        '{"container":"absent","tag":"4","target_id":"t-absent","intermediate_ref":"${REMOTE_CR}/absent:4"}' > "$TEST_TEMP_DIR/.bake-plan/bake-plan.json"
-    jq -n --arg good "${good% *}" --arg bad "${bad% *}" --arg other "${other% *}" '{
-        "t-good": {"containerimage.digest": $good}, "t-bad": {"containerimage.digest": $bad},
-        "t-other": {"containerimage.digest": $other}}' > "$METADATA"
+    # Left for an image that this build did not push.
+    mkdir -p "$TEST_TEMP_DIR/.build-lineage"
     echo '{}' > "$TEST_TEMP_DIR/.build-lineage/absent-4.sbom.json"
 
-    run_job_step bake-build-amd64 bake-sbom
+    run_job_step bake-build-amd64 bake-sbom "$(jq -nr --arg good "${good% *}" --arg bad "${bad% *}" --arg other "${other% *}" '[
+            {container: "good", tag: "1", digest: $good}, {container: "bad", tag: "2", digest: $bad},
+            {container: "other", tag: "3", digest: $other}] | tojson
+            | ".steps.\"build-results\".outputs.pushed_cells = \(tojson)"')"
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [ "$(cd "$TEST_TEMP_DIR/.build-lineage" && ls)" = "good-1.sbom.json" ]
     [ "$(described_by .build-lineage/good-1.sbom.json)" = "${good#* }" ]
     local image
-    for image in bad:2 other:3 absent:4; do
-        [[ "$output" == *"::warning::No SBOM for $image"* ]] || { echo "$output"; return 1; }
+    for image in bad:2 other:3; do
+        [[ "$output" == *"::warning::No package list for $image"* ]] || { echo "$output"; return 1; }
     done
     run grep -c "good:1-amd64" "$REGISTRY/requests"
     [ "$output" -eq 0 ]
@@ -660,7 +659,7 @@ download_run_artifacts() {
     done
 }
 
-@test "writer rejects absent and non-boolean planned boolean fields" {
+@test "a record with absent or non-boolean planned boolean fields is refused by name" {
     local build_digest base_identity plan metadata case_name target_id
     local -a case_names is_default_values is_latest_version_values
     build_digest=$(digest a)
@@ -684,9 +683,9 @@ download_run_artifacts() {
     write_inputs "$plan" '{}' "$metadata"
 
     run_writer
-    [ "$status" -eq 1 ]
+    [ "$status" -eq 0 ]
     for case_name in "${case_names[@]}"; do
-        [[ "$output" == *"${case_name}:1: malformed planned build fields"* ]]
+        [[ "$output" == *"::warning::Bake lineage ${case_name}:1: malformed planned build fields"* ]]
         [ ! -e "$(record_path "$case_name" 1)" ]
     done
     [ -e "$(record_path valid 1)" ]
@@ -767,7 +766,7 @@ download_run_artifacts() {
     [ "$(jq 'has("base_image_ref") or has("base_image_digest")' "$(record_path pending 1)")" = false ]
 }
 
-@test "missing and single-manifest external descriptors fail the writer" {
+@test "a record whose external base has no usable answer is refused by name" {
     local build_digest base_identity plan metadata descriptors
     build_digest=$(digest a)
     base_identity='{"kind":"external","ref":"docker.io/library/alpine:3.21"}'
@@ -777,36 +776,11 @@ download_run_artifacts() {
     write_inputs "$plan" "$descriptors" "$metadata"
 
     run_writer
-    [ "$status" -eq 1 ]
-    [[ "$output" == *'missing:1'* && "$output" == *'single:1'* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'::warning::Bake lineage missing:1: external base has no valid index descriptor'* ]]
+    [[ "$output" == *'::warning::Bake lineage single:1: external base has no valid index descriptor'* ]]
     [ ! -e "$(record_path missing 1)" ]
     [ ! -e "$(record_path single 1)" ]
-}
-
-@test "bake-plan rejects failed and non-index concrete external probes" {
-    local probe_step bin_dir plan
-    probe_step=$(yq -r '.jobs."bake-plan".steps[] | select(.name == "Inspect planned external base indexes") | .run' "$WORKFLOW")
-    [ -n "$probe_step" ]
-    bin_dir="$TEST_TEMP_DIR/bin"
-    mkdir -p "$bin_dir"
-    printf '%s\n' '#!/bin/sh' 'case "$MOCK_DOCKER_MODE" in' \
-        '  fail) exit 1 ;;' \
-        '  single) printf "%s\\n" "{\\\"digest\\\":\\\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\",\\\"mediaType\\\":\\\"application/vnd.oci.image.manifest.v1+json\\\"}" ;;' \
-        'esac' > "$bin_dir/docker"
-    printf '%s\n' '#!/bin/sh' 'exit 0' > "$bin_dir/sleep"
-    chmod +x "$bin_dir/docker" "$bin_dir/sleep"
-    plan='[{"base_identity":{"kind":"external","ref":"docker.io/library/alpine:3.21"}}]'
-    printf '%s\n' "$plan" > "$TEST_TEMP_DIR/bake-plan.json"
-
-    run env PATH="$bin_dir:$PATH" MOCK_DOCKER_MODE=fail DRY_RUN=false IS_PR=false \
-        bash -c 'cd "$1" && bash -c "$2"' _ "$TEST_TEMP_DIR" "$probe_step"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *'Could not inspect planned external base index docker.io/library/alpine:3.21'* ]]
-
-    run env PATH="$bin_dir:$PATH" MOCK_DOCKER_MODE=single DRY_RUN=false IS_PR=false \
-        bash -c 'cd "$1" && bash -c "$2"' _ "$TEST_TEMP_DIR" "$probe_step"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *'returned no usable index descriptor'* ]]
 }
 
 @test "bake-plan compute writes the fixture generator cells array" {
@@ -854,7 +828,7 @@ download_run_artifacts() {
     [ "$(jq -c . "$TEST_TEMP_DIR/bake-base-descriptors.json")" = '{}' ]
 }
 
-@test "missing, malformed, short, nonhex, and uppercase metadata digests fail named cells but write valid cells" {
+@test "an image without a valid digest has no record, and the others have theirs" {
     local build_digest base_identity plan metadata
     build_digest=$(digest a)
     base_identity='{"kind":"not_evaluated"}'
@@ -863,8 +837,9 @@ download_run_artifacts() {
     write_inputs "$plan" '{}' "$metadata"
 
     run_writer
-    [ "$status" -eq 1 ]
-    [[ "$output" == *'absent:1'* && "$output" == *'malformed:1'* && "$output" == *'short:1'* && "$output" == *'nonhex:1'* && "$output" == *'uppercase:1'* ]]
+    [ "$status" -eq 0 ]
+    # The step that gives the results names them.
+    [ -z "$output" ]
     [ -f "$(record_path valid 1)" ]
     [ ! -e "$(record_path absent 1)" ]
     [ ! -e "$(record_path malformed 1)" ]
@@ -889,7 +864,7 @@ download_run_artifacts() {
     [ "$(jq 'has("image_id")' "$(record_path malformed 1)")" = false ]
 }
 
-@test "unreadable plan descriptor and metadata inputs each fail naming the file" {
+@test "an unreadable plan or descriptors file leaves no record, and a warning names it" {
     local build_digest base_identity plan metadata missing
     build_digest=$(digest a)
     base_identity='{"kind":"not_evaluated"}'
@@ -900,41 +875,337 @@ download_run_artifacts() {
     missing="$TEST_TEMP_DIR/missing-plan.json"
     PLAN="$missing"
     run_writer
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"$missing"* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning::No build record for the images of this job: could not read $missing"* ]]
 
     PLAN="$TEST_TEMP_DIR/bake-plan.json"
     DESCRIPTORS="$TEST_TEMP_DIR/missing-descriptors.json"
     missing="$DESCRIPTORS"
     run_writer
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"$missing"* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning::No build record for the images of this job: could not read $missing"* ]]
 
     DESCRIPTORS="$TEST_TEMP_DIR/bake-base-descriptors.json"
     METADATA="$TEST_TEMP_DIR/missing-metadata.json"
-    missing="$METADATA"
     run_writer
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"$missing"* ]]
+    [ "$status" -eq 0 ]
+    [ "$output" = "::notice::No image was pushed: no build record to write" ]
+    [ ! -e "$(record_path app 1)" ]
 }
 
-@test "workflow wiring keeps the plan and strict writer contract" {
+@test "each bake build waits for a green plan, and the merge receipts reach the record cache" {
     [ "$(yq -r '.jobs."bake-plan".needs | join(",")' "$WORKFLOW")" = 'detect-containers,build-extensions,merge-extension-manifests,sync-base-images' ]
     [ "$(yq -r '.jobs."bake-plan".permissions.packages' "$WORKFLOW")" = read ]
-    [ "$(yq -r '.jobs."bake-build-amd64".needs | join(",")' "$WORKFLOW")" = 'detect-containers,build-extensions,merge-extension-manifests,sync-base-images,bake-plan' ]
-    [[ "$(yq -r '.jobs."bake-build-amd64".if' "$WORKFLOW")" == *'needs.bake-plan.result == '\''success'\'''* ]]
-    [ "$(yq -r '.jobs."bake-build-arm64".needs | join(",")' "$WORKFLOW")" = 'detect-containers,build-extensions,merge-extension-manifests,sync-base-images,bake-plan' ]
-    [[ "$(yq -r '.jobs."bake-build-arm64".if' "$WORKFLOW")" == *'needs.bake-plan.result == '\''success'\'''* ]]
-    [ "$(yq -r '.jobs."bake-build-amd64".steps[] | select(.id == "write-bake-lineage") | has("continue-on-error")' "$WORKFLOW")" = false ]
-    [ "$(yq -r '.jobs."bake-build-amd64".steps[] | select(.id == "bake-sbom") | ."continue-on-error"' "$WORKFLOW")" = true ]
-    [[ "$(yq -r '.jobs."bake-build-amd64".steps[] | select(.id == "upload_build_lineage_bake_amd64") | .if' "$WORKFLOW")" == *'steps.write-bake-lineage.outcome == '\''success'\'''* ]]
-    inspect_body=$(yq -r '.jobs."bake-plan".steps[] | select(.name == "Inspect planned external base indexes") | .run' "$WORKFLOW")
-    [[ "$inspect_body" == *'retry_with_backoff 2 10 timeout -k 5 30'* && "$inspect_body" == *'DRY_RUN:-false'* && "$inspect_body" == *'IS_PR'* ]]
-    [ "$(yq -r '.jobs."bake-plan".steps[] | select(.name == "Upload bake lineage plan") | .with.name' "$WORKFLOW")" = 'bake-plan-${{ github.run_id }}' ]
     [ "$(yq -r '.jobs."cache-lineage".steps[] | select(.id == "merge") | .env.BAKE_MERGE_RESULT' "$WORKFLOW")" = '${{ needs.bake-merge.result }}' ]
     [ "$(yq -r '.jobs."bake-merge".steps[] | select(.name == "Upload bake merge receipts") | .if' "$WORKFLOW")" = 'always()' ]
     [ "$(yq -r '.jobs."bake-merge".steps[] | select(.name == "Upload bake merge receipts") | .with.name' "$WORKFLOW")" = 'bake-merge-receipts-${{ github.run_id }}' ]
     [ "$(yq -r '.jobs."cache-lineage".steps[] | select(.name == "Download bake merge receipts") | .with.pattern' "$WORKFLOW")" = 'bake-merge-receipts-*' ]
-    cache_merge_body=$(yq -r '.jobs."cache-lineage".steps[] | select(.id == "merge") | .run' "$WORKFLOW")
-    [[ "$cache_merge_body" == *'build-lineage-bake-'* && "$cache_merge_body" == *'BAKE_MERGE_RESULT" != "success"'* && "$cache_merge_body" == *'receipt_matches_lineage'* && "$cache_merge_body" == *'lineage_complete_record_valid'* ]]
+    local arch result expected
+    for arch in amd64 arm64; do
+        for result in success failure cancelled skipped; do
+            expected=false
+            [[ "$result" != success ]] || expected=true
+            # As on GitHub, a job sees only the results of its own `needs`.
+            [ "$(jq -cn --arg result "$result" --argjson needs "$(yq -o=json ".jobs.\"bake-build-$arch\".needs" "$WORKFLOW")" '
+                {status: "failure", inputs: {}, needs: ({"detect-containers": {outputs: {bake_builds: "[{}]"}},
+                    "build-extensions": {result: "skipped"}, "merge-extension-manifests": {result: "skipped"},
+                    "sync-base-images": {result: "success"}, "bake-plan": {result: $result}}
+                    | with_entries(select(.key as $key | $needs | index($key))))}' \
+                | python3 "$TESTS_DIR/gha_expression.py" if "$(yq -r ".jobs.\"bake-build-$arch\".if" "$WORKFLOW")")" = "$expected" ]
+        done
+    done
+}
+
+# ---------------------------------------------------------------------------
+# The plan job and the amd64 build job. The images are debian:new, debian:old,
+# php:new, wordpress:new (on php:new) and sslh:new, on the bases debian:13,
+# debian:12, php:8 and alpine:3.
+# ---------------------------------------------------------------------------
+ALL='debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
+ALL_PUSHED='debian:new=a debian:old=b php:new=c sslh:new=d wordpress:new=e'
+RECORDS=build-lineage-bake-amd64-77
+SBOMS=bake-sboms-77
+
+# _plan_then_build <attempt>...
+_plan_then_build() {
+    run_job bake-plan || return 1
+    [[ "$(color)" == success ]] || return 1
+    bake_attempts "$@"
+    run_job bake-build-amd64
+}
+
+# _records: the records sent, as <container>-<tag>=<letter of the digest>/<letter of
+# the configuration digest>, or with the whole digest when it is not the expected one.
+_records() {
+    [[ -n "$(sent "$RECORDS")" ]] || return 0
+    jq -r --slurpfile digests "$STAND_IN/digests.json" '
+        ($digests[0] | with_entries({key: .value.index, value: .key})) as $letters
+        | "\(.container)-\(.tag)=\(.build_digest | $letters[.] // .)/\(
+        .image_id | if . == "sha256:" + .[7:8] * 63 + "0" then .[7:8] else . end)"' "$ARTIFACTS/$RECORDS"/*.json | sort | paste -sd' '
+}
+
+# _sboms: the package lists sent, as <container>-<tag>=<letter of the image read>, or
+# with what was read when it is not an image, rather than the index around it, in the
+# repository of the image.
+_sboms() {
+    local file image
+    [[ -n "$(sent "$SBOMS")" ]] || return 0
+    for file in "$ARTIFACTS/$SBOMS"/*.sbom.json; do
+        image=$(basename "$file" .sbom.json)
+        printf '%s=%s\n' "$image" "$(jq -r --arg repository "ghcr.io/me/${image%-*}" --slurpfile digests "$STAND_IN/digests.json" \
+            '($digests[0] | with_entries({key: "\($repository)@\(.value.image)", value: .key})) as $letters
+            | .name | $letters[.] // .' "$file")"
+    done | paste -sd' '
+}
+
+@test "a green build gives the list, the records and the package lists of every image" {
+    setup_bake_job
+    _plan_then_build "$ALL"
+    [ "$(color)" = success ]
+    [ "$(pushed)" = "$ALL_PUSHED" ]
+    [ "$(_records)" = 'debian-new=a/a debian-old=b/b php-new=c/c sslh-new=d/d wordpress-new=e/e' ]
+    [ "$(_sboms)" = 'debian-new=a debian-old=b php-new=c sslh-new=d wordpress-new=e' ]
+    [[ "$output" != *::warning::* ]]
+}
+
+@test "a red build gives the list, the records and the package lists of the images it pushed" {
+    setup_bake_job
+    # debian:new has another digest in the second attempt, which loses debian:old.
+    _plan_then_build 'debian_new=a debian_old=b php_new=- sslh_new=c wordpress_new=-' \
+        'debian_new=f debian_old=- php_new=- sslh_new=c wordpress_new=-' stop
+    [ "$(color)" = failure ]
+    [ "$(pushed)" = 'debian:new=f debian:old=b sslh:new=c' ]
+    [ "$(_records)" = 'debian-new=f/f debian-old=b/b sslh-new=c/c' ]
+    [ "$(_sboms)" = 'debian-new=f debian-old=b sslh-new=c' ]
+}
+
+# _signed: what the signing job gives to the action that signs, for each image of the
+# plan, as <container>:<tag>=<letter of the image signed>/<letter of the image that
+# the document describes>. It reads the list and the package lists of the last amd64
+# build, whose result it follows. The logs are in $SIGNING_LOG.
+_signed() {
+    local build="$RESULT" container tag job_condition signed=''
+    job_condition=$(yq -r '.jobs."bake-attest".if' "$WORKFLOW")
+    SIGNING_LOG=''
+    while read -r container tag; do
+        run_job bake-attest "$(jq -r --arg container "$container" --arg tag "$tag" \
+            '".matrix = {build: {container: \($container | @json), tag: \($tag | @json)}}
+            | .needs.\"bake-build-amd64\" = \({result, outputs})"' <<< "$build")" || return 1
+        [[ "$(color)" == success ]] || return 1
+        SIGNING_LOG+="$output"$'\n'
+        [[ "$(outcome "Attest SBOM (bake)")" != skipped ]] || continue
+        signed+=" $container:$tag=$(jq -r --arg repository "ghcr.io/me/$container" --slurpfile digests "$STAND_IN/digests.json" \
+            --slurpfile document "$(jq -r '.given["Attest SBOM (bake)"]["sbom-path"]' <<< "$RESULT")" '
+            ($digests[0] | with_entries({key: .value.image, value: .key})) as $letters
+            | .given["Attest SBOM (bake)"] | if ."subject-name" == $repository then $letters[."subject-digest"] else tojson end
+            | "\(.)/\($letters["sha256:" + $document[0].packages[0].checksums[0].checksumValue])"' <<< "$RESULT")"
+    done < <(jq -r '.[] | "\(.container) \(.tag)"' "$STAND_IN/cells.json")
+    [ "$(jq -c --arg builds "$BAKE_BUILDS" '{status: "failure", github: {event_name: "push"}, inputs: {},
+        needs: {"detect-containers": {result: "success", outputs: {bake_builds: $builds}}, "bake-build-amd64": {result}}}' <<< "$build" \
+        | python3 "$TESTS_DIR/gha_expression.py" if "$job_condition")" = true ] || return 1
+    RESULT="$build"
+    SIGNED="${signed# }"
+}
+
+@test "after a red build, each image pushed is signed for itself, with the list that this build made" {
+    setup_bake_job
+    _plan_then_build "${ALL/php_new=c/php_new=-}" stop stop
+    [ "$(color)" = failure ]
+    _signed
+    [ "$SIGNED" = 'debian:new=a/a debian:old=b/b sslh:new=d/d wordpress:new=e/e' ]
+    [[ "$SIGNING_LOG" == *"::warning::No signature for php:new: the amd64 build pushed no such image"* ]]
+
+    # The next attempt of the run pushes another debian:new, is red too, and cannot
+    # send its package lists: those of the first attempt are still there.
+    FAILED_ACTIONS='["Upload bake SBOM artifact", "Upload bake SBOM artifact (retry on transient failure)"]'
+    bake_attempts "$(sed 's/debian_new=a/debian_new=f/; s/sslh_new=d/sslh_new=-/' <<< "$ALL")" stop stop
+    run_job bake-build-amd64 '.github.run_attempt = "2"'
+    [ "$(color)" = failure ]
+    [ "$(pushed)" = 'debian:new=f debian:old=b php:new=c wordpress:new=e' ]
+    [ "$(_sboms)" = 'debian-new=a debian-old=b sslh-new=d wordpress-new=e' ]
+    _signed
+    [ "$SIGNED" = 'debian:old=b/b wordpress:new=e/e' ]
+    [[ "$SIGNING_LOG" == *"::warning::No signature for debian:new: its SBOM does not describe $(image_digest f)"* ]]
+    [[ "$SIGNING_LOG" == *"::warning::No signature for php:new: its SBOM is missing"* ]]
+    [[ "$SIGNING_LOG" == *"::warning::No signature for sslh:new: the amd64 build pushed no such image"* ]]
+}
+
+@test "a red arm64 build takes nothing from the amd64 one" {
+    [ "$(yq -r '.jobs."bake-build-amd64".needs | contains(["bake-build-arm64"])' "$WORKFLOW")" = false ]
+    setup_bake_job
+    run_job bake-plan
+    bake_attempts stop
+    run_job bake-build-arm64
+    [ "$(color)" = failure ]
+    bake_attempts "$ALL"
+    run_job bake-build-amd64 '.needs."bake-build-arm64" = {result: "failure"}'
+    [ "$(color)" = success ]
+    [ "$(pushed)" = "$ALL_PUSHED" ]
+    [ "$(_records)" = 'debian-new=a/a debian-old=b/b php-new=c/c sslh-new=d/d wordpress-new=e/e' ]
+    [ "$(_sboms)" = 'debian-new=a debian-old=b php-new=c sslh-new=d wordpress-new=e' ]
+}
+
+@test "a refused record is named in a warning, and everything else is sent by a green job" {
+    setup_bake_job
+    # The plan has no usable answer for the base of debian:old.
+    base_answers debian:12 single
+    _plan_then_build "$ALL"
+    [ "$(color)" = success ]
+    [ "$(pushed)" = "$ALL_PUSHED" ]
+    [ "$(_records)" = 'debian-new=a/a php-new=c/c sslh-new=d/d wordpress-new=e/e' ]
+    [ "$(_sboms)" = 'debian-new=a debian-old=b php-new=c sslh-new=d wordpress-new=e' ]
+    [[ "$output" == *"::warning::Bake lineage debian:old: external base has no valid index descriptor"* ]]
+
+    # The record of php:new cannot be written: a directory has its name.
+    rm -r "${ARTIFACTS:?}/$RECORDS" "${ARTIFACTS:?}/$SBOMS"
+    mkdir -p "$STAND_IN/left/php-new.json"
+    bake_attempts "$ALL"
+    run_job bake-build-amd64
+    [ "$(color)" = success ]
+    [ "$(pushed)" = "$ALL_PUSHED" ]
+    [ "$(_records)" = 'debian-new=a/a sslh-new=d/d wordpress-new=e/e' ]
+    [ "$(_sboms)" = 'debian-new=a debian-old=b php-new=c sslh-new=d wordpress-new=e' ]
+    [[ "$output" == *"::warning::Bake lineage php:new: record failed validation or could not be written"* ]]
+}
+
+@test "a package list that cannot be made is named, and neither a part nor an earlier one is sent" {
+    setup_bake_job
+    # Package lists were left: those of two images of the run, and one of another image.
+    mkdir "$STAND_IN/left"
+    for image in debian-new debian-old vector-old; do
+        echo '{"spdxVersion":"SPDX-2.3","name":"earlier"}' > "$STAND_IN/left/$image.sbom.json"
+    done
+    # syft fails for debian:new, and gives the list of another image for php:new. The
+    # registry does not give sslh:new.
+    image_digest a > "$STAND_IN/no-sbom"
+    image_digest c > "$STAND_IN/other-sbom"
+    mv "$STAND_IN/registry/$(index_digest d)" "$STAND_IN/kept"
+    _plan_then_build "$ALL"
+    [ "$(color)" = success ]
+    [ "$(pushed)" = "$ALL_PUSHED" ]
+    [ "$(_sboms)" = 'debian-old=b wordpress-new=e' ]
+    for image in debian:new php:new sslh:new; do
+        [[ "$output" == *"::warning::No package list for $image: its SBOM could not be made"* ]]
+    done
+    [ "$(grep -c '^::warning::No package list for ' <<< "$output")" -eq 3 ]
+    mv "$STAND_IN/kept" "$STAND_IN/registry/$(index_digest d)"
+
+    # syft could not be installed: nothing is sent, and every image is named.
+    rm -r "${ARTIFACTS:?}/$SBOMS"
+    FAILED_ACTIONS='["Install syft (bake SBOM)"]'
+    printf '%s\n' '#!/bin/sh' 'exit 127' > "$TEST_TEMP_DIR/bin/syft"
+    bake_attempts "$ALL"
+    run_job bake-build-amd64
+    [ "$(color)" = success ]
+    [ "$(pushed)" = "$ALL_PUSHED" ]
+    [ "$(grep -c '^::warning::No package list for ' <<< "$output")" -eq 5 ]
+    [ -z "$(sent "$SBOMS")" ]
+}
+
+@test "uploads that fail: the list stays, and only the results redden the job" {
+    local arch first second artifact color warning names='debian:new, debian:old, php:new, sslh:new, wordpress:new'
+    setup_bake_job
+    run_job bake-plan
+    while IFS='|' read -r arch first second artifact color warning; do
+        # The first upload fails, and its retry sends the files.
+        rm -rf "${ARTIFACTS:?}/$artifact"
+        FAILED_ACTIONS=$(jq -cn '$ARGS.positional' --args "$first")
+        bake_attempts "$ALL"
+        run_job "bake-build-$arch"
+        [ "$(color)" = success ]
+        [ -n "$(sent "$artifact")" ]
+        [[ "$output" != *"could not be sent"* ]]
+
+        # Both fail.
+        rm -rf "${ARTIFACTS:?}/$artifact"
+        FAILED_ACTIONS=$(jq -cn '$ARGS.positional' --args "$first" "$second")
+        bake_attempts "$ALL"
+        run_job "bake-build-$arch"
+        [ "$(color)" = "$color" ]
+        [ "$(pushed)" = "$ALL_PUSHED" ]
+        [ -z "$(sent "$artifact")" ]
+        [[ -z "$warning" || "$output" == *"::warning::$warning could not be sent: $names"* ]]
+    done <<EOF
+amd64|Upload build lineage (bake amd64)|Upload build lineage (bake amd64) (retry on transient failure)|$RECORDS|success|The build records
+amd64|Upload bake SBOM artifact|Upload bake SBOM artifact (retry on transient failure)|$SBOMS|success|The package lists
+amd64|Upload build-result artifacts (amd64)|Upload build-result artifacts (amd64, retry)|build-result-bake-amd64-77|failure|
+arm64|Upload build-result artifacts (arm64)|Upload build-result artifacts (arm64, retry)|build-result-bake-arm64-77|failure|
+EOF
+}
+
+@test "an external base without a usable answer is named, and the plan keeps the others" {
+    local answer
+    setup_bake_job
+    for answer in no-digest single other-type fails; do
+        rm -rf "${ARTIFACTS:?}"/*
+        # debian:13 is read before php:8.
+        base_answers debian:13 "$answer"
+        run_job bake-plan
+        [ "$(color)" = success ]
+        [ "$(grep -c '^::warning::' <<< "$output")" -eq 1 ]
+        [[ "$(grep '^::warning::' <<< "$output")" == *" docker.io/library/debian:13"* ]]
+        [ "$(jq -r 'map_values(.digest[7:8]) | to_entries | map("\(.key)=\(.value)") | join(" ")' \
+            "$ARTIFACTS/bake-plan-77/bake-base-descriptors.json")" = \
+            'docker.io/library/alpine:3=e docker.io/library/debian:12=e docker.io/library/php:8=e' ]
+        bake_attempts "$ALL"
+        run_job bake-build-amd64
+        [ "$(color)" = success ]
+        [ "$(pushed)" = "$ALL_PUSHED" ]
+        [ "$(_records)" = 'debian-old=b/b php-new=c/c sslh-new=d/d wordpress-new=e/e' ]
+        [[ "$output" == *"::warning::Bake lineage debian:new: "* ]]
+    done
+
+    # The build cannot read the base that the plan could not read.
+    _plan_then_build "${ALL/debian_new=a/debian_new=-}" "${ALL/debian_new=a/debian_new=-}" "${ALL/debian_new=a/debian_new=-}"
+    [ "$(color)" = failure ]
+    [ "$(pushed)" = 'debian:old=b php:new=c sslh:new=d wordpress:new=e' ]
+    [ "$(results amd64)" = 'debian:new=failure debian:old=success php:new=success sslh:new=success wordpress:new=success' ]
+}
+
+@test "a plan that cannot be made is red and sends nothing" {
+    setup_bake_job
+    printf '%s\n' '#!/bin/sh' 'exit 1' > scripts/generate-bake-hcl.sh
+    run_job bake-plan
+    [ "$(color)" = failure ]
+    [ -z "$(sent bake-plan-77)" ]
+}
+
+@test "an amd64 build without plan is refused before any write, and asks for a new run" {
+    setup_bake_job
+    bake_attempts "$ALL"
+    run_job bake-build-amd64 '.github.run_attempt = "2"'
+    [ "$(color)" = failure ]
+    [[ "$output" == *"::error::The bake plan of this run cannot be read. It is kept for one day: start a new run."* ]]
+    [ ! -e "$STAND_IN/docker-calls" ]
+    [ -z "$(pushed)" ]
+    # The arm64 build does not read it.
+    run_job bake-build-arm64 '.github.run_attempt = "2"'
+    [ "$(color)" = success ]
+    [ "$(pushed)" = "$ALL_PUSHED" ]
+}
+
+@test "a re-run reads the plan it made again, and the earlier one when it made none" {
+    setup_bake_job
+    # The first attempt of the run does not have sslh.
+    cp "$STAND_IN/cells.json" "$STAND_IN/five.json"
+    jq -c 'map(select(.container != "sslh"))' "$STAND_IN/five.json" > "$STAND_IN/cells.json"
+    _plan_then_build "${ALL/ sslh_new=d/}"
+    [ "$(_records)" = 'debian-new=a/a debian-old=b/b php-new=c/c wordpress-new=e/e' ]
+
+    # The second one does not make the plan again.
+    bake_attempts 'debian_new=f debian_old=b php_new=c wordpress_new=e'
+    run_job bake-build-amd64 '.github.run_attempt = "2"'
+    [ "$(color)" = success ]
+    [ "$(_records)" = 'debian-new=f/f debian-old=b/b php-new=c/c wordpress-new=e/e' ]
+    [ "$(_sboms)" = 'debian-new=f debian-old=b php-new=c wordpress-new=e' ]
+
+    # The third one does.
+    cp "$STAND_IN/five.json" "$STAND_IN/cells.json"
+    run_job bake-plan '.github.run_attempt = "3"'
+    [ "$(color)" = success ]
+    bake_attempts "$ALL"
+    run_job bake-build-amd64 '.github.run_attempt = "3"'
+    [ "$(color)" = success ]
+    [ "$(_records)" = 'debian-new=a/a debian-old=b/b php-new=c/c sslh-new=d/d wordpress-new=e/e' ]
+    [ "$(_sboms)" = 'debian-new=a debian-old=b php-new=c sslh-new=d wordpress-new=e' ]
 }

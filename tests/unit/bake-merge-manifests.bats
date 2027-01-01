@@ -830,16 +830,35 @@ EOF
     _merge
     [ "$status" -eq 1 ]
     [ "$(_published)" = "second:1,second:latest a b" ]
-    [[ "$output" == *'::error::first:1 refused: not in the list of images that passed the job "Test images (amd64)"'* ]]
-    [[ "$output" != *"second:1 refused"* ]]
+    [ "$(grep -F ' refused: ' <<< "$output")" = "::error::first:1 $(_untested amd64)" ]
 }
 
-# _refuses <text of the error>: "bad:1" is refused, "good:1" is published.
+@test "an image that passed is published when the image it is based on did not pass" {
+    _plan parent:1 child:1
+    jq -c '.[1].base_identity = {kind: "sibling_target", supplier: {container: "parent", version: "1", flavor: "",
+        textual_ref: "target:parent_1", bake_target_id: "parent_1"}}' "$REPO/cells.json" > "$REPO/cells"
+    mv "$REPO/cells" "$REPO/cells.json"
+    _tested amd64 "$(_entry child:1 "$A")"
+    _tested arm64 "$(_entry parent:1 "$B")" "$(_entry child:1 "$B")"
+    _merge
+    [ "$status" -eq 1 ]
+    # The tags of the parent stay where they are.
+    [ "$(_published)" = "child:1,child:latest a b" ]
+    [ "$(grep -F ' refused: ' <<< "$output")" = "::error::parent:1 $(_untested amd64)" ]
+}
+
+# _untested <arch>: what the log says of an image without a usable entry in the list
+# of an architecture, whatever the reason: it names the two logs and no cause.
+_untested() {
+    echo "refused: no usable entry in the list of tested images of $1. See the logs of the jobs \"Bake build ($1)\" and \"Test images ($1)\"."
+}
+
+# _refuses <the error>: "bad:1" is refused with it, "good:1" is published.
 _refuses() {
     _merge
     [ "$status" -eq 1 ] || return 1
     [ "$(_published)" = "good:1,good:latest a b" ] || return 1
-    [[ "$output" == *"::error::bad:1 refused: "*"$1"* ]]
+    [ "$(grep -F '::error::bad:1 ' <<< "$output")" = "::error::bad:1 $1" ]
 }
 
 @test "a cell without exactly one valid entry on each architecture is refused" {
@@ -851,18 +870,18 @@ _refuses() {
     # Tested on one architecture only.
     _tested amd64 "$good_a" "$(_entry bad:1 "$A")"
     _tested arm64 "$good_b"
-    _refuses 'Test images (arm64)'
+    _refuses "$(_untested arm64)"
     _tested amd64 "$good_a"
     _tested arm64 "$good_b" "$(_entry bad:1 "$B")"
-    _refuses 'Test images (amd64)'
+    _refuses "$(_untested amd64)"
 
     # The tag of another container, or another tag of the container.
     _tested amd64 "$good_a" "$(_entry other:1 "$A")"
-    _refuses 'Test images (amd64)'
+    _refuses "$(_untested amd64)"
     _tested amd64 "$good_a" "$(_entry good:2 "$A")" "$(_entry bad:2 "$A")"
-    _refuses 'Test images (amd64)'
+    _refuses "$(_untested amd64)"
     _tested amd64 "$good_a" "$(_entry other:1 "$A")" "$(_entry bad:2 "$A")"
-    _refuses 'Test images (amd64)'
+    _refuses "$(_untested amd64)"
 
     # The entry of the right tag is read, not the first of the container.
     _tested amd64 "$(_entry good:2 "$C")" "$good_a" "$(_entry bad:2 "$C")" "$(_entry bad:1 "$A")"
@@ -875,27 +894,27 @@ _refuses() {
     local change
     for change in 'del(.version)' '.version = ""' 'del(.variant)' '.flavor = null'; do
         _tested amd64 "$good_a" "$(_entry bad:1 "$A" | jq -c "$change")"
-        _refuses 'several entries or a malformed one'
+        _refuses "$(_untested amd64)"
     done
 
     # Several entries: other digests, the same digest, one of them malformed.
     _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 "$C")"
-    _refuses 'several entries or a malformed one'
+    _refuses "$(_untested amd64)"
     _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 "$A")"
-    _refuses 'several entries or a malformed one'
+    _refuses "$(_untested amd64)"
     _tested amd64 "$good_a" "$(_entry bad:1 "$A")" "$(_entry bad:1 latest)"
-    _refuses 'several entries or a malformed one'
+    _refuses "$(_untested amd64)"
 
     # A malformed digest, that the registry gives too.
     local malformed
     for malformed in latest "$upper" "${A}a" "$A"$'\n' ""; do
         _tag_points_to bad:1-amd64 "${malformed:-$A}"
         _tested amd64 "$good_a" "$(_entry bad:1 "$malformed")"
-        _refuses 'several entries or a malformed one'
+        _refuses "$(_untested amd64)"
     done
 }
 
-@test "an unusable list refuses every cell and names the job to run again" {
+@test "an absent or unusable list refuses every cell and names the logs to read" {
     local list
     _plan app:1 app:2
     _tested arm64 "$(_entry app:1 "$B")" "$(_entry app:2 "$B")"
@@ -905,8 +924,7 @@ _refuses() {
         _merge
         [ "$status" -eq 1 ]
         [ ! -s "$DOCKER_LOG" ]
-        [[ "$output" == *'app:1 refused: '*'"Test images (amd64)"'* ]]
-        [[ "$output" == *'app:2 refused: '*'"Test images (amd64)"'* ]]
+        [ "$(grep -F ' refused: ' <<< "$output")" = "::error::app:1 $(_untested amd64)"$'\n'"::error::app:2 $(_untested amd64)" ]
     done
     _tested amd64 "$(_entry app:1 "$A")" "$(_entry app:2 "$A")"
     _merge
@@ -915,19 +933,21 @@ _refuses() {
 }
 
 @test "a cell whose architecture tag moved since its test, or cannot be read, is refused" {
-    local arch
+    local arch ref tested
     _plan bad:1 good:1
     _tested amd64 "$(_entry bad:1 "$A")" "$(_entry good:1 "$A")"
     _tested arm64 "$(_entry bad:1 "$B")" "$(_entry good:1 "$B")"
     for arch in amd64 arm64; do
         _plan bad:1 good:1
+        ref="ghcr.io/oorabona/bad:1-$arch"
+        [[ "$arch" == amd64 ]] && tested="$A" || tested="$B"
         _tag_points_to "bad:1-$arch" "$C"
-        _refuses "a newer build replaced ghcr.io/oorabona/bad:1-$arch"
+        _refuses "refused: a newer build replaced $ref (tested $tested, now $C). Start a new run."
         _tag_points_to "bad:1-$arch" ''
-        _refuses "could not read the current digest of ghcr.io/oorabona/bad:1-$arch"
+        _refuses "refused: could not read the current digest of $ref. Run the failed jobs again."
         # An answer without a valid digest is not another digest.
         _tag_points_to "bad:1-$arch" 'sha256:abc'
-        _refuses "could not read the current digest of ghcr.io/oorabona/bad:1-$arch"
+        _refuses "refused: could not read the current digest of $ref. Run the failed jobs again."
     done
 }
 
