@@ -167,7 +167,7 @@ WITH_TESTS="$PULL_REQUEST | .github.event.pull_request.head.repo.full_name = \"m
     [ "$(runs bake-trivy .)" = true ]
     [ "$(runs bake-trivy '.github.event_name = "pull_request"')" = false ]
     for arch in amd64 arm64; do
-        [ "$(runs bake-trivy ".status = \"failure\" | .needs.\"bake-build-$arch\".result = \"failure\"")" = false ]
+        [ "$(runs bake-trivy ".needs.\"bake-build-$arch\".result = \"failure\"")" = false ]
     done
 }
 
@@ -175,8 +175,8 @@ WITH_TESTS="$PULL_REQUEST | .github.event.pull_request.head.repo.full_name = \"m
     local step flavor
     [ "$(runs bake-test '.inputs.run_tests = true')" = true ]
     # The build of the other architecture does not count.
-    [ "$(runs bake-test '.inputs.run_tests = true | .status = "failure" | .needs."bake-build-arm64".result = "failure"')" = true ]
-    [ "$(runs bake-test '.inputs.run_tests = true | .status = "failure" | .needs."bake-build-amd64".result = "failure"')" = false ]
+    [ "$(runs bake-test '.inputs.run_tests = true | .needs."bake-build-arm64".result = "failure"')" = true ]
+    [ "$(runs bake-test '.inputs.run_tests = true | .needs."bake-build-amd64".result = "failure"')" = false ]
     [ "$(runs bake-test .)" = false ]
     step=$(jq -r '.jobs."bake-test".steps[] | select(.name == "Run bats tests (bake)") | .if' <<< "$WORKFLOW")
     for flavor in base '' dev; do
@@ -427,14 +427,12 @@ Compute bake lineage plan: BAKE_BUILDS_JSON ["b"]
 Compute bake lineage plan: BAKE_FINAL_BUILDS ["f"]
 == bake-build-amd64
 Resolve bake container names: BAKE_BUILDS_JSON ["b"]
-Resolve github-runner version from bake set: BAKE_BUILDS_JSON ["b"]
-Prepare build contexts (github-runner agent cache): BAKE_BUILDS_JSON ["b"]
+Prepare the github-runner archives (amd64): BAKE_BUILDS_JSON ["b"]
 Generate bake HCL and build (amd64): BAKE_FINAL_BUILDS ["f"]
 Emit build-result artifacts (amd64): BAKE_GENERATE_FINAL_BUILD true
 == bake-build-arm64
 Resolve bake container names: BAKE_BUILDS_JSON ["b"]
-Resolve github-runner version from bake set: BAKE_BUILDS_JSON ["b"]
-Prepare build contexts (github-runner agent cache): BAKE_BUILDS_JSON ["b"]
+Prepare the github-runner archives (arm64): BAKE_BUILDS_JSON ["b"]
 Generate bake HCL and build (arm64): BAKE_FINAL_BUILDS ["f"]
 Emit build-result artifacts (arm64): BAKE_GENERATE_FINAL_BUILD true
 == bake-test

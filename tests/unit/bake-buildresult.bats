@@ -1356,7 +1356,7 @@ _play_run() {
     : > "$FLEET/log"
     : > "$FLEET/downloads"
     rm -rf "$TEST_TEMP_DIR/play-artifacts"
-    context=$(jq -cn '{status: "success", inputs: {}, secrets: {GITHUB_TOKEN: "token", DOCKERHUB_USERNAME: "me", DOCKERHUB_TOKEN: "token"},
+    context=$(jq -cn '{inputs: {}, secrets: {GITHUB_TOKEN: "token", DOCKERHUB_USERNAME: "me", DOCKERHUB_TOKEN: "token"},
         github: {event_name: "workflow_dispatch", ref: "refs/heads/master", repository: "me/repo", repository_owner: "me", actor: "me",
             run_id: "77", run_attempt: "1", event: {}},
         needs: {"plan-extension-legs": {result: "skipped"}, "build-extensions": {result: "skipped"},
@@ -1516,8 +1516,8 @@ _refused_run() {
 
 @test "run: a job that stops before it reads the list of its containers writes a result for no image" {
     _setup_fleet
-    local context job given
-    context=$(jq -cn '{status: "success", inputs: {}, secrets: {GITHUB_TOKEN: "token"},
+    local context job given stopped
+    context=$(jq -cn '{inputs: {}, secrets: {GITHUB_TOKEN: "token"},
         github: {event_name: "workflow_dispatch", ref: "refs/heads/master", repository: "me/repo", repository_owner: "me", actor: "me",
             run_id: "77", run_attempt: "1", event: {}},
         needs: ({"detect-containers": {}, "select-builds": {bake_final_builds: "[]",
@@ -1530,9 +1530,11 @@ _refused_run() {
         play_job "$job" "$context" > /dev/null
         [ "$(jq -r '"\(.container):\(.tag)"' .build-lineage/build-result-*.json)" = debian:trixie ]
 
-        rm -rf .build-lineage .bake-merge*
-        given=$(play_job "$job" "$context" '.fail = ["Log in to container registries"]')
-        [ "$(jq -r .result <<< "$given")" = failure ]
-        [ "$(find . -name 'build-result-*.json')" = '' ]
+        for stopped in "Checkout repository" "Log in to container registries"; do
+            rm -rf .build-lineage .bake-merge*
+            given=$(play_job "$job" "$context" ".fail = [\"$stopped\"]")
+            [ "$(jq -r '"\(.result) \(.steps | length > 0)"' <<< "$given")" = 'failure true' ]
+            [ "$(find . -name 'build-result-*.json')" = '' ]
+        done
     done
 }
