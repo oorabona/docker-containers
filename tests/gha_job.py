@@ -7,12 +7,16 @@ The `run` steps are executed as written, under their own conditions, with the
 environment that the workflow declares, GITHUB_OUTPUT, RUNNER_TEMP and the variables
 of the test. Of the actions, only the upload and the download of artifacts do
 something: they copy files to and from the directory "artifacts" of the scenario.
+The steps of the actions of this repository that the scenario names are executed too.
 The scenario holds:
 
-  context    github, inputs and needs, as the expressions read them
+  context    github, inputs, needs, matrix and runner, as the expressions read them
   artifacts  the directory of the artifacts, kept from one attempt to the next
   temp       the temporary directory of the machine
   fail       the names of the actions that fail
+  inside     the actions of this repository to go into, by the name of their directory
+  prepared   the names of the steps taken as done. A step for another shell than bash
+             is taken as done too.
 
 Prints the result of the job, its outputs, the outcome of each step that ran and
 what each action was given; the output of the steps goes to the standard error.
@@ -28,6 +32,8 @@ import sys
 
 sys.dont_write_bytecode = True
 from gha_expression import condition, render  # noqa: E402
+
+ACTIONS = pathlib.Path(__file__).resolve().parent.parent / ".github" / "actions"
 
 
 def upload(options, artifacts):
@@ -77,50 +83,72 @@ def outputs_of(path):
 def main():
     workflow, job_name = json.loads(pathlib.Path(sys.argv[1]).read_text()), sys.argv[2]
     scenario, job = json.load(sys.stdin), workflow["jobs"][sys.argv[2]]
-    context = {**scenario["context"], "env": {}, "steps": {}, "status": "success",
-               "runner": {"temp": scenario["temp"]}}
+    context = {**scenario["context"], "env": {}, "steps": {}, "status": "success", "job": {"status": "success"}}
+    context["runner"] = {**context.get("runner", {}), "temp": scenario["temp"]}
     artifacts = pathlib.Path(scenario["artifacts"])
 
-    def environment(declared):
+    def environment(declared, context):
         return {name: render(str(value).lower() if isinstance(value, bool) else str(value), context)
                 for name, value in (declared or {}).items()}
 
+    def run(step, step_env, context):
+        written = pathlib.Path(scenario["temp"]) / "step-output"
+        written.write_text("")
+        # GitHub adds pipefail only to a step that names its shell.
+        options = ["-eo", "pipefail"] if step.get("shell") == "bash" else ["-e"]
+        done = subprocess.run(["bash", *options, "-c", render(step["run"], context)], stdout=sys.stderr,
+                              env={**os.environ, **context["env"], **step_env, "GITHUB_OUTPUT": str(written),
+                                   "RUNNER_TEMP": scenario["temp"]})
+        return done.returncode == 0, outputs_of(written)
+
+    def inside(directory, given, context):
+        text = subprocess.run(["yq", "-o=json", ".", str(ACTIONS / directory / "action.yaml")],
+                              check=True, capture_output=True, text=True).stdout
+        action = json.loads(text)
+        defaults = {name: str(declared.get("default", "")) for name, declared in action["inputs"].items()}
+        within = {**context, "steps": {}, "status": "success", "inputs": {**defaults, **given}}
+        run_steps(action["runs"]["steps"], within)
+        declared = {name: output["value"] for name, output in action.get("outputs", {}).items()}
+        return within["status"] == "success", environment(declared, within)
+
+    def run_steps(steps, context):
+        outcomes, received = {}, {}
+        for position, step in enumerate(steps):
+            name = step.get("name", f"step {position}")
+            outcome, outputs = "skipped", {}
+            step_env = environment(step.get("env"), context)
+            if condition(str(step.get("if", "")), context):
+                print(f"== {name}", file=sys.stderr, flush=True)
+                if name in scenario.get("prepared", []) or step.get("shell", "bash") != "bash":
+                    worked = True
+                elif "run" in step:
+                    worked, outputs = run(step, step_env, context)
+                else:
+                    action = step["uses"].split("@")[0]
+                    given = {key: str(value).lower() if isinstance(value, bool) else render(str(value), context)
+                             for key, value in step.get("with", {}).items()}
+                    received[name] = given
+                    worked = name not in scenario.get("fail", [])
+                    if worked and action == "actions/upload-artifact":
+                        worked = upload(given, artifacts)
+                    elif worked and action == "actions/download-artifact":
+                        worked = download(given, artifacts)
+                    elif worked and action.removeprefix("./.github/actions/") in scenario.get("inside", []):
+                        worked, outputs = inside(action.removeprefix("./.github/actions/"), given, context)
+                outcome = "success" if worked else "failure"
+                if not worked and not step.get("continue-on-error"):
+                    context["status"] = "failure"
+                    context["job"] = {"status": "failure"}
+                outcomes[name] = outcome
+            if "id" in step:
+                context["steps"][step["id"]] = {"outcome": outcome, "outputs": outputs}
+        return outcomes, received
+
     for level in (workflow, job):
-        context["env"].update(environment(level.get("env")))
-    outcomes, received = {}, {}
-    for position, step in enumerate(job["steps"]):
-        name = step.get("name", f"step {position}")
-        outcome, outputs = "skipped", {}
-        step_env = environment(step.get("env"))
-        if condition(str(step.get("if", "")), context):
-            print(f"== {name}", file=sys.stderr, flush=True)
-            if "run" in step:
-                written = pathlib.Path(scenario["temp"]) / "step-output"
-                written.write_text("")
-                # GitHub adds pipefail only to a step that names its shell.
-                options = ["-eo", "pipefail"] if step.get("shell") == "bash" else ["-e"]
-                done = subprocess.run(["bash", *options, "-c", render(step["run"], context)], stdout=sys.stderr,
-                                      env={**os.environ, **context["env"], **step_env, "GITHUB_OUTPUT": str(written),
-                                           "RUNNER_TEMP": scenario["temp"]})
-                worked, outputs = done.returncode == 0, outputs_of(written)
-            else:
-                action = step["uses"].split("@")[0]
-                given = {key: str(value).lower() if isinstance(value, bool) else render(str(value), context)
-                         for key, value in step.get("with", {}).items()}
-                received[name] = given
-                worked = name not in scenario.get("fail", [])
-                if worked and action == "actions/upload-artifact":
-                    worked = upload(given, artifacts)
-                elif worked and action == "actions/download-artifact":
-                    worked = download(given, artifacts)
-            outcome = "success" if worked else "failure"
-            if not worked and not step.get("continue-on-error"):
-                context["status"] = "failure"
-            outcomes[name] = outcome
-        if "id" in step:
-            context["steps"][step["id"]] = {"outcome": outcome, "outputs": outputs}
+        context["env"].update(environment(level.get("env"), context))
+    outcomes, received = run_steps(job["steps"], context)
     print(json.dumps({"job": job_name, "result": context["status"],
-                      "outputs": environment(job.get("outputs")), "steps": outcomes, "given": received}))
+                      "outputs": environment(job.get("outputs"), context), "steps": outcomes, "given": received}))
 
 
 main()

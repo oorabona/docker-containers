@@ -2,8 +2,10 @@
 
 # Execute the primary Windows manifest workflow body with a mocked registry.
 # The GHCR aliases are required publication refs; Docker Hub remains secondary.
+# Then the whole matrix path, from the lists of images to the last tag.
 
 load "../test_helper"
+load "../bake_job"
 
 setup() {
     WORKFLOW="$PROJECT_ROOT/.github/workflows/auto-build.yaml"
@@ -14,6 +16,7 @@ setup() {
 }
 
 teardown() {
+    cd "$PROJECT_ROOT"
     teardown_temp_dir
 }
 
@@ -184,4 +187,185 @@ _calls_for() {
         echo "ASSERTION FAILED: Docker Hub Windows aliases must remain best-effort" >&2
         return 1
     }
+}
+
+# ---------------------------------------------------------------------------
+# The matrix path: the job of the lists, then build-and-push with the steps of the
+# build-container action, create-manifest and the copy to Docker Hub, as the workflow
+# writes them, for each image of their matrix. WRITES has what reaches a registry:
+# "push <image>", "tag <image> <sources>" and "copy <source> <target>".
+# ---------------------------------------------------------------------------
+_matrix_checkout() {
+    WRITES="$TEST_TEMP_DIR/writes"
+    : > "$WRITES"
+    export WRITES GITHUB_STEP_SUMMARY="$TEST_TEMP_DIR/summary"
+    mkdir -p "$TEST_TEMP_DIR/checkout"
+    cd "$TEST_TEMP_DIR/checkout" || return 1
+    cp -r "$PROJECT_ROOT"/{helpers,scripts,openresty,postgres,github-runner} .
+    printf '%s\n' '#!/bin/sh' 'echo "make $*"' > make
+    # The image of each build is in the local store, and every source exists.
+    cat > "$TEST_TEMP_DIR/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$1 $2 $3" in
+    push*)
+        echo "push $2" >> "$WRITES"
+        echo "digest: sha256:$(printf 'a%.0s' {1..64}) size: 1"
+        ;;
+    "buildx imagetools create")
+        shift 3
+        targets=()
+        while [[ "$1" == -t || "$1" == --tag ]]; do targets+=("$2"); shift 2; done
+        for target in "${targets[@]}"; do echo "tag $target $*" >> "$WRITES"; done
+        ;;
+esac
+EOF
+    printf '%s\n' '#!/bin/sh' 'echo "$1 $3 $4" >> "$WRITES"' > "$TEST_TEMP_DIR/bin/skopeo"
+    printf '%s\n' '#!/bin/sh' 'exit 0' > "$TEST_TEMP_DIR/bin/sleep"
+    printf '%s\n' '#!/bin/sh' 'echo "no network in the tests" >&2' 'exit 1' > "$TEST_TEMP_DIR/bin/curl"
+    chmod +x make "$TEST_TEMP_DIR"/bin/*
+    PATH="$TEST_TEMP_DIR/bin:$PATH"
+}
+
+# _play <context> [<job>...]: runs these jobs, or the three of the path, once the lists
+# are computed. PLAYED has the result of each, "skipped" for one that did not start.
+_play() {
+    local context job cell arch workflow="$TEST_TEMP_DIR/played-workflow.json" result given cells
+    context=$(with_lists "$1") || return 1
+    shift
+    [[ $# -gt 0 ]] || set -- build-and-push create-manifest sync-registries
+    PLAYED=''
+    for job in "$@"; do
+        result=skipped
+        cells=$(jq -c --arg job "$job" --argjson context "$context" '{text: .jobs[$job].strategy.matrix.build, context: $context}' "$workflow" \
+            | python3 "$TESTS_DIR/gha_expression.py" render) || return 1
+        while read -r cell arch; do
+            # A Windows image has no arm64 build.
+            [[ "$arch $(jq -r .os <<< "$cell")" != "arm64 windows" ]] || continue
+            given=$(play_job "$job" "$(jq -c --argjson build "$cell" --arg arch "$arch" '.matrix = {build: $build, arch: $arch, platform: "linux/\($arch)"}
+                | .runner.os = (if $build.os == "windows" then "Windows" else "Linux" end)' <<< "$context")" \
+                '.inside = ["build-container"] | .prepared = ["Install yq (Windows)", "Set up Docker Buildx (Windows)", "Flatten image layers",
+                    "Generate SBOM", "Generate SBOM (Windows)"]') || return 1
+            case "$result $(jq -r .result <<< "$given")" in
+                failure\ *|*\ failure) result=failure ;;
+                *\ success) result=success ;;
+            esac
+        done < <(jq -r --slurpfile workflow "$workflow" --arg job "$job" '.[] | tojson as $cell
+            | ($workflow[0].jobs[$job].strategy.matrix.arch // ["-"])[] | "\($cell) \(.)"' <<< "$cells")
+        PLAYED+=" $job=$result"
+        context=$(jq -c --arg job "$job" --arg result "$result" '.needs[$job] = {result: $result, outputs: {}}' <<< "$context")
+    done
+    PLAYED="${PLAYED# }"
+}
+
+# _written: the images that received their last tag, a tag without an architecture.
+_written() {
+    sed -n 's/^tag \([^ ]*\) .*/\1/p; s/^copy .*docker:\/\/\([^ ]*\)$/\1/p' "$WRITES" | LC_ALL=C sort -u | paste -sd' '
+}
+
+OPENRESTY="docker.io/me/openresty:old"
+WINDOWS="docker.io/me/github-runner:3-windows-ltsc2022 docker.io/me/github-runner:latest-windows-ltsc2022 docker.io/me/github-runner:latest-windows-ltsc2022-base"
+OPENRESTY_GHCR="ghcr.io/me/openresty:old"
+WINDOWS_GHCR="ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-runner:latest-windows-ltsc2022 ghcr.io/me/github-runner:latest-windows-ltsc2022-base"
+
+@test "matrix: after a failed extension job the other images reach their last tags, and nothing is written for PostgreSQL" {
+    _matrix_checkout
+    _play "$(run_context "$EXTENSION_FAILED")"
+    [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
+    [ "$(_written)" = "$WINDOWS $OPENRESTY $WINDOWS_GHCR $OPENRESTY_GHCR" ]
+    [ "$(grep -c postgres "$WRITES")" -eq 0 ]
+    # The last tag of openresty joins the two architectures.
+    [ "$(grep "^tag $OPENRESTY_GHCR " "$WRITES" | tail -n 1)" = "tag $OPENRESTY_GHCR $OPENRESTY_GHCR-amd64 $OPENRESTY_GHCR-arm64" ]
+}
+
+@test "matrix: PostgreSQL alone with green extensions is built and published" {
+    _matrix_checkout
+    _play "$(run_context '.needs."detect-containers".outputs |= (.matrix_builds |= (fromjson | map(select(.container == "postgres")) | tojson))')"
+    [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
+    [ "$(_written)" = 'docker.io/me/postgres:17 docker.io/me/postgres:latest ghcr.io/me/postgres:17 ghcr.io/me/postgres:latest' ]
+    [ "$(grep '^push ghcr' "$WRITES" | paste -sd' ')" = 'push ghcr.io/me/postgres:17-amd64 push ghcr.io/me/postgres:17-arm64' ]
+}
+
+@test "matrix: a dry run writes no tag, for Linux and for Windows, with green and with failed extensions" {
+    local change event
+    _matrix_checkout
+    for change in . "$EXTENSION_FAILED"; do
+        _play "$(run_context "$change | .github.event_name = \"workflow_dispatch\" | .inputs = {dry_run: true, rebuild: \"force\"}")"
+        [ "$PLAYED" = 'build-and-push=success create-manifest=skipped sync-registries=skipped' ]
+        [ ! -s "$WRITES" ]
+    done
+    # The same run without this input publishes, also the Windows image.
+    _play "$(run_context '.github.event_name = "workflow_dispatch" | .inputs = {dry_run: false, rebuild: "force"}')"
+    [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
+    [ "$(_written | grep -o 'ghcr.io/me/github-runner:[^ ]*' | paste -sd' ')" = "$WINDOWS_GHCR" ]
+}
+
+@test "a copy run in a dry run copies nothing to Docker Hub" {
+    _matrix_checkout
+    _play "$(run_context '.github.event_name = "workflow_dispatch" | .inputs = {dry_run: true, rebuild: "sync"}')"
+    [ "$PLAYED" = 'build-and-push=skipped create-manifest=skipped sync-registries=skipped' ]
+    [ ! -s "$WRITES" ]
+    _play "$(run_context '.github.event_name = "workflow_dispatch" | .inputs = {dry_run: false, rebuild: "sync"}')"
+    [ "$PLAYED" = 'build-and-push=skipped create-manifest=skipped sync-registries=success' ]
+    [ "$(_written)" = 'docker.io/me/github-runner:3-windows-ltsc2022 docker.io/me/openresty:new docker.io/me/openresty:old docker.io/me/postgres:17 docker.io/me/postgres:18' ]
+}
+
+# _origin: the repository of the run, whose branch main and annotated tag v1 name
+# GITHUB_SHA. OTHER is another commit.
+_origin() {
+    local tree
+    ORIGIN="$TEST_TEMP_DIR/origin.git"
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test \
+        GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
+    export GITHUB_SERVER_URL="file://$TEST_TEMP_DIR" GITHUB_REPOSITORY=origin.git GITHUB_SHA
+    git init -q --bare "$ORIGIN"
+    tree=$(git -C "$ORIGIN" mktree < /dev/null)
+    GITHUB_SHA=$(git -C "$ORIGIN" commit-tree -m one "$tree")
+    OTHER=$(git -C "$ORIGIN" commit-tree -m two "$tree")
+}
+
+@test "matrix: a re-run publishes only while its branch or tag points to its commit, and says to start a new run" {
+    local attempt ref at expected jobs change='.needs."build-and-push" = {result: "success", outputs: {}}'
+    _matrix_checkout
+    _origin
+    while read -r attempt ref at expected; do
+        git -C "$ORIGIN" update-ref refs/heads/main "${!at}"
+        git -C "$ORIGIN" tag -f -a -m release v1 "${!at}" > /dev/null
+        export GITHUB_RUN_ATTEMPT=$attempt GITHUB_REF=refs/$ref
+        # The whole path, then create-manifest alone after a build that was green.
+        for jobs in 'build-and-push create-manifest' create-manifest; do
+            : > "$WRITES"
+            rm -f "$TEST_TEMP_DIR/play-log"
+            # shellcheck disable=SC2086  # one word per job
+            _play "$(run_context "$EXTENSION_FAILED | $change")" $jobs
+            if [[ "$expected" == published ]]; then
+                [ "$PLAYED" = "$(printf '%s=success ' $jobs | sed 's/ $//')" ]
+                [[ " $(_written) " == *" ghcr.io/me/github-runner:3-windows-ltsc2022 "*" $OPENRESTY_GHCR " ]]
+            else
+                [ "$PLAYED" = "$(printf '%s=failure ' $jobs | sed 's/ $//')" ]
+                [ ! -s "$WRITES" ]
+                [ "$(grep -c "^::error::.*refs/$ref.*Start a new run" "$TEST_TEMP_DIR/play-log")" \
+                    -eq "$([[ "$jobs" == create-manifest ]] && echo 2 || echo 5)" ]
+                [ "$(grep -c "$expected" "$TEST_TEMP_DIR/play-log")" -gt 0 ]
+            fi
+        done
+    done <<'EOF'
+2 heads/main GITHUB_SHA published
+2 heads/main OTHER moved
+2 heads/gone GITHUB_SHA could not read
+2 tags/v1 GITHUB_SHA published
+2 tags/v1 OTHER moved
+1 heads/main OTHER published
+EOF
+}
+
+@test "matrix: a pull request and a dry run that are run again do not read the branch" {
+    local change
+    _matrix_checkout
+    _origin
+    export GITHUB_RUN_ATTEMPT=2 GITHUB_REF=refs/pull/1/merge
+    for change in '.github.event_name = "pull_request"' '.github.event_name = "workflow_dispatch" | .inputs.dry_run = true'; do
+        _play "$(run_context "$change")"
+        [ "$PLAYED" = 'build-and-push=success create-manifest=skipped sync-registries=skipped' ]
+        [ ! -s "$WRITES" ]
+    done
 }

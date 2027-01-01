@@ -511,48 +511,25 @@ _cells() {
     printf '%s\n' "$@" | jq -Rc 'split(":") | {container: .[0], tag: .[1], is_latest_version: (.[2] == "true")}' | jq -sc .
 }
 
-# Writes to the file "step-env" the NAME=value pairs a step receives, following its
-# references to the resolver and to the manifest merge (by those steps' own ids), to
-# the detection's cells, to the event, to the registry and to the job's environment. Any other
-# expression must be listed as irrelevant here.
+# Writes to the file "step-env" the NAME=value pairs a step receives, each ended by a
+# null character: its expressions are evaluated with the outputs of the resolver and the
+# outcome of the manifest merge (by those steps' own ids), the lists of the run, those of
+# the tested images and the job's environment. The detection has one more container, which
+# no step may read there.
 _step_env() {
-    local name expression output resolver_id merge_id
-    resolver_id=$(jq -r '.id // ""' <<< "$2")
-    merge_id=$(_workflow_step bake-merge "$MERGE_STEP" | jq -r '.id // ""')
-    : > step-env
-    while IFS=$'\t' read -r name expression; do
-        case "$expression" in
-            "\${{ steps.${resolver_id:-none}.outputs."*' }}')
-                output="${expression#*.outputs.}"
-                output="${output%' }}'}"
-                grep -q "^${output}=" outputs || return 1
-                expression=$(sed -n "s/^${output}=//p" outputs)
-                ;;
-            '${{ needs.detect-containers.outputs.bake_builds }}') expression="$builds" ;;
-            '${{ needs.detect-containers.outputs.bake_final_builds }}') expression="$FINAL_BUILDS" ;;
-            "\${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}")
-                expression=$([[ "$FINAL_BUILDS" != '[]' ]] && echo true || echo false)
-                ;;
-            "\${{ steps.${merge_id:-none}.outcome }}") expression="${STEP_MERGE_OUTCOME:-success}" ;;
-            '${{ needs.test-images-amd64.outputs.passed_cells }}') expression="${TESTED_AMD64:-}" ;;
-            '${{ needs.test-images-arm64.outputs.passed_cells }}') expression="${TESTED_ARM64:-}" ;;
-            "\${{ github.event_name == 'pull_request' && 'true' || 'false' }}") expression=false ;;
-            'ghcr.io/${{ github.repository_owner }}') expression=ghcr.io/oorabona ;;
-            '${{ env.'*' }}')
-                output="${expression#*env.}"
-                output="${output%' }}'}"
-                expression="${!output}"
-                ;;
-            *'${{'*)
-                case "$name" in
-                    # Pull request tags, the replaced mirror's login, the cache choice.
-                    PR_TAG_SUFFIX|DOCKERHUB_USERNAME|REBUILD) continue ;;
-                    *) echo "unresolved: $name=$expression" >&2; return 1 ;;
-                esac
-                ;;
-        esac
-        printf '%s=%s\0' "$name" "$expression" >> step-env
-    done < <(jq -r '.env // {} | to_entries[] | [.key, .value] | @tsv' <<< "$1")
+    jq -cn --argjson step "$1" --argjson resolver "$2" --rawfile outputs outputs --arg builds "$builds" --arg final "$FINAL_BUILDS" \
+        --arg merge_id "$(_workflow_step bake-merge "$MERGE_STEP" | jq -r .id)" --arg outcome "${STEP_MERGE_OUTCOME:-success}" \
+        --arg amd64 "${TESTED_AMD64:-}" --arg arm64 "${TESTED_ARM64:-}" '
+        ($outputs | split("\n") | map(select(contains("=")) | capture("^(?<key>[^=]+)=(?<value>.*)$")) | from_entries) as $resolved
+        | {text: ($step.env // {} | to_entries | map("\(.key)=\(.value)\u0000") | add // ""),
+           context: {github: {event_name: "push", repository_owner: "oorabona"}, inputs: {}, env: env,
+            secrets: {DOCKERHUB_USERNAME: (env.DOCKERHUB_USERNAME // "")},
+            steps: ({($merge_id): {outcome: $outcome}} + if $resolver.id then {($resolver.id): {outputs: $resolved}} else {} end),
+            needs: {"test-images-amd64": {outputs: {passed_cells: $amd64}}, "test-images-arm64": {outputs: {passed_cells: $arm64}},
+                "select-builds": {outputs: {bake_builds: $builds, bake_final_builds: $final}},
+                "detect-containers": {outputs: {bake_final_builds: "[\"detected\"]",
+                    bake_builds: ($builds | fromjson + [{container: "detected", tag: "1", is_latest_version: true}] | tojson)}}}}}' \
+        | python3 "${TESTS_DIR}/gha_expression.py" render | sed -z '/^\n$/d' > step-env
 }
 
 MERGE_STEP="Canonical GHCR manifest merge (strict, fail-closed)"
@@ -986,6 +963,61 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
 1 heads/main other false published
 2 heads/main other true planned
 EOF
+}
+
+# _play_bake <context>: once the lists are computed, runs the two test jobs, whose
+# images all pass, then the merge, from the images that the two builds pushed: those of
+# their list. BAKE_PLAYED has the result of each, BAKE_TAGS the tags that were written.
+_play_bake() {
+    local context job given calls="$TEST_OUT_DIR/calls"
+    _real_merge_checkout
+    : > "$calls"
+    # The plan of each requested container has one image, "new".
+    cat > scripts/generate-bake-hcl.sh <<'EOF'
+#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do
+    case "$1" in --container-scopes|--scope*) shift ;; --*) ;; *) echo "$1" ;; esac
+    shift
+done | jq -Rnc '[inputs | {container: ., tag: "new", variant: "", flavor: "", os: "linux", is_default: true,
+    is_latest_version: true, matrix_version: "new", full_version: "", intermediate_ref: "ghcr.io/me/\(.):new"}]'
+EOF
+    printf '%s\n' '#!/bin/sh' 'echo "passed_cells=$PUSHED_CELLS" >> "$GITHUB_OUTPUT"' > scripts/test-pushed-images.sh
+    chmod +x scripts/test-pushed-images.sh
+    context=$(with_lists "$1" | jq -c --arg amd64 "${digests[amd64]}" --arg arm64 "${digests[arm64]}" '
+        (.needs."select-builds".outputs.bake_builds | fromjson) as $builds
+        | def pushed(digest): $builds | map({container, tag: "new", version: "new", variant: "", flavor: "", digest: digest}) | tojson;
+        .needs."bake-plan" = {result: "success", outputs: {}}
+        | .needs."bake-build-amd64" = {result: "success", outputs: {pushed_cells: pushed($amd64)}}
+        | .needs."bake-build-arm64" = {result: "success", outputs: {pushed_cells: pushed($arm64)}}')
+    BAKE_PLAYED=''
+    for job in test-images-amd64 test-images-arm64 bake-merge; do
+        given=$(play_job "$job" "$context" '.prepared = ["Ensure /dev/net/tun"]') || return 1
+        BAKE_PLAYED+=" $(jq -r .result <<< "$given")"
+        context=$(jq -c --arg job "$job" --argjson given "$given" '.needs[$job] = ($given | {result, outputs})' <<< "$context")
+    done
+    BAKE_TAGS=$(sed 's/^buildx imagetools create //' "$calls" | grep -o -- '-t [^ ]*\|^docker.io/me/[^ ]*' | sed 's/^-t //' | sort -u | paste -sd' ')
+}
+
+@test "bake: after a failed extension job openresty is tested and published, and nothing is written for PostgreSQL" {
+    _play_bake "$(run_context "$EXTENSION_FAILED")"
+    [ "$BAKE_PLAYED" = ' success success success' ]
+    [ "$BAKE_TAGS" = 'docker.io/me/openresty:latest docker.io/me/openresty:new ghcr.io/me/openresty:latest ghcr.io/me/openresty:new' ]
+    [ "$(grep -c postgres "$TEST_OUT_DIR/calls")" -eq 0 ]
+}
+
+@test "bake: PostgreSQL alone with green extensions is tested and published" {
+    _play_bake "$(run_context '.needs."detect-containers".outputs |= (.bake_builds |= (fromjson | map(select(.container == "postgres")) | tojson))')"
+    [ "$BAKE_PLAYED" = ' success success success' ]
+    [ "$BAKE_TAGS" = 'docker.io/me/postgres:latest docker.io/me/postgres:new ghcr.io/me/postgres:latest ghcr.io/me/postgres:new' ]
+}
+
+@test "bake: a dry run writes no tag, with green and with failed extensions" {
+    local change
+    for change in . "$EXTENSION_FAILED"; do
+        _play_bake "$(run_context "$change | .github.event_name = \"workflow_dispatch\" | .inputs = {dry_run: true, rebuild: \"force\"}")"
+        [ "$BAKE_PLAYED" = ' skipped skipped success' ]
+        [ ! -s "$TEST_OUT_DIR/calls" ]
+    done
 }
 
 @test "a bake build that pushed nothing gives an empty list, and its step is red" {

@@ -103,12 +103,13 @@ Builds and pushes containers when triggered by upstream monitor or code changes.
 1. `detect-containers` — Smart change detection via git diff or force input
 2. `sync-base-images` — Mirror Docker Hub base images to GHCR (avoids rate limits during builds)
 3. `build-extensions` — Build PostgreSQL extension images (if postgres detected)
-4. `build-and-push` — Multi-platform builds (native amd64 + arm64 runners) + SBOM generation + GitHub attestation
-5. `create-manifest` — Multi-arch manifest lists (GHCR primary, Docker Hub via cross-registry from GHCR sources)
-6. `cache-lineage` — Cache the `.build-lineage/` records, for the monitor of base images
-7. `update-dashboard` — Trigger dashboard regeneration
+4. `select-builds` — Lists of images for the next stages: those detected, without PostgreSQL when an extension job failed
+5. `build-and-push` — Multi-platform builds (native amd64 + arm64 runners) + SBOM generation + GitHub attestation
+6. `create-manifest` — Multi-arch manifest lists (GHCR primary, Docker Hub via cross-registry from GHCR sources), not in a dry run
+7. `cache-lineage` — Cache the `.build-lineage/` records, for the monitor of base images
+8. `update-dashboard` — Trigger dashboard regeneration
 
-Most images are built by the bake jobs instead of stages 4 and 5:
+Most images are built by the bake jobs instead of stages 5 and 6:
 1. `bake-plan` — Describe the images to build and read their external base images
 2. `bake-build-amd64`, `bake-build-arm64` — Build and push `<tag>-<arch>` to GHCR
 3. `test-images-amd64`, `test-images-arm64` — Start and test each pushed image on its architecture
@@ -118,6 +119,15 @@ An image that does not build, or that fails its test, is not published, and the 
 are published when they pass their test on both architectures. See
 [An image that does not build](WORKFLOW_ARCHITECTURE.md#an-image-that-does-not-build-bake-images)
 and [Tests before publication](WORKFLOW_ARCHITECTURE.md#tests-before-publication-bake-images) for what to do then.
+
+When a PostgreSQL extension does not build, the run publishes no PostgreSQL image, and the published ones stay as
+they are. The other images are built and published under the same conditions as in any run, and the run is red.
+In a pull request whose extension plan failed, the e2e test can still build a PostgreSQL image on its runner.
+Fix the extension, or choose "Re-run failed jobs" for a passing problem: the lists of images are computed again.
+
+A re-run publishes the images that it builds only while its branch or tag still points to the commit of the run;
+otherwise it refuses and asks for a new run. A re-run of `rebuild=sync` builds nothing and is not checked: it copies
+the images of GHCR to Docker Hub.
 
 **Features:**
 - Native multi-architecture builds (separate amd64/arm64 runners, no QEMU)

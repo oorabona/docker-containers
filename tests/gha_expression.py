@@ -8,11 +8,12 @@ The context holds the objects an expression reads (needs, steps, inputs, github,
 env) and "status" (success, failure or cancelled) for the status functions.
 As on GitHub, a name that does not exist gives an empty value.
 """
+import glob
 import json
 import re
 import sys
 
-TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|!|\(|\)|,)|'((?:[^']|'')*)'|(\d+)|([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)|\.([A-Za-z_][\w-]*))")
+TOKEN = re.compile(r"\s*(?:(&&|\|\||==|!=|>(?!=)|!|\(|\)|,)|'((?:[^']|'')*)'|(\d+)|([A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)|\.([A-Za-z_][\w-]*))")
 STATUS = ("always", "success", "failure", "cancelled")
 
 
@@ -52,6 +53,12 @@ def equal(left, right):
     if isinstance(left, (dict, list)) or isinstance(right, (dict, list)):
         return left is right
     return number(left) == number(right)
+
+
+def greater(left, right):
+    if any(isinstance(value, (dict, list)) for value in (left, right)) or isinstance(left, str) and isinstance(right, str):
+        raise SystemExit("unsupported comparison: > is for numbers here")
+    return number(left) > number(right)
 
 
 def true(value):
@@ -115,6 +122,8 @@ class Expression:
                 value = (lambda left, right: lambda: equal(left(), right()))(value, self.unary())
             elif self.take("!="):
                 value = (lambda left, right: lambda: not equal(left(), right()))(value, self.unary())
+            elif self.take(">"):
+                value = (lambda left, right: lambda: greater(left(), right()))(value, self.unary())
             else:
                 return value
 
@@ -165,6 +174,10 @@ class Expression:
             return json.loads(arguments[0])
         if name == "tojson":
             return json.dumps(arguments[0])
+        if name == "hashfiles":
+            return "a hash" if any(glob.glob(pattern) for pattern in arguments) else ""
+        if name == "format":
+            return re.sub(r"\{(\d+)\}", lambda place: shown(arguments[int(place[1]) + 1]), arguments[0])
         raise SystemExit(f"unsupported function: {name}")
 
 
