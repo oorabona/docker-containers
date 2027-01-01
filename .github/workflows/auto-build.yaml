@@ -658,6 +658,11 @@ jobs:
         run: |
           chmod +x scripts/build-extensions.sh helpers/extension-utils.sh
 
+          # Trial: the recipe of hypopg fails on the first attempt only.
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+            echo 'RUN false' >> postgres/extensions/build/hypopg.Dockerfile
+          fi
+
           # Wire effective rebuild modes through to build-extensions.sh, so the
           # documented override in scope_extensions actually bypasses the
           # registry-skip path.

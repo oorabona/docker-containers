@@ -59,3 +59,4 @@ RUN ls -laR /output/
 # Final stage: only the compiled extension files
 FROM scratch
 COPY --from=builder /output/ /output/
+# Trial: no effect on the image.
