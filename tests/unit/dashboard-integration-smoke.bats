@@ -323,7 +323,11 @@ ALPHA='.versions[0].variants[0]'
     second=$(put_image 2026-12-02T10:00:00Z)
     first_record=$(put_record "$first" "$COMMIT_A" '{"PLUGIN":"1.1"}')
     second_record=$(put_record "$second" "$COMMIT_B" '{"PLUGIN":"2.2"}')
-    first_index=$(put_index "linux/amd64=$first" "linux/arm64=$(put_image 2026-12-01T10:00:00Z linux arm64)" "record:$first=$first_record")
+    # As our builds push it: a record for each platform, here with arm64 first.
+    local arm
+    arm=$(put_image 2026-12-01T10:00:00Z linux arm64)
+    first_index=$(put_index "linux/arm64=$arm" "linux/amd64=$first" \
+        "record:$arm=$(put_record "$arm" "$COMMIT_B" '{"PLUGIN":"3.3"}')" "record:$first=$first_record")
     # A build left files for this tag in the repository.
     mkdir -p "$SITE/.build-lineage"
     echo '{"packages":[{"SPDXID":"SPDXRef-old","name":"left-by-a-build"}]}' > "$SITE/.build-lineage/alpha-1.0.sbom.json"
@@ -1173,6 +1177,9 @@ site_job_runs() {
 
 @test "the site is made and published after a green or a red build on master, and no other" {
     local job conclusion event
+    # The build is the workflow whose end is listened to.
+    [ "$(yq -o json -I 0 '.on.workflow_run.workflows' "$PROJECT_ROOT/.github/workflows/update-dashboard.yaml")" \
+        = "$(yq -o json -I 0 '[.name]' "$PROJECT_ROOT/.github/workflows/auto-build.yaml")" ]
     for job in build deploy; do
         for conclusion in success failure; do
             [ "$(site_job_runs "$job" workflow_run ".github.event.workflow_run.conclusion = \"$conclusion\"")" = true ] \

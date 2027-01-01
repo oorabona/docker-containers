@@ -28,6 +28,13 @@
         - name: absent
           tag: bogus-dashboard-absent
           published: false
+          trivy_summary:
+            display_source: unavailable
+        - name: full
+          tag: bogus-dashboard-full
+          published: true
+          size_amd64: 2.0MB
+          size_arm64: 1.5MB
           attestation_id: "41"
           attestation_url: https://github.com/oorabona/docker-containers/attestations/41
           multi_arch_platforms: [amd64, arm64]
@@ -36,7 +43,11 @@
         - name: alpine
           tag: bogus-dashboard-alpine
           published: true
-          size_amd64: 2.0MB
+          size_amd64: 4.0MB
+          verify_command: gh attestation verify oci://ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3
+          attestation_id: "42"
+          attestation_url: https://github.com/oorabona/docker-containers/attestations/42
+          multi_arch_platforms: [amd64]
           trivy_summary:
             display_source: bogus
             as_of: "2026-09-10"

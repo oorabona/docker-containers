@@ -185,13 +185,16 @@ job_context() { # <job> <jq change>
 # the values that the workflow gives it, if its condition holds. CONTEXT is then
 # what the next steps read.
 run_job_step() {
-    local name value
+    local name value inputs
     local -a values=()
     CONTEXT=$(job_context "$1" "${3:-.}")
     [ "$(holds "$(step_field "$1" "$2" '.if // ""')" "$CONTEXT")" = true ] || { echo "the step $2 is skipped"; return 1; }
+    inputs=$(step_field "$1" "$2" '.env // {} | to_entries | .[] | [.key, .value] | @tsv') || return 1
     while IFS=$'\t' read -r name value; do
-        [ -z "$name" ] || values+=("$name=$(rendered "$value" "$CONTEXT")")
-    done < <(step_field "$1" "$2" '.env // {} | to_entries | .[] | [.key, .value] | @tsv')
+        [ -n "$name" ] || continue
+        value=$(rendered "$value" "$CONTEXT") || { echo "the input $name of $2 cannot be read"; return 1; }
+        values+=("$name=$value")
+    done <<< "$inputs"
     run_step_body "$(step_field "$1" "$2" .run)" "${values[@]}"
     CONTEXT=$(context_after "$2" "$CONTEXT")
 }
@@ -213,10 +216,15 @@ rendered() { # <text> <context>
 }
 
 # What the signing action receives, "<name>@<digest> <document>", once the step
-# before it has run, or nothing when it is skipped.
+# before it has run, or nothing when it is skipped. What the evaluator refuses is
+# neither: it is said, so that a test that expects nothing fails.
 given_to_signing_action() { # <job> <name of the signing step>
-    [ "$(holds "$(step_field "$1" "$2" .if)" "$CONTEXT")" = true ] || return 0
-    rendered "$(step_field "$1" "$2" '.with | ."subject-name" + "@" + ."subject-digest" + " " + ."sbom-path"')" "$CONTEXT"
+    case "$(holds "$(step_field "$1" "$2" .if)" "$CONTEXT")" in
+        true) rendered "$(step_field "$1" "$2" '.with | ."subject-name" + "@" + ."subject-digest" + " " + ."sbom-path"')" "$CONTEXT" \
+            || echo "the inputs of $2 cannot be read" ;;
+        false) ;;
+        *) echo "the condition of $2 cannot be read" ;;
+    esac
 }
 
 described_by() { # <document>
@@ -277,8 +285,9 @@ sign_bake() {
     image=$(jq -nc '{container: $ARGS.positional[0], tag: $ARGS.positional[1]}' --args "$1" "$2")
     shift 2
     for arch in amd64 arm64; do
-        cells=$(jq -nc --arg arch "$arch" '[$ARGS.positional | _nwise(3) | {container: .[0], tag: .[1],
-            digest: (if $arch == "amd64" then .[2] else "sha256:" + "d" * 64 end)}] | tojson' --args "$@")
+        cells=$(jq -nc --arg arch "$arch" '[$ARGS.positional as $given | range(0; $given | length; 3)
+            | {container: $given[.], tag: $given[. + 1],
+               digest: (if $arch == "amd64" then $given[. + 2] else "sha256:" + "d" * 64 end)}] | tojson' --args "$@")
         needs=$(jq -c --arg job "bake-build-$arch" --arg cells "$(rendered \
             "$(JOB="bake-build-$arch" yq -r '.jobs[strenv(JOB)].outputs.pushed_cells' "$WORKFLOW")" \
             "$(jq -c '{steps: {"build-results": {outputs: {pushed_cells: .}}}}' <<< "$cells")")" \
@@ -416,10 +425,14 @@ document_for() {
     [ "$(given_to_signing_action create-manifest "Attest SBOM (Windows)")" = "ghcr.io/example/app@${pushed#* } .build-lineage/app-1.sbom.json" ]
     [ "$(described_by .build-lineage/app-1.sbom.json)" = "${pushed#* }" ]
 
-    echo fails > "$REGISTRY/syft-${pushed#* sha256:}"
-    run_job_step create-manifest sbom-windows "$windows"
-    [ -z "$(given_to_signing_action create-manifest "Attest SBOM (Windows)")" ]
-    [[ "$output" == *"example/app@${pushed#* }"* ]] || { echo "$output"; return 1; }
+    # No list, or the list of another image that holds a package with this digest.
+    local how
+    for how in fails other; do
+        echo "$how" > "$REGISTRY/syft-${pushed#* sha256:}"
+        run_job_step create-manifest sbom-windows "$windows"
+        [ -z "$(given_to_signing_action create-manifest "Attest SBOM (Windows)")" ] || { echo "$how is signed"; return 1; }
+        [[ "$output" == *"example/app@${pushed#* }"* ]] || { echo "$how: $output"; return 1; }
+    done
 
     echo '{"container":"app","tag":"1"}' > "$result"
     run_job_step create-manifest sbom-windows "$windows"
@@ -427,32 +440,44 @@ document_for() {
     [[ "$output" == *"::warning::"*"app:1"* ]]
 }
 
-# after_failure <job> <step id or name>: the colour of the job once that step has
-# failed, and the later steps that run.
+# after_failure <job> <step id or name> <jq change to the context>: play the steps
+# of the job in order, each one succeeding except that one, and print the colour of
+# the job with the steps that run after the failure.
 after_failure() {
-    local context condition name ran="" found=""
-    context=$(job_context "$1" '.matrix.build.os = "windows"')
-    [ "$(step_field "$1" "$2" '."continue-on-error"')" = true ] || context=$(jq -c '.status = "failure"' <<< "$context")
-    context=$(jq -c --arg step "$2" '.steps[$step].outcome = "failure"' <<< "$context")
-    while IFS= read -r name; do
-        if [ -n "$found" ]; then
-            condition=$(step_field "$1" "$name" '.if // ""')
-            [ "$(holds "$condition" "$context")" != true ] || ran+=", $name"
-        elif [ "$name" = "$(step_field "$1" "$2" .name)" ]; then
+    local context failing name id runs outcome ran="" found=""
+    context=$(job_context "$1" "$3 | .steps[].outcome = null")
+    failing=$(step_field "$1" "$2" .name)
+    while IFS=$'\t' read -r name id; do
+        runs=$(holds "$(step_field "$1" "$name" '.if // ""')" "$context") \
+            || { echo "the condition of $name cannot be read"; return 1; }
+        outcome=success
+        if [ "$runs" = false ]; then
+            outcome=skipped
+        elif [ "$name" = "$failing" ]; then
+            outcome=failure
+            [ "$(step_field "$1" "$2" '."continue-on-error"')" = true ] || context=$(jq -c '.status = "failure"' <<< "$context")
             found=yes
+        elif [ -n "$found" ]; then
+            ran+=", $name"
         fi
-    done < <(JOB="$1" yq -r '.jobs[strenv(JOB)].steps[].name' "$WORKFLOW")
+        [ -z "$id" ] || context=$(jq -c --arg step "$id" --arg outcome "$outcome" '.steps[$step].outcome = $outcome' <<< "$context")
+    done < <(JOB="$1" yq -r '.jobs[strenv(JOB)].steps[] | [.name, .id // ""] | @tsv' "$WORKFLOW")
+    [ -n "$found" ] || { echo "the step $2 does not run"; return 1; }
     printf '%s: %s\n' "$(jq -r .status <<< "$context")" "${ran#, }"
 }
 
 @test "after a package list or a signature that fails, the job is green and no step reads that failure" {
     local after="success: Emit build-result artifact (manifest), Upload build-result artifact (manifest)"
-    [ "$(after_failure build-and-push sbom)" = "success: " ]
-    [ "$(after_failure build-and-push "Attest SBOM")" = "success: " ]
-    [ "$(after_failure create-manifest sbom-windows)" = "$after" ]
-    [ "$(after_failure create-manifest "Attest SBOM (Windows)")" = "$after" ]
-    [ "$(after_failure bake-build-amd64 bake-sbom)" = "success: Upload build lineage (bake amd64)" ]
-    [ "$(after_failure bake-attest "Attest SBOM (bake)")" = "success: " ]
+    # A Linux image that the build job loaded, a Windows one, and one of the bake.
+    local linux='.steps.build.outputs.image_loaded = "true" | .steps.sbom.outputs.digest = "sha256:1"'
+    local windows='.matrix.build.os = "windows" | .steps."sbom-windows".outputs.digest = "sha256:1"'
+    local bake='.steps."attest-setup".outputs.has_digest = "true"'
+    [ "$(after_failure build-and-push sbom "$linux")" = "success: " ]
+    [ "$(after_failure build-and-push "Attest SBOM" "$linux")" = "success: " ]
+    [ "$(after_failure create-manifest sbom-windows "$windows")" = "$after" ]
+    [ "$(after_failure create-manifest "Attest SBOM (Windows)" "$windows")" = "$after" ]
+    [ "$(after_failure bake-build-amd64 bake-sbom .)" = "success: Upload build lineage (bake amd64)" ]
+    [ "$(after_failure bake-attest "Attest SBOM (bake)" "$bake")" = "success: " ]
     # There is no other signature.
     [ "$(yq -o json '[.jobs[].steps[] | select(.uses == "actions/attest-sbom@*") | .name]' "$WORKFLOW" | jq -c .)" \
         = '["Attest SBOM","Attest SBOM (Windows)","Attest SBOM (bake)"]' ]

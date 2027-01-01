@@ -490,14 +490,14 @@ CURL_SINGLE
     [ "$tmp_count" -eq 0 ]
 }
 
-@test "two readers of one process write the token in two files of mode 600" {
+@test "two reads of one process, one after the other, write the token in two files of mode 600" {
     source "$REPO_ROOT/helpers/logging.sh" 2>/dev/null || true
     source "$REPO_ROOT/helpers/registry-utils.sh"
     mv() { stat -c '%a %n' "${@: -2:1}" >> "$WORK_DIR/token-files"; command mv "$@"; }
 
-    # Neither waits for the other: each one finds no token in the cache.
-    local reader
-    for reader in 1 2; do
+    # The second follows the first and finds no token in the cache. Both are
+    # subshells of one process: two of them at once must not share a file.
+    for _ in 1 2; do
         rm -f "$GHCR_CACHE_DIR"/token-*
         (umask 000; ghcr_get_token "oorabona/postgres" > /dev/null)
     done

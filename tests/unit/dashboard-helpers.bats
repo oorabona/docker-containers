@@ -333,11 +333,14 @@ NODE
 const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert');
-// Each component hears its own events, and those that reach the document.
+// A component hears its own events; the document hears those that bubble.
 const listeners = {};
 global.HTMLElement = class {
   addEventListener(type, listener) { (this.heard ||= {})[type] = listener; }
-  dispatchEvent(event) { document.dispatchEvent(event); }
+  dispatchEvent(event) {
+    this.heard?.[event.type]?.(event);
+    if (event.bubbles) document.dispatchEvent(event);
+  }
   contains() { return true; }
   click(selector, element) { this.heard.click({ target: { closest: (asked) => asked === selector ? element : null } }); }
 };
@@ -345,11 +348,13 @@ const definitions = {};
 global.customElements = { get: () => undefined, define: (name, value) => { definitions[name] = value; } };
 global.window = global;
 global.isSecureContext = true;
-global.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options.detail; } };
+global.CustomEvent = class {
+  constructor(type, options) { this.type = type; this.detail = options.detail; this.bubbles = options.bubbles === true; }
+};
 global.document = {
   addEventListener: (type, listener) => { (listeners[type] ||= []).push(listener); },
   dispatchEvent: (event) => (listeners[event.type] || []).forEach((listener) => listener(event)),
-  body: { dispatchEvent: (event) => document.dispatchEvent(event) }
+  body: { dispatchEvent: (event) => { if (event.bubbles) document.dispatchEvent(event); } }
 };
 let copied;
 Object.defineProperty(global, 'navigator', { configurable: true,
@@ -363,8 +368,11 @@ const commands = {
   '1-plain': '',
   '1-other': 'gh attestation verify oci://ghcr.io/o/app@sha256:bbb --repo o/r --predicate-type https://spdx.dev/Document/v2.3'
 };
+// The sizes for amd64 and arm64; the last image has one platform.
+const sizes = { '1-signed': ['3.0MB', '2.5MB'], '1-plain': ['4.0MB', '3.5MB'], '1-other': ['5.0MB', ''] };
 const variants = Object.keys(commands).map((tag) => ({
   tag, version: '1', flavor: tag.slice(2), published: true, verify_command: commands[tag],
+  size_amd64: sizes[tag][0], size_arm64: sizes[tag][1],
   publication_observation: { registry: 'ghcr.io', repository: 'o/app', tag, source: 'registry_tag_lookup' }
 }));
 const bar = new definitions['variant-action-bar']();
@@ -383,8 +391,11 @@ function commandBlock(name) {
 const blocks = { pull: commandBlock('pull'), verify: commandBlock('verify') };
 bar.querySelectorAll = (selector) => selector.includes('command') || selector.includes('cmd-block')
   ? [blocks.pull, blocks.verify] : [];
+const shownSizes = { 'size-amd64': { textContent: '' }, 'size-arm64': { textContent: '' } };
 bar.querySelector = (selector) => {
   const match = selector.match(/data-vab-(cmd|copy)="(pull|verify)"/);
+  const size = selector.match(/data-vab-signal="(size-\w+)"/);
+  if (size) return shownSizes[size[1]];
   return match ? blocks[match[2]][match[1] === 'cmd' ? 'code' : 'copy'] : null;
 };
 bar._updateCollapsedActionsState = () => {};
@@ -397,6 +408,8 @@ const tabs = new definitions['version-tabs']();
 tabs.querySelectorAll = () => versions;
 tabs.connectedCallback();
 function expectImage(tag) {
+  assert.deepStrictEqual([shownSizes['size-amd64'].textContent, shownSizes['size-arm64'].textContent],
+    { '1-signed': ['3.0MB', '2.5MB'], '1-plain': ['4.0MB', '3.5MB'], '1-other': ['5.0MB', '—'] }[tag], tag);
   assert.strictEqual(blocks.pull.hidden, false, tag);
   assert.strictEqual(blocks.verify.hidden, commands[tag] === '', tag);
   assert.strictEqual(blocks.verify.code.textContent, commands[tag], tag);
@@ -462,11 +475,13 @@ tab('zero', {
   buildHistory: json([{ digest: 'sha256:' + 'b'.repeat(64), created: '2026-01-02T00:00:00Z', packages: 0,
                         changes: { added: 0, removed: 0, updated: 0 } }])
 });
-tab('many', {
-  imagePlatform: 'linux/amd64', sbomSummary: json({ total: 1, other: 1 }), sbomPackages: json({ other: [{ n: 'untyped', v: '3' }] }),
-  changelog: json({ summary: { added: 52, removed: 0, updated: 0 },
-                    changes: Array.from({ length: 52 }, (_, i) => ({ type: 'added', name: 'package-' + (i + 1), version: '1' })) })
-});
+for (const count of [50, 51, 52]) {
+  tab('changes-' + count, {
+    imagePlatform: 'linux/amd64', sbomSummary: json({ total: 1, other: 1 }), sbomPackages: json({ other: [{ n: 'untyped', v: '3' }] }),
+    changelog: json({ summary: { added: count, removed: 0, updated: 0 },
+                      changes: Array.from({ length: count }, (_, i) => ({ type: 'added', name: 'package-' + (i + 1), version: '1' })) })
+  });
+}
 tab('unsigned', {
   imagePlatform: 'windows/amd64',
   buildHistory: json([{ digest: 'sha256:' + 'c'.repeat(64), created: null, packages: null, changes: null }])
@@ -529,15 +544,17 @@ assert.strictEqual(row(), 'unknown|sha256:cccccccccccc|unknown|unknown');
 
 // The list of packages without a type opens like another, and the table of
 // changes says how many it does not show.
-choose('many');
+choose('changes-52');
 assert.strictEqual(text('sbom-breakdown'), 'other 1');
 document.dispatchEvent({ type: 'click', target: {
   closest: (selector) => selector === '.sbom-type-chip-clickable' ? { dataset: { type: 'other' } } : null } });
 assert.ok(text('sbom-package-panel').endsWith('untyped|3'), text('sbom-package-panel'));
 const changes = () => byId['changelog-table-wrap'].children[0].children[1].children.map((child) => child.textContent);
-assert.strictEqual(changes().length, 51);
-assert.ok(changes()[49].includes('package-50'), changes()[49]);
-assert.strictEqual(changes()[50], '2 more changes not shown');
+for (const [count, after] of [[50, []], [51, ['1 more change not shown']], [52, ['2 more changes not shown']]]) {
+  choose('changes-' + count);
+  assert.ok(changes()[49].includes('package-50'), changes()[49]);
+  assert.deepStrictEqual(changes().slice(50), after);
+}
 
 choose('unpublished');
 assert.strictEqual(shown('history-section'), false);

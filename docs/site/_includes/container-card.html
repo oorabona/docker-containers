@@ -174,7 +174,7 @@
             <i class="ti ti-copy" aria-hidden="true"></i>
           </button>
         </div>
-        <p class="pull-unpublished" role="status"{% if pull_shown %} hidden{% endif %}>This image is not published; no pull reference is shown.</p>
+        <p class="pull-unpublished" role="status"{% if pull_shown %} hidden{% endif %}>No published image is known for this tag; no pull reference is shown.</p>
       </div>
       {% unless pull_shown %}<p>Upstream version: {{ include.latest_version | default: "unknown" | escape }}</p>{% endunless %}
     </section>

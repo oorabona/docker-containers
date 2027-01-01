@@ -477,6 +477,9 @@ for card in cards:
 PY
 grep -Fq '<p>Publication information is unavailable; no pull reference is shown.</p>' "${cards}/fixture-dashboard-unknown.html" \
   || fail 'a card without variants does not say that its publication is unknown'
+# The same sentence for a tag that is absent and for a card without any known tag.
+grep -Fq '>No published image is known for this tag; no pull reference is shown.</p>' "${cards}/fixture-dashboard-unpublished.html" \
+  || fail 'a card whose current version has no known image does not say so'
 CARD=${cards}/fixture-dashboard-invalid-security-evidence.html
 
 dashboard_trivy_state=$(python3 "${EXTRACTOR}" attribute data-severity --class trust-badge--trivy "${CARD}") \
@@ -600,25 +603,30 @@ function expectCard(card, tag, size, platforms, command) {
   const badge = of('.trust-badge--multi-arch');
   assert.deepStrictEqual(
     [of('.row-id-version').textContent, of('[data-meta="size-amd64"]').textContent,
-      badge.style.display === 'none' ? null : badge.title,
+      badge.style.display === 'none' ? null : [badge.title, badge.getAttribute('aria-label')],
       of('.pull-input').value, of('.pull-input-group').hidden, of('.pull-unpublished').hidden],
     [tag, size, platforms, command, command === '', command !== '']);
 }
 const [published, unpublished] = page.querySelectorAll('.container-card');
 const image = 'docker pull ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:';
-expectCard(published, 'bogus-dashboard-alpine', '4.0MB', "View this image's platforms on GHCR", image + 'bogus-dashboard-alpine');
+const onePlatform = ['Platforms: amd64', 'Platforms: AMD64'];
+const twoPlatforms = ['Multi-arch manifest: amd64, arm64', 'Multi-arch: AMD64, ARM64'];
+expectCard(published, 'bogus-dashboard-alpine', '4.0MB', ["View this image's platforms on GHCR",
+  'Platforms of fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine: amd64'], image + 'bogus-dashboard-alpine');
+choose('bogus-dashboard-full');
+expectCard(published, 'bogus-dashboard-full', '2.0MB', twoPlatforms, image + 'bogus-dashboard-full');
 choose('bogus-dashboard-absent');
-expectCard(published, 'bogus-dashboard-absent', '—', 'Multi-arch manifest: amd64, arm64', '');
+expectCard(published, 'bogus-dashboard-absent', '—', null, '');
 choose('bogus-dashboard-alpine');
-expectCard(published, 'bogus-dashboard-alpine', '2.0MB', null, image + 'bogus-dashboard-alpine');
+expectCard(published, 'bogus-dashboard-alpine', '4.0MB', onePlatform, image + 'bogus-dashboard-alpine');
 
 // The current version is not published: no command until a published variant is chosen.
 const other = 'docker pull ghcr.io/oorabona/fixture-dashboard-unpublished:';
 expectCard(unpublished, '10.0', '—', null, '');
 choose('9.0-windows');
-expectCard(unpublished, '9.0-windows', '5.0MB', 'Platforms: amd64', other + '9.0-windows');
+expectCard(unpublished, '9.0-windows', '5.0MB', onePlatform, other + '9.0-windows');
 choose('9.0-linux');
-expectCard(unpublished, '9.0-linux', '6.0MB', 'Multi-arch manifest: amd64, arm64', other + '9.0-linux');
+expectCard(unpublished, '9.0-linux', '6.0MB', twoPlatforms, other + '9.0-linux');
 NODE
 
 dashboard_text=$(python3 "${EXTRACTOR}" text "${DASHBOARD_PAGE}") \
