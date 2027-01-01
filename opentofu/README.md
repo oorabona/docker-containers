@@ -16,13 +16,13 @@ manifest; signature verification is not part of this image build.
 
 ```bash
 # Full flavor with all cloud CLIs
-docker pull ghcr.io/oorabona/opentofu:1.12.6-alpine
+docker pull ghcr.io/oorabona/opentofu:latest
 
 # Smallest flavor; no cloud CLI
-docker pull ghcr.io/oorabona/opentofu:1.12.6-alpine-base
+docker pull ghcr.io/oorabona/opentofu:latest-base
 
 docker run --rm -v "$(pwd)":/data \
-  ghcr.io/oorabona/opentofu:1.12.6-alpine init
+  ghcr.io/oorabona/opentofu:latest init
 ```
 
 ## Tags and flavors
@@ -44,15 +44,15 @@ Terragrunt is configured to invoke OpenTofu through `TG_TF_PATH=tofu`.
 ```bash
 # Plan an OpenTofu configuration
 docker run --rm -v "$(pwd)":/data \
-  ghcr.io/oorabona/opentofu:1.12.6-alpine plan
+  ghcr.io/oorabona/opentofu:latest plan
 
 # Generate module documentation
 docker run --rm -v "$(pwd)":/data --entrypoint terraform-docs \
-  ghcr.io/oorabona/opentofu:1.12.6-alpine markdown table .
+  ghcr.io/oorabona/opentofu:latest markdown table .
 
 # Scan the current configuration
 docker run --rm -v "$(pwd)":/data --entrypoint trivy \
-  ghcr.io/oorabona/opentofu:1.12.6-alpine config .
+  ghcr.io/oorabona/opentofu:latest config .
 ```
 
 The entrypoint renders `*.tf.j2` templates using `CONFIGFILE` (default:

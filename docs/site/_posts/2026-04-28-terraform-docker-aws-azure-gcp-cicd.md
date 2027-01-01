@@ -39,7 +39,7 @@ This image does that for you:
 
 ```yaml
 validate:
-  image: ghcr.io/oorabona/terraform:base
+  image: ghcr.io/oorabona/terraform:latest-base
   script:
     - terraform fmt -check -recursive
     - tflint --recursive
@@ -61,7 +61,7 @@ jobs:
       id-token: write
       contents: read
     container:
-      image: ghcr.io/oorabona/terraform:aws
+      image: ghcr.io/oorabona/terraform:latest-aws
     steps:
       - uses: actions/checkout@v6
 
@@ -83,7 +83,7 @@ jobs:
 
 ```yaml
 deploy:
-  image: ghcr.io/oorabona/terraform:full
+  image: ghcr.io/oorabona/terraform:latest
   script:
     - ./scripts/login-aws.sh
     - ./scripts/login-azure.sh
@@ -96,7 +96,7 @@ The `full` flavor is 593 MB — not small. But pulling once per pipeline and cac
 ## What's actually in there
 
 ```bash
-docker run --rm ghcr.io/oorabona/terraform:base sh -c '
+docker run --rm ghcr.io/oorabona/terraform:latest-base sh -c '
   for t in terraform tflint terragrunt trivy terraform-docs infracost gh; do
     echo "$t: $($t --version 2>&1 | head -1)"
   done
@@ -134,11 +134,11 @@ The SBOM (SPDX JSON) lists the APK packages, Go modules and binaries that syft f
 ## TL;DR
 
 ```bash
-docker pull ghcr.io/oorabona/terraform:base        # 205 MB — no cloud CLI
-docker pull ghcr.io/oorabona/terraform:aws         # 226 MB — base + awscli v2
-docker pull ghcr.io/oorabona/terraform:azure       # base + az
-docker pull ghcr.io/oorabona/terraform:gcp         # 471 MB — base + gcloud
-docker pull ghcr.io/oorabona/terraform:full        # 593 MB — all three
+docker pull ghcr.io/oorabona/terraform:latest-base   # 205 MB — no cloud CLI
+docker pull ghcr.io/oorabona/terraform:latest-aws    # 226 MB — base + awscli v2
+docker pull ghcr.io/oorabona/terraform:latest-azure  # base + az
+docker pull ghcr.io/oorabona/terraform:latest-gcp    # 471 MB — base + gcloud
+docker pull ghcr.io/oorabona/terraform:latest        # 593 MB — all three
 ```
 
 All flavors: [container dashboard](/docker-containers/container/terraform/).

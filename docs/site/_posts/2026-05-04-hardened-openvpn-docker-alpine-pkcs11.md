@@ -27,7 +27,7 @@ Running OpenVPN in Docker is [famously easy to get wrong](https://github.com/kyl
 ## What's in the image
 
 ```bash
-docker pull ghcr.io/oorabona/openvpn:v2.7.5-alpine
+docker pull ghcr.io/oorabona/openvpn:latest
 # 15 MB compressed, multi-arch (amd64 + arm64)
 ```
 
@@ -45,7 +45,7 @@ docker pull ghcr.io/oorabona/openvpn:v2.7.5-alpine
 # compose.yml
 services:
   openvpn:
-    image: ghcr.io/oorabona/openvpn:v2.7.5-alpine
+    image: ghcr.io/oorabona/openvpn:latest
     cap_drop: [ALL]
     cap_add:
       - NET_ADMIN          # create tun0, manipulate routes
