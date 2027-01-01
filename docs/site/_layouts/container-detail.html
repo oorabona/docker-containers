@@ -161,7 +161,7 @@
                  href="{{ default_variant.attestation_url }}"
                  title="View Sigstore attestation for this image's SBOM"
                {% else %}
-                 title="No signed SBOM for this image. One is made when the image is built again."
+                 title="No usable signed SBOM for this image. The next build tries again."
                {% endif %}
                rel="noopener noreferrer"
                >{% if default_variant.attestation_url and default_variant.attestation_id %}📋 SBOM ATTESTED{% else %}📋 NO SIGNED SBOM{% endif %}</a>
@@ -770,7 +770,7 @@
               <i class="ti ti-chevron-right disclosure__chevron" aria-hidden="true"></i>
             </summary>
             <div class="disclosure__body">
-              <p class="evidence-empty" id="sbom-unknown"{% if _summary_sbom %} hidden{% endif %}>No signed package list for this image.</p>
+              <p class="evidence-empty" id="sbom-unknown"{% if _summary_sbom %} hidden{% endif %}>No usable signed package list for this image.</p>
               <section class="sbom-section glass" aria-label="Package summary" style="display:none;" id="sbom-section">
                 <div class="sbom-header">
                   <i class="ti ti-package" aria-hidden="true"></i>

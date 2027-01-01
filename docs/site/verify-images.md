@@ -156,15 +156,15 @@ Trivy runs as `continue-on-error` in CI. The build does not fail when findings a
 
 ### What does the SBOM badge state mean?
 
-**SBOM ATTESTED** means that `gh attestation verify` accepted a signed SBOM for the digest of this image when the site was generated. **NO SIGNED SBOM** means that there is none for it. On a card, the badge is a link only when there is one.
+**SBOM ATTESTED** means that `gh attestation verify` accepted a signed SBOM for the digest of this image when the site was generated. **NO SIGNED SBOM** means that no usable one was found for it. On a card, the badge is a link only when there is one.
 
 ### How is the SBOM signed?
 
-The build makes an SPDX JSON SBOM from the image that it pushed, then `actions/attest-sbom` signs it via Sigstore (keyless, OIDC-based) for the digest of that image. GitHub keeps the result in the attestations of the repository. The page of the image gives the command that checks it.
+The build makes an SPDX JSON SBOM from the image that it pushed, then `actions/attest-sbom` signs it via Sigstore (keyless, OIDC-based) for the digest of that image. GitHub keeps the result in the attestations of the repository. When the signature is there, the page of the image gives the command that checks it.
 
 ### Can I trust an image that shows "NO SIGNED SBOM"?
 
-It is not a security flag. The signature is advisory: when it fails, the image is published without one. The next build of the image makes a new SBOM. To require a signature, check the image by its digest before you use it.
+It is not a security flag. The signature is advisory: when it fails, the image is published without one. The next build of the image tries again. To require a signature, check the image by its digest before you use it.
 
 ### How fresh are the Trivy scan dates shown on the dashboard?
 

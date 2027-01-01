@@ -321,7 +321,8 @@ const pullInput = {
   select: function () {}
 };
 const pullSection = {
-  dataset: { ghcrBase: 'ghcr.io/oorabona/confirmed-image', defaultTag: 'confirmed-tag' }
+  dataset: { ghcrBase: 'ghcr.io/oorabona/confirmed-image', defaultTag: 'confirmed-tag' },
+  querySelector: function (selector) { return selector === '.pull-input' ? pullInput : {}; }
 };
 const card = {
   dataset: { container: 'confirmed-image' },
@@ -369,7 +370,8 @@ const pullInput = {
   select: function () {}
 };
 const pullSection = {
-  dataset: { ghcrBase: 'ghcr.io/oorabona/confirmed-image', defaultTag: 'confirmed-tag' }
+  dataset: { ghcrBase: 'ghcr.io/oorabona/confirmed-image', defaultTag: 'confirmed-tag' },
+  querySelector: function (selector) { return selector === '.pull-input' ? pullInput : {}; }
 };
 const card = {
   dataset: { container: 'confirmed-image' },
@@ -467,6 +469,16 @@ by_digest = re.compile(
     r" --repo [a-z0-9-]+/docker-containers --predicate-type https://spdx\.dev/Document/v2\.3(?![^\s\"'])"
 )
 
+# An image can have no document, or one that is not usable, and the next build can
+# fail to sign too.
+assured = re.compile(
+    r"\b(?:no|without) (?:login|auth\w*)\b"
+    r"|\b(?:every|each) (?:build|image|artifact|one) (?:ships|produces|is signed|signed)[^.]*"
+    r"|\bthere is none for it\b|\bbuild of the image makes\b|\bone is made when\b"
+    r"|\bsigned with Sigstore, and shipped\b|\band a signed SBOM\b|\bSBOM per build\b",
+    re.I,
+)
+
 
 def refuse(path, claim):
     sys.exit(f"{path.relative_to(site)}: {claim}")
@@ -480,7 +492,9 @@ for path in sorted(site.rglob("*.html")):
     commands = words.count("gh attestation verify oci:")
     if commands != len(by_digest.findall(words)):
         refuse(path, "gives a verification command that is not by digest with its document type")
-    assurance = re.search(r"\b(?:no|without) (?:login|auth\w*)\b|\b(?:every|each) (?:build|image) (?:ships|is signed)[^.]*", words, re.I)
+    # Tooltips and descriptions are read too.
+    spoken = " ".join([words, *(e.get(name, "") for e in page.iter() for name in ("title", "content"))])
+    assurance = assured.search(spoken)
     if assurance:
         refuse(path, f"gives an assurance that is not true of every image: {assurance[0]}")
     place = path.relative_to(site).parts[0]

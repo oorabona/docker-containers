@@ -58,7 +58,7 @@
         el.style.display = '';
         el.removeAttribute('href');
         el.classList.add('is-pending');
-        el.title = 'No signed SBOM for this image. One is made when the image is built again.';
+        el.title = 'No usable signed SBOM for this image. The next build tries again.';
         el.setAttribute('aria-label', 'No signed SBOM for ' + imageRef);
         el.textContent = isCardSurface ? '📋 SBOM' : '📋 NO SIGNED SBOM';
       }

@@ -161,7 +161,7 @@ Every extension version is pinned in `postgres/extensions/config.yaml` and bumpe
 - **timescaledb** (timescale/timescaledb) via GitHub releases
 - **postgis**, **citus**, **pg_cron**, **pg_ivm**, **pg_partman**, **hypopg**, **pg_qualstats** — same
 
-Minor/patch bumps auto-merge; majors wait for manual review. Each build produces an SPDX SBOM with all bundled extensions and their versions — handy when you need to prove which CVE you're running or aren't.
+Minor/patch bumps auto-merge; majors wait for manual review. The page of an image that has a signed SBOM lists its packages and their versions — handy when you need to know which CVE you're running or aren't.
 
 ## TL;DR
 

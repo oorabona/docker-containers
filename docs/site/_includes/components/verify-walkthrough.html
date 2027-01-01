@@ -90,17 +90,17 @@
 
     <details class="verify-faq__item">
       <summary>What does the SBOM badge state mean?</summary>
-      <p><strong>SBOM ATTESTED</strong> means that <code>gh attestation verify</code> accepted a signed SBOM for the digest of this image when the site was generated. <strong>NO SIGNED SBOM</strong> means that there is none for it. On a card, the badge is a link only when there is one.</p>
+      <p><strong>SBOM ATTESTED</strong> means that <code>gh attestation verify</code> accepted a signed SBOM for the digest of this image when the site was generated. <strong>NO SIGNED SBOM</strong> means that no usable one was found for it. On a card, the badge is a link only when there is one.</p>
     </details>
 
     <details class="verify-faq__item">
       <summary>How is the SBOM signed?</summary>
-      <p>The build makes an SPDX JSON SBOM from the image that it pushed, then <code>actions/attest-sbom</code> signs it via Sigstore (keyless, OIDC-based) for the digest of that image. GitHub keeps the result in the attestations of the repository. The page of the image gives the command that checks it.</p>
+      <p>The build makes an SPDX JSON SBOM from the image that it pushed, then <code>actions/attest-sbom</code> signs it via Sigstore (keyless, OIDC-based) for the digest of that image. GitHub keeps the result in the attestations of the repository. When the signature is there, the page of the image gives the command that checks it.</p>
     </details>
 
     <details class="verify-faq__item">
       <summary>Can I trust an image that shows "NO SIGNED SBOM"?</summary>
-      <p>It is not a security flag. The signature is advisory: when it fails, the image is published without one. The next build of the image makes a new SBOM. To require a signature, check the image by its digest before you use it.</p>
+      <p>It is not a security flag. The signature is advisory: when it fails, the image is published without one. The next build of the image tries again. To require a signature, check the image by its digest before you use it.</p>
     </details>
 
     <details class="verify-faq__item">

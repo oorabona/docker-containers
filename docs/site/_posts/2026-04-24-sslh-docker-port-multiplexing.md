@@ -50,7 +50,7 @@ There are several sslh Docker images on Docker Hub. Here's what's different:
 | Shared libs | dozens | none (static) |
 | Multi-arch | amd64 only | amd64, arm64, arm/v7 |
 | CVE surface | whole distro | sslh itself |
-| SBOM | — | SPDX + Sigstore attestation |
+| SBOM | — | SPDX, signed via Sigstore when the signature succeeds |
 
 The binary is statically linked against musl-libc during a multi-stage build, then copied into an empty image. No OS means nothing to patch, nothing to exploit, nothing to maintain.
 
@@ -134,7 +134,7 @@ The CI pipeline:
 1. Daily check on `yrutschle/sslh` GitHub releases
 2. Version change detected → auto PR with updated `variants.yaml`
 3. Minor/patch auto-merges; major waits for review
-4. Build produces multi-arch images + SPDX SBOM + Sigstore attestation
+4. Build produces multi-arch images, then makes and signs an SPDX SBOM (advisory)
 5. Push to both GHCR and Docker Hub
 
 The full build graph, pull counts, and dependency freshness for every flavor live on the [container dashboard](/docker-containers/container/sslh/).

@@ -12,7 +12,7 @@ This image packages [Vector](https://vector.dev/) as a minimal, production-harde
 
 - **Minimal attack surface.** Built on Alpine Linux using the upstream musl-linked static Vector binary from GitHub Releases. The binary is self-contained — it does not depend on glibc or a shell interpreter at runtime, even though Alpine still ships `ash` for image-level operations.
 - **Multiple architectures.** Published for both `linux/amd64` and `linux/arm64`, tested on each arch in CI. Pulls the correct platform layer automatically on `docker pull`.
-- **Verifiable provenance.** Each build is scanned by Trivy, and its package list is signed via Sigstore. The dashboard shows the digests of the published image, and the command that checks the signature when there is one.
+- **Verifiable provenance.** The pipeline scans the image with Trivy and signs its package list via Sigstore; an image can have no signature. The dashboard shows the digests of the published image, and the command that checks the signature when there is one.
 - **Automated upstream tracking.** The upstream-monitor workflow checks the Vector GitHub release feed daily and opens a PR when a new version is available, keeping the image current without manual intervention.
 - **Common sink/source coverage.** Supports Docker log collection, syslog, file tailing, Prometheus scrape, and OpenTelemetry out of the box. Pairs directly with the `oorabona/postgres:<version>-full-alpine` flavor (TimescaleDB + ParadeDB) for a complete vendor-free log/metrics store — see the PostgreSQL sink example below.
 
