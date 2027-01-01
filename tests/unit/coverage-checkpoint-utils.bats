@@ -992,6 +992,21 @@ make_results_json() {
     [ "$(echo "$output" | jq 'index("web-shell") != null')" = "true" ]
 }
 
+@test "aggregate_build_results: a container that no file names stays to be built again after a bake build that stopped without its result" {
+    local repository="$BATS_TEST_TMPDIR/repository" matrix='["unheard-of"]'
+    mkdir -p "$repository/unheard-of" "$repository/debian"
+    cp -r "$PROJECT_ROOT/helpers" "$repository/"
+    touch "$repository/unheard-of/Dockerfile" "$repository/debian/Dockerfile"
+    source "$repository/helpers/coverage-checkpoint-utils.sh"
+    # amd64 gave its green result, and arm64 stopped.
+    run aggregate_build_results "$(make_results_json "unheard-of:success")" "$matrix" '{"jobs":[
+        {"name":"Bake build (amd64)","conclusion":"success"}, {"name":"Bake build (arm64)","conclusion":"failure"}]}'
+    [ "$status" -eq 0 ]
+    [ "$(jq -c . <<< "$output")" = '{"failed_this_run":[],"recovered_candidates":["unheard-of"],"unmapped_failure":true}' ]
+    run merge_failed_set '[]' '[]' '["unheard-of"]' "$matrix" "$(jq .unmapped_failure <<< "$output")"
+    [ "$output" = '["unheard-of"]' ]
+}
+
 @test "aggregate_build_results: bake build amd64 job name triggers anchored alias" {
     # "Bake build (amd64)" starts with "Bake build" → matched by "^Bake build" anchor.
     # Mutation locked: if the alias were removed or the anchor changed to not match this

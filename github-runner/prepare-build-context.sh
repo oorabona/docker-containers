@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Download the GitHub Actions runner agent into the build context.
-# Called by build-container.sh before docker build.
+# Download the GitHub Actions runner agent into the build context, for the
+# Dockerfile to read it there instead of downloading it inside BuildKit.
 #
-# Usage: prepare-build-context.sh <version> <arch>
-#   arch: amd64 or arm64 (Docker platform arch)
+# Usage: prepare-build-context.sh <version> [amd64|arm64] [linux|windows]
 #
-# Downloads runner tarball + SHA256 checksum into the container directory
-# so the Dockerfile can COPY them instead of downloading inside BuildKit.
+# Writes runner-<version>.tar.gz for Linux, so that several versions can be built
+# from one context, and runner.zip for Windows, beside this script. An archive
+# already there under that name is removed first, and the new one takes its place
+# once its download has succeeded.
+#
+# Environment:
+#   GITHUB_TOKEN           when set, and gh is installed, gh downloads instead of curl
+#   RUNNER_FETCH_ATTEMPTS  attempts (5)
+#   RUNNER_FETCH_DELAY     seconds before the second one, doubled each time (5)
+#   RUNNER_FETCH_TIMEOUT   seconds given to each attempt (180)
 
 set -euo pipefail
 
@@ -14,113 +21,42 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../helpers/logging.sh"
 source "$SCRIPT_DIR/../helpers/retry.sh"
 
-# Downloads from github.com occasionally return a transient 5xx (a 504 failed
-# the windows build on 2026-10-01). Retry the asset download with exponential
-# backoff (5 attempts: 5+10+20+40 = 75s of waiting by default) instead of
-# relying only on the caller's coarse whole-script retry.
-FETCH_ATTEMPTS="${RUNNER_FETCH_ATTEMPTS:-5}"
-FETCH_DELAY="${RUNNER_FETCH_DELAY:-5}"
+VERSION="${1:?Usage: prepare-build-context.sh <version> [amd64|arm64] [linux|windows]}"
 
-VERSION="${1:?Usage: prepare-build-context.sh <version> <arch>}"
-ARCH_DOCKER="${2:-amd64}"
-
-# Map Docker arch to GitHub runner arch
-case "$ARCH_DOCKER" in
+# The version goes into a URL, a gh pattern and a file name.
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    log_error "Not a runner version: $VERSION"
+    exit 1
+}
+case "${2:-amd64}" in
+    amd64) ARCH=x64 ;;
     arm64) ARCH=arm64 ;;
-    *)     ARCH=x64 ;;
+    *) log_error "Unknown architecture for runner $VERSION: $2"; exit 1 ;;
+esac
+case "${3:-linux}" in
+    linux)   FILE="actions-runner-linux-${ARCH}-${VERSION}.tar.gz"; TARGET="$SCRIPT_DIR/runner-${VERSION}.tar.gz" ;;
+    windows) FILE="actions-runner-win-${ARCH}-${VERSION}.zip"; TARGET="$SCRIPT_DIR/runner.zip" ;;
+    *) log_error "Unknown platform for runner $VERSION: $3"; exit 1 ;;
 esac
 
-PLATFORM="${3:-linux}"
-case "$PLATFORM" in
-    windows) EXT=zip; OS=win ;;
-    *)       EXT=tar.gz; OS=linux ;;
-esac
-
-FILE="actions-runner-${OS}-${ARCH}-${VERSION}.${EXT}"
-URL="https://github.com/actions/runner/releases/download/v${VERSION}/${FILE}"
-SHA_URL="${URL}.sha256"
-
-TARGET_DIR="$SCRIPT_DIR"
-TARGET_FILE="$TARGET_DIR/runner.${EXT}"
-TARGET_SHA="$TARGET_DIR/runner.sha256"
-
-# Validate cached archive against the requested version before skipping.
-# A stale archive from a different version (e.g. restored from a broad cache
-# fallback) must be discarded so the download path always runs for that case.
-if [[ -f "$TARGET_FILE" && -f "$TARGET_SHA" ]]; then
-    _skip=false
-    if command -v sha256sum &>/dev/null; then
-        _actual_sha=$(sha256sum "$TARGET_FILE" | awk '{print $1}')
-    elif command -v shasum &>/dev/null; then
-        _actual_sha=$(shasum -a 256 "$TARGET_FILE" | awk '{print $1}')
-    else
-        _actual_sha=""
-    fi
-
-    if [[ -n "$_actual_sha" ]]; then
-        # Fetch the expected checksum for v$VERSION from the GitHub release asset
-        # (published as <file>.sha256 alongside the tarball).
-        _tmp_dir=$(mktemp -d)
-        _expected_raw=""
-        if command -v gh &>/dev/null && [[ -n "${GITHUB_TOKEN:-}" ]]; then
-            if retry_with_backoff "$FETCH_ATTEMPTS" "$FETCH_DELAY" gh release download "v${VERSION}" \
-                --repo actions/runner \
-                --pattern "${FILE}.sha256" \
-                --dir "$_tmp_dir" \
-                --clobber 2>/dev/null; then
-                _expected_raw=$(cat "$_tmp_dir/${FILE}.sha256" 2>/dev/null || true)
-            fi
-        else
-            # curl's own --retry only covers transient errors (timeouts, 5xx), so a
-            # missing .sha256 asset (404) still falls through immediately.
-            _expected_raw=$(curl -fsSL --retry 3 --retry-delay 5 "${SHA_URL}" 2>/dev/null || true)
-        fi
-        rm -rf "$_tmp_dir"
-
-        # The GitHub SHA file format is "<hex>  <filename>" — extract just the hex.
-        _expected_sha=$(printf '%s' "$_expected_raw" | awk '{print $1}' | tr -cd '0-9a-fA-F' | head -c 64)
-
-        if [[ -n "$_expected_sha" && "$_actual_sha" == "$_expected_sha" ]]; then
-            _skip=true
-        elif [[ -z "$_expected_sha" ]]; then
-            # Network check failed entirely — prefer re-download (fail-closed toward
-            # correctness) rather than trusting a possibly-stale cached archive.
-            log_warning "Could not fetch expected SHA for v${VERSION} — re-downloading to be safe"
-        else
-            log_warning "Cached runner.${EXT} SHA mismatch for v${VERSION} (expected ${_expected_sha:0:12}… got ${_actual_sha:0:12}…) — re-downloading"
-            rm -f "$TARGET_FILE" "$TARGET_SHA"
-        fi
-    fi
-
-    if [[ "$_skip" == "true" ]]; then
-        log_info "Runner agent already in build context and version-validated: $FILE"
-        exit 0
-    fi
-fi
-
-log_info "Downloading runner agent: $FILE"
+rm -f -- "$TARGET"
+# Beside the target, so that the last step is a rename.
+DOWNLOAD_DIR=$(mktemp -d "$SCRIPT_DIR/runner.XXXXXX")
+trap 'rm -rf -- "$DOWNLOAD_DIR"' EXIT
 
 # Prefer gh CLI (authenticated, avoids CDN 404 issues) over curl
 if command -v gh &>/dev/null && [[ -n "${GITHUB_TOKEN:-}" ]]; then
-    retry_with_backoff "$FETCH_ATTEMPTS" "$FETCH_DELAY" gh release download "v${VERSION}" \
-        --repo actions/runner \
-        --pattern "$FILE" \
-        --dir "$TARGET_DIR" \
-        --clobber
-    mv "$TARGET_DIR/$FILE" "$TARGET_FILE"
+    fetch=(gh release download "v${VERSION}" --repo actions/runner --pattern "$FILE" --dir "$DOWNLOAD_DIR" --clobber)
 else
-    retry_with_backoff "$FETCH_ATTEMPTS" "$FETCH_DELAY" curl -fsSL "$URL" -o "$TARGET_FILE"
+    fetch=(curl -fsSL "https://github.com/actions/runner/releases/download/v${VERSION}/${FILE}" -o "$DOWNLOAD_DIR/$FILE")
 fi
 
-# Generate SHA256 checksum file (GitHub doesn't publish .sha256 as release assets)
-if command -v sha256sum &>/dev/null; then
-    sha256sum "$TARGET_FILE" | awk '{print $1}' > "$TARGET_SHA"
-elif command -v shasum &>/dev/null; then
-    shasum -a 256 "$TARGET_FILE" | awk '{print $1}' > "$TARGET_SHA"
-else
-    log_warning "No sha256sum available — skipping checksum file"
-    echo "no-checksum" > "$TARGET_SHA"
+log_info "Downloading runner agent: $FILE"
+if ! retry_with_backoff "${RUNNER_FETCH_ATTEMPTS:-5}" "${RUNNER_FETCH_DELAY:-5}" \
+        timeout -k 5 "${RUNNER_FETCH_TIMEOUT:-180}" "${fetch[@]}" ||
+    [[ ! -s "$DOWNLOAD_DIR/$FILE" ]]; then
+    log_error "Runner agent $VERSION was not downloaded: $FILE"
+    exit 1
 fi
-
-HASH=$(cat "$TARGET_SHA")
-log_info "Runner agent ready: $FILE (SHA256: ${HASH:0:12}...)"
+mv -- "$DOWNLOAD_DIR/$FILE" "$TARGET"
+log_info "Runner agent ready: $TARGET"

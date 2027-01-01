@@ -52,8 +52,7 @@ readonly _BAKE_REMOTE_CR="${REMOTE_CR:-ghcr.io/oorabona}"
 
 # UTC day passed to the Dockerfiles that declare ARG OS_UPDATES_DATE, so that their
 # package upgrade step runs again each day instead of being reused from the cache.
-# A caller that merges two documents sets it, so that both hold the same day.
-_BAKE_OS_UPDATES_DATE=${_BAKE_OS_UPDATES_DATE:-$(date -u +%F)}
+_BAKE_OS_UPDATES_DATE=$(date -u +%F)
 readonly _BAKE_OS_UPDATES_DATE
 
 # ---------------------------------------------------------------------------
@@ -150,7 +149,7 @@ Usage:
 
 Options:
   --cells                 Emit compact cell JSON instead of a bake document.
-  --all-retained          Include retained versions where allowed.
+  --all-retained          Include every declared version, not the latest one only.
   --include-final-build   include flag-marked extension containers' FINAL image build in the graph
                           (requires their extension lineage artifacts to be present; used by the
                           postgres bake routing -- NOT by the whole-fleet smoke).
@@ -1368,20 +1367,8 @@ _enumerate_cells_init() {
     # F4: use the caller-supplied include_all_retained flag (default false = latest-only).
     local _ec_all_retained="${_BAKE_INCLUDE_ALL_RETAINED:-false}"
     for c in "${_EC_closure_containers[@]}"; do
-        # bake_latest_only: when true, force latest-only for this container regardless
-        # of the global --all-retained flag (e.g. github-runner shares a single
-        # runner.tar.gz across all variants in one bake invocation — retained older
-        # versions would get the wrong binary).
-        local _c_bake_latest_only
-        _c_bake_latest_only=$(yq -r '.build.bake_latest_only // false' "./${c}/variants.yaml" 2>/dev/null || echo "false")
-        local _c_retained="$_ec_all_retained"
-        if [[ "$_c_bake_latest_only" == "true" && "$_ec_all_retained" == "true" ]]; then
-            _c_retained="false"
-            printf '::notice::bake: %s forced latest-only (bake_latest_only=true; shared runner.tar.gz; retained rebuilds need per-version build contexts)\n' "$c" >&2
-        fi
-
         local matrix
-        if ! matrix=$(list_build_matrix "./${c}" "" "$_c_retained" 2>/dev/null); then
+        if ! matrix=$(list_build_matrix "./${c}" "" "$_ec_all_retained" 2>/dev/null); then
             printf 'ERROR: list_build_matrix failed for %q\n' "$c" >&2
             return 1
         fi

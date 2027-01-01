@@ -135,6 +135,56 @@ EOF
     [ "$(runs bake-merge '.cancelled = true')" = false ]
 }
 
+# The two kinds of pull request whose images are all in the matrix.
+PULL_REQUEST='.github.event_name = "pull_request" | .github.event.pull_request.number = 7
+    | .needs."select-builds".outputs.matrix_builds = "[{\"container\":\"sslh\"}]" | .needs."build-and-push".result = "success"'
+FORK="$PULL_REQUEST | .github.event.pull_request.head.repo.full_name = \"other/repo\""
+WITH_TESTS="$PULL_REQUEST | .github.event.pull_request.head.repo.full_name = \"me/repo\" | .inputs.run_tests = true"
+
+@test "a pull request builds the images of the matrix, and starts no job that writes a last tag" {
+    local change job
+    for change in "$PULL_REQUEST" "$FORK" "$WITH_TESTS"; do
+        [ "$(runs build-and-push "$change")" = true ]
+        for job in create-manifest bake-merge sync-registries; do
+            [ "$(runs "$job" "$change | .needs.\"detect-containers\".outputs.builds_count = 1")" = false ]
+        done
+    done
+    # After a push with the same lists, both jobs start.
+    [ "$(runs create-manifest "$PULL_REQUEST | .github.event_name = \"push\"")" = true ]
+    [ "$(runs bake-merge "$PULL_REQUEST | .github.event_name = \"push\"")" = true ]
+}
+
+@test "a copy run starts neither the bake plan, nor a bake build, nor the merge" {
+    local job by_hand='.github.event_name = "workflow_dispatch" | .needs."bake-plan".result = "success"'
+    for job in bake-plan bake-build-amd64 bake-build-arm64 bake-merge; do
+        [ "$(runs "$job" "$by_hand | .inputs.rebuild = \"sync\"")" = false ]
+        [ "$(runs "$job" "$by_hand | .inputs.rebuild = \"all\"")" = true ]
+    done
+}
+
+@test "a pull request, and a run with a red build, start no scan of the bake images" {
+    local arch
+    [ "$(runs bake-trivy .)" = true ]
+    [ "$(runs bake-trivy '.github.event_name = "pull_request"')" = false ]
+    for arch in amd64 arm64; do
+        [ "$(runs bake-trivy ".status = \"failure\" | .needs.\"bake-build-$arch\".result = \"failure\"")" = false ]
+    done
+}
+
+@test "with run_tests, a base image runs its bats after a green amd64 build, and none after a red one" {
+    local step flavor
+    [ "$(runs bake-test '.inputs.run_tests = true')" = true ]
+    # The build of the other architecture does not count.
+    [ "$(runs bake-test '.inputs.run_tests = true | .status = "failure" | .needs."bake-build-arm64".result = "failure"')" = true ]
+    [ "$(runs bake-test '.inputs.run_tests = true | .status = "failure" | .needs."bake-build-amd64".result = "failure"')" = false ]
+    [ "$(runs bake-test .)" = false ]
+    step=$(jq -r '.jobs."bake-test".steps[] | select(.name == "Run bats tests (bake)") | .if' <<< "$WORKFLOW")
+    for flavor in base '' dev; do
+        [ "$(jq -cn --arg flavor "$flavor" '{status: "success", matrix: {build: {build_flavor: $flavor}}}' \
+            | python3 tests/gha_expression.py if "$step")" = "$([[ "$flavor" == dev ]] && echo false || echo true)" ]
+    done
+}
+
 @test "the merge waits for both image test jobs and reads the list of each" {
     [ "$(jq -c '.jobs."bake-merge".needs | map(select(startswith("test-images"))) | sort' <<< "$WORKFLOW")" = '["test-images-amd64","test-images-arm64"]' ]
     local arch machine step cells

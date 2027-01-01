@@ -347,6 +347,16 @@ WINDOWS_GHCR="ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-runn
     [ "$(_written | grep -o 'ghcr.io/me/github-runner:[^ ]*' | paste -sd' ')" = "$WINDOWS_GHCR" ]
 }
 
+@test "matrix: a pull request pushes no image and gives none a tag, from a fork and with run_tests" {
+    local change pull_request='.github.event_name = "pull_request" | .github.event.pull_request = {number: 7, head: {repo: {full_name: "HEAD"}}}'
+    _matrix_checkout
+    for change in "${pull_request/HEAD/other/repo}" "${pull_request/HEAD/me\/repo} | .inputs.run_tests = true"; do
+        _play "$(run_context "$change")"
+        [ "$PLAYED" = 'build-and-push=success create-manifest=skipped sync-registries=skipped' ]
+        [ "$(_written)$(_pushed)" = '' ]
+    done
+}
+
 @test "a copy run in a dry run copies nothing to Docker Hub" {
     _matrix_checkout
     _play "$(run_context '.github.event_name = "workflow_dispatch" | .inputs = {dry_run: true, rebuild: "sync"}')"

@@ -58,7 +58,6 @@ setup_bake_job() {
     yq -o=json "$PROJECT_ROOT/.github/workflows/auto-build.yaml" > "$TEST_TEMP_DIR/workflow.json"
     cd "$TEST_TEMP_DIR/checkout" || return 1
     cp -r "$PROJECT_ROOT/helpers" .
-    cp "$PROJECT_ROOT/scripts/bake-merge-hcl.sh" scripts/
     jq -n 'def cell(c; t; base): {container: c, tag: t, target_id: "\(c)_\(t)", version: t, matrix_version: t,
             variant: "", flavor: "", dockerfile: "Dockerfile", build_args: {}, is_default: true, is_latest_version: true,
             base_identity: base};
@@ -130,7 +129,7 @@ done
 [[ "$platform" == "$JOB_PLATFORM" ]] || { echo "ERROR: the images are for '$platform', not for $JOB_PLATFORM" >&2; exit 1; }
 jq -e '.target | length > 0' "$file" > /dev/null || exit 64
 jq -r '.group.default.targets | sort | join(" ")' "$file" > "$STAND_IN/asked"
-(cd github-runner && shopt -s nullglob && for archive in runner.*; do echo "$archive: $(< "$archive")"; done) > "$STAND_IN/context"
+(cd github-runner && shopt -s nullglob && for archive in runner*; do echo "$archive: $(< "$archive")"; done) > "$STAND_IN/context"
 attempt=$(grep -c '^buildx bake' "$STAND_IN/docker-calls")
 line=$(sed -n "${attempt}p" "$STAND_IN/attempts")
 # An attempt that the test does not expect, and one that stops early.
@@ -277,6 +276,8 @@ attempts_made() {
 # run_context [<jq change>]: what the jobs of a push to master read, after green
 # extension jobs. The detection selected, for bake, openresty:new and postgres:18,
 # and for the matrix openresty:old, postgres:17 and the Windows image of github-runner.
+# A push has no Linux image in the matrix: these two stand for the lists of a pull
+# request, which the same steps read.
 run_context() {
     jq -cn 'def cell(c; t; v; latest): {container: c, tag: t, version: t, full_version: t, variant: v, flavor: v,
             build_flavor: "", dockerfile: "Dockerfile", os: "linux", is_default: true, is_latest_version: latest};

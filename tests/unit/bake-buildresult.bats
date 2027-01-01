@@ -321,8 +321,7 @@ _retained_cell_count() {
 }
 
 @test "without BAKE_GENERATE_ALL_RETAINED, emit covers latest-only cells" {
-    # terraform has more retained cells than latest-only cells (github-runner is
-    # bake_latest_only, so it can't exercise the retained path).
+    # terraform has more retained cells than latest-only cells.
     local latest_count
     latest_count=$(_latest_cell_count terraform)
     local retained_count
@@ -352,8 +351,6 @@ _retained_cell_count() {
 }
 
 @test "with BAKE_GENERATE_ALL_RETAINED=true, emit covers all retained cells" {
-    # terraform has more retained cells than latest-only cells (github-runner is
-    # bake_latest_only, so it can't exercise the retained path).
     local retained_count
     retained_count=$(_retained_cell_count terraform)
 
@@ -452,16 +449,8 @@ _retained_cell_count() {
 }
 
 # ---------------------------------------------------------------------------
-# Retained-emission scope narrowing (workflow_dispatch 37929814215)
-#
-# emit_bake_build_results reads CONTAINER_SCOPES from the environment, so the
-# retained emission (containers = BAKE_RETAINED_CONTAINERS only) must receive the
-# map narrowed to those containers. The generator refuses a non-empty filter keyed
-# to a container outside the request ("matched no Linux build cells ...").
-#
-# Mutation guards:
-#   Pass the un-narrowed CONTAINER_SCOPES to the retained emission → status 1
-#   Drop the env hand-off in an emit step → workflow-wiring tests fail
+# emit_bake_build_results reads CONTAINER_SCOPES from the environment. The generator
+# refuses a filter that names a container outside the request.
 # ---------------------------------------------------------------------------
 _retained_scope_full='{"openvpn":{"versions":"0.0.0-none"},"terraform":{}}'
 _retained_scope_narrowed='{"terraform":{}}'
@@ -478,7 +467,7 @@ _emit_retained_terraform() {
     [[ "$output" == *"matched no Linux build cells for requested container(s): terraform"* ]]
 }
 
-@test "retained emission: map narrowed to the retained containers enumerates their cells" {
+@test "retained emission: map with the requested containers only enumerates their cells" {
     run _emit_retained_terraform "$_retained_scope_narrowed"
     [ "$status" -eq 0 ]
     [[ "$output" != *"matched no Linux build cells"* ]]
@@ -486,18 +475,17 @@ _emit_retained_terraform() {
 }
 
 # ---------------------------------------------------------------------------
-# Bake plans of a scoped run: auto-build.yaml steps, executed as written.
+# The requests to the generator: auto-build.yaml steps, executed as written.
 #
-# Each scenario starts from the cells routed to bake and the dispatched scope map,
-# runs a job's "Resolve bake container names" step, then the job's other steps with
-# the environment their `env:` block declares. Only docker, the generator, the
-# manifest merge and the mirror are replaced.
+# Each scenario starts from the cells routed to bake, runs a job's "Resolve bake
+# container names" step, then the job's other steps with the environment their `env:`
+# block declares. Only docker, the generator, the manifest merge and the mirror are
+# replaced.
 #
 # The replacements log each request as "<latest|retained> <scopes> <containers>
-# <other options>", with the scope map's keys sorted. They do not apply filters: the
-# generator plans the tag "new" for the latest plan, and "new" and "old" for the
-# retained plan, so that a lost or duplicated plan shows. The last test covers which
-# cells the real generator selects.
+# <other options>", with the scope map's keys sorted. They do not apply filters: for
+# each container the generator plans the tags "new" and "old" with --all-retained, and
+# "new" without. The "run:" tests cover which cells the real generator selects.
 # ---------------------------------------------------------------------------
 # _condition <if: of a job or a step> < <context>: prints true or false.
 _condition() {
@@ -510,8 +498,8 @@ _workflow_step() {
 }
 
 _cells() {
-    # <container>:<tag>:<is_latest_version> ...
-    printf '%s\n' "$@" | jq -Rc 'split(":") | {container: .[0], tag: .[1], is_latest_version: (.[2] == "true")}' | jq -sc .
+    # <container>:<tag and version>:<is_latest_version>[:<flavor>] ...
+    printf '%s\n' "$@" | jq -Rc 'split(":") | {container: .[0], tag: .[1], version: .[1], flavor: (.[3] // ""), is_latest_version: (.[2] == "true")}' | jq -sc .
 }
 
 # Writes to the file "step-env" the NAME=value pairs a step receives, each ended by a
@@ -537,8 +525,8 @@ _step_env() {
 
 MERGE_STEP="Canonical GHCR manifest merge (strict, fail-closed)"
 
-# Runs one step of a job in the current directory. CONTAINER_SCOPES starts as the
-# dispatched map, like the job-level variable a step sees unless it overrides it.
+# Runs one step of a job in the current directory. CONTAINER_SCOPES starts as the map
+# of the run, like the variable of the workflow that a step sees unless it overrides it.
 _run_plan_step() {
     local job="$1" step="$2" builds="$3" scopes="$4" resolver definition
     local -a step_env=()
@@ -556,13 +544,12 @@ _run_plan_step() {
         | _condition "$(jq -r '.if // ""' <<< "$definition")")" == true ]] || return 94
     mkdir -p runner
     export CONTAINER_SCOPES="$scopes" GITHUB_OUTPUT=outputs RUNNER_TEMP="$PWD/runner" \
-        BUILD_ALL_RETAINED="${ALL_RETAINED:-true}" \
         DRY_RUN="$dry_run" DOCKER_NO_CACHE=false
     : > outputs
     _step_env "$resolver" '{}' || return 91
     mapfile -d '' -t step_env < step-env
     env "${step_env[@]}" bash -c "$(jq -r .run <<< "$resolver")" > resolver-log || return 92
-    # The dispatched scopes stay out of the job log.
+    # The scopes stay out of the job log.
     [[ ! -s resolver-log ]] || return 95
     _step_env "$definition" "$resolver" || return 93
     mapfile -d '' -t step_env < step-env
@@ -573,7 +560,6 @@ _logging_checkout() {
     mkdir -p "$TEST_OUT_DIR/repo/scripts" "$TEST_OUT_DIR/repo/helpers" "$TEST_OUT_DIR/bin"
     cd "$TEST_OUT_DIR/repo" || return 1
     cp "${PROJECT_ROOT}"/helpers/*.sh helpers/
-    cp "${PROJECT_ROOT}/scripts/bake-merge-hcl.sh" scripts/
     local container
     for container in debian php postgres terraform wordpress; do
         mkdir -p "$container"
@@ -614,7 +600,7 @@ EOF
         cat scripts/log-request.sh
         echo 'echo "dry_run=${DRY_RUN:-false}" >> "$PLAN_LOG.merge"'
         echo 'echo "$BAKE_TESTED_AMD64 $BAKE_TESTED_ARM64" >> "$PLAN_LOG.tested"'
-        echo '[[ "$plan" != "${REFUSED_PLAN:-none}" ]]'
+        echo '[[ "${MERGE_REFUSES:-false}" != true ]]'
     } > scripts/bake-merge-manifests.sh
     chmod +x scripts/bake-merge-manifests.sh
     echo 'mirror_to_dockerhub() { bash scripts/log-request.sh "$@"; }' > helpers/mirror-dockerhub.sh
@@ -677,89 +663,46 @@ _assert_every_step_requests() {
     [ "$count" -eq 8 ]
 }
 
-@test "scoped run: a filter on a container left to the matrix is not sent to any bake plan" {
+@test "every step asks for the versions and the flavors of the cells of the run, once" {
     _logging_checkout
-    _assert_every_step_requests \
-        "$(_cells wordpress:7.2.0-alpine:true)" \
-        '{"php":{"versions":"8.5.14-fpm-alpine"},"wordpress":{}}' \
-        'latest {"wordpress":{}} wordpress' \
-        'wordpress_new'
-}
-
-@test "scoped run: a container with only a retained version is not requested from the latest plan" {
-    _logging_checkout
-    _assert_every_step_requests \
-        "$(_cells terraform:1.17.2-alpine:false)" \
-        '{"terraform":{"versions":"1.17.2-alpine","flavors":"aws"}}' \
-        'retained {"terraform":{"flavors":"aws","versions":"1.17.2-alpine"}} terraform' \
-        'terraform_new terraform_old'
-}
-
-@test "scoped run: each plan gets its own containers and filters" {
-    _logging_checkout
+    # The map of the run has a container that gave no cell, and no filter for another.
     FINAL_BUILDS='["postgres"]' _assert_every_step_requests \
-        "$(_cells debian:trixie:true debian:bookworm:false wordpress:6.9.4-alpine:false postgres:17-alpine:false)" \
-        '{"debian":{},"postgres":{"versions":"17"},"wordpress":{"versions":"6.9.4-alpine"}}' \
-        'latest {"debian":{},"postgres":{"versions":"17"}} debian postgres --include-final-build
-retained {"debian":{},"wordpress":{"versions":"6.9.4-alpine"}} debian wordpress --include-final-build' \
-        'debian_new debian_old postgres_new wordpress_new wordpress_old'
+        "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false postgres:17:false:base postgres:17:false:vector postgres:16:false:base)" \
+        '{"php":{"versions":"8.5.14-fpm-alpine"},"wordpress":{"versions":"6.9.4-alpine"}}' \
+        'retained {"debian":{"versions":"trixie"},"postgres":{"flavors":"base,vector","versions":"16,17"},"wordpress":{"versions":"6.9.4-alpine"}} debian postgres wordpress --include-final-build' \
+        'debian_new debian_old postgres_new postgres_old wordpress_new wordpress_old'
 }
 
-@test "scoped run: global filters reach both plans" {
+@test "every step asks without a filter on flavors for a container with a cell that has none" {
     _logging_checkout
-    SCOPE_VERSIONS=1.17 SCOPE_FLAVORS=aws BUILD_SCOPE=alpine _assert_every_step_requests \
-        "$(_cells debian:trixie:true terraform:1.17.2-alpine:false)" '' \
-        'latest - debian --scope-versions=1.17 --scope-flavors=aws --scope=alpine
-retained - terraform --scope-versions=1.17 --scope-flavors=aws --scope=alpine' \
-        'debian_new terraform_new terraform_old'
+    _assert_every_step_requests "$(_cells debian:trixie:true debian:bookworm:false:slim)" '' \
+        'retained {"debian":{"versions":"bookworm,trixie"}} debian' 'debian_new debian_old'
 }
 
-@test "unscoped run: both plans are requested without a scope map" {
+@test "every step gives the scope of the run to the generator" {
     _logging_checkout
-    _assert_every_step_requests \
-        "$(_cells debian:trixie:true debian:bookworm:false wordpress:7.2.0-alpine:true)" '' \
-        'latest - debian wordpress
-retained - debian' \
-        'debian_new debian_old wordpress_new'
+    BUILD_SCOPE=debian-trixie-base _assert_every_step_requests "$(_cells debian:trixie:true)" '' \
+        'retained {"debian":{"versions":"trixie"}} debian --scope=debian-trixie-base' 'debian_new debian_old'
 }
 
-@test "run without build_all_retained: only the latest plan is requested" {
-    _logging_checkout
-    ALL_RETAINED=false _assert_every_step_requests \
-        "$(_cells debian:trixie:true postgres:17-alpine:false)" '{"debian":{},"postgres":{"versions":"17"}}' \
-        'latest {"debian":{},"postgres":{"versions":"17"}} debian postgres' \
-        'debian_new postgres_new'
-}
-
-@test "the manifest merge publishes both plans, or neither in a dry run" {
+@test "the manifest merge knows that a run is dry" {
     local dry_run
     _logging_checkout
     for dry_run in true false; do
         rm -f "$PLAN_LOG" "$PLAN_LOG.merge"
-        STEP_DRY_RUN=$dry_run run _run_plan_step bake-merge "$MERGE_STEP" \
-            "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" \
-            '{"debian":{},"wordpress":{"versions":"6.9.4-alpine"}}'
+        STEP_DRY_RUN=$dry_run run _run_plan_step bake-merge "$MERGE_STEP" "$(_cells debian:trixie:true)" ''
         [ "$status" -eq 0 ]
-        [ "$(cat "$PLAN_LOG")" = 'latest {"debian":{}} debian
-retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
-        [ "$(cat "$PLAN_LOG.merge")" = "dry_run=$dry_run"$'\n'"dry_run=$dry_run" ]
+        [ "$(cat "$PLAN_LOG")" = 'retained {"debian":{"versions":"trixie"}} debian' ]
+        [ "$(cat "$PLAN_LOG.merge")" = "dry_run=$dry_run" ]
     done
 }
 
-@test "the retained plan is merged after a refusal in the latest plan, and the step fails" {
-    local refused
+@test "the merge receives both lists of tested images, and its refusal makes the step fail" {
     _logging_checkout
-    for refused in latest retained; do
-        : > "$PLAN_LOG"
-        : > "$PLAN_LOG.tested"
-        REFUSED_PLAN=$refused TESTED_AMD64='["amd64"]' TESTED_ARM64='["arm64"]' \
-            run _run_plan_step bake-merge "$MERGE_STEP" \
-            "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" ''
-        [ "$status" -eq 1 ]
-        [ "$(cat "$PLAN_LOG")" = $'latest - debian\nretained - wordpress' ]
-        # Each plan receives both lists.
-        [ "$(cat "$PLAN_LOG.tested")" = $'["amd64"] ["arm64"]\n["amd64"] ["arm64"]' ]
-    done
+    MERGE_REFUSES=true TESTED_AMD64='["amd64"]' TESTED_ARM64='["arm64"]' \
+        run _run_plan_step bake-merge "$MERGE_STEP" "$(_cells debian:trixie:true)" ''
+    [ "$status" -eq 1 ]
+    [ "$(cat "$PLAN_LOG.tested")" = '["amd64"] ["arm64"]' ]
 }
 
 @test "the Docker Hub copy runs after a merge that refused a cell" {
@@ -767,7 +710,7 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
     STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Best-effort DockerHub mirror (bake)" \
         "$(_cells debian:trixie:true)" ''
     [ "$status" -eq 0 ]
-    [ "$(cat "$PLAN_LOG")" = 'latest - debian' ]
+    [ "$(cat "$PLAN_LOG")" = 'retained {"debian":{"versions":"trixie"}} debian' ]
 }
 
 @test "a cell is recorded as merged when the merge recorded its tags, whatever else says" {
@@ -779,7 +722,7 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
         '{"container":"wordpress","tag":"old","published_tags":["old"]}' > .bake-merge-published-tags.jsonl
     STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" "$builds" ''
     [ "$status" -eq 0 ]
-    [ "$(_delivered_cells Emit)" = "debian_new wordpress_new:failure wordpress_old" ]
+    [ "$(_delivered_cells Emit)" = "debian_new debian_old:failure wordpress_new:failure wordpress_old" ]
 
     # A receipt is not that record, nor is the success of the step.
     BAKE_MERGE_RECEIPT_DIR="$PWD/.bake-merge-receipts" DRY_RUN=false bash -c \
@@ -787,7 +730,7 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
     [ "$(jq -r '.container + ":" + .tag' .bake-merge-receipts/*.json)" = "wordpress:new" ]
     run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" "$builds" ''
     [ "$status" -eq 0 ]
-    [ "$(_delivered_cells Emit)" = "debian_new wordpress_new:failure wordpress_old" ]
+    [ "$(_delivered_cells Emit)" = "debian_new debian_old:failure wordpress_new:failure wordpress_old" ]
 }
 
 @test "a dry run, which records no tags, keeps the result of the merge step" {
@@ -795,7 +738,7 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
     STEP_DRY_RUN=true run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" \
         "$(_cells debian:trixie:true)" ''
     [ "$status" -eq 0 ]
-    [ "$(_delivered_cells Emit)" = "debian_new" ]
+    [ "$(_delivered_cells Emit)" = "debian_new debian_old" ]
 }
 
 @test "each bake build gives the list of its pushed cells, once per cell" {
@@ -807,7 +750,7 @@ retained {"wordpress":{"versions":"6.9.4-alpine"}} wordpress' ]
     while read -r arch malformed; do
         rm -rf runner .build-lineage
         mkdir runner
-        # debian_new is in both plans, and terraform_old has the tag of debian_old.
+        # terraform_old has the tag of debian_old.
         # wordpress has no usable digest, terraform_new has none at all.
         jq -cn --arg a "$a" --arg b "$b" --arg c "$c" --argjson malformed "$malformed" '{debian_new: $a, debian_old: $b,
             terraform_old: $c, wordpress_new: ($a | ascii_upcase | sub("SHA"; "sha")),
@@ -842,12 +785,9 @@ _real_merge_checkout() {
     _logging_checkout
     cp "$PROJECT_ROOT/scripts/bake-merge-manifests.sh" scripts/
     cp "$PROJECT_ROOT/helpers/mirror-dockerhub.sh" helpers/
-    # The latest plan has two images of debian; the retained one two of wordpress.
     cat > scripts/generate-bake-hcl.sh <<'EOF'
 #!/bin/sh
-cells='["debian:new","debian:bad"]'
-case "$BAKE_GENERATE_ALL_RETAINED $*" in true*|*--all-retained*) cells='["wordpress:new","wordpress:old"]' ;; esac
-jq -cn --argjson cells "$cells" '$cells | map(split(":") | {container: .[0], tag: .[1], variant: "", flavor: "",
+jq -cn '["debian:new","debian:bad","wordpress:new","wordpress:old"] | map(split(":") | {container: .[0], tag: .[1], variant: "", flavor: "",
     os: "linux", is_default: true, is_latest_version: (.[1] == "new"), matrix_version: .[1], full_version: "",
     intermediate_ref: "ghcr.io/oorabona/\(.[0]):\(.[1])"})'
 EOF
@@ -869,7 +809,7 @@ EOF
     export DOCKERHUB_USERNAME=me
 }
 
-@test "the workflow publishes, copies and records the tested cells of both plans, and nothing of a refused one" {
+@test "the workflow publishes, copies and records the tested cells, and nothing of a refused one" {
     local builds upload calls="$TEST_OUT_DIR/calls"
     _real_merge_checkout
     builds=$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)
@@ -909,7 +849,7 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
     local attempt ref at dry_run expected tree other tested_amd64 origin="$TEST_OUT_DIR/origin.git" builds calls="$TEST_OUT_DIR/calls" arch all
     _real_merge_checkout
     builds=$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)
-    # Every image of the two plans passed.
+    # Every image passed.
     for arch in amd64 arm64; do
         export "TESTED_${arch^^}=$(jq -cn --arg digest "${digests[$arch]}" '["debian:new", "debian:bad", "wordpress:new", "wordpress:old"]
             | map(split(":") | {container: .[0], tag: .[1], version: .[1], variant: "", flavor: "", digest: $digest})')"
@@ -954,8 +894,7 @@ docker.io/me/wordpress:old ghcr.io/oorabona/wordpress:old" ]
             *)
                 [ "$status" -eq 1 ]
                 [ ! -s "$calls" ]
-                # Each plan says it.
-                [ "$(grep -c "^::error::These versions are not published: .*refs/$ref.*Start a new run" <<< "$output")" -eq 2 ]
+                [ "$(grep -c "^::error::These versions are not published: .*refs/$ref.*Start a new run" <<< "$output")" -eq 1 ]
                 [[ "$output" == *"$expected"* ]]
                 ;;
         esac
@@ -1165,7 +1104,7 @@ _assert_build() {
 }
 
 @test "an attempt whose metadata cannot be written fails, and leaves what was kept" {
-    local arch all='debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
+    local arch refused ready all='debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
     setup_bake_job
     for arch in amd64 arm64; do
         _assert_build "$arch" success 2 'debian:new=f debian:old=b php:new=c sslh:new=d wordpress:new=e' '' \
@@ -1239,52 +1178,65 @@ _assert_build() {
     done
 }
 
-# The runner archive: the stand-in of the cache restored another one, and
-# <preparation> is the script that prepares the archive of this run.
+# _build_runner <arch> <versions of github-runner in the run> <attempt>...: the archive of
+# a version that the file refused names cannot be prepared. The file prepared has the
+# calls of the script, one on each line.
 _build_runner() {
-    local arch="$1" preparation="$2" archive
-    for archive in runner.tar.gz runner.zip runner.sha256; do
-        rm -rf "github-runner/$archive"
-        echo "from the cache" > "github-runner/$archive"
-    done
-    echo "FROM scratch" > github-runner/Dockerfile
-    rm -f github-runner/prepare-build-context.sh
-    [[ "$preparation" == absent ]] || printf '%s\n' "$preparation" > github-runner/prepare-build-context.sh
+    local arch="$1" builds
+    builds=$(jq -c --arg versions "$2" '. + ($versions | split(" ") | map(select(. != "")
+        | (., "\(.)-dev") as $tag | {container: "github-runner", tag: $tag, version: $tag | rtrimstr("-dev"), is_latest_version: false}))' <<< "$BAKE_BUILDS")
+    rm -rf github-runner/runner*
+    : > "$STAND_IN/prepared"
     bake_attempts "${@:3}"
-    run_job "bake-build-$arch"
+    BAKE_BUILDS="$builds" run_job "bake-build-$arch"
 }
 
-@test "a runner archive that cannot be prepared is not in the build context, and the others are built" {
-    local arch preparation attempt='debian_new=a debian_old=b github-runner_new=- php_new=c sslh_new=d wordpress_new=e'
+@test "each architecture prepares the archive of each selected version of the runner, and builds without those it could not prepare" {
+    local arch refused ready all='debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
     setup_bake_job
-    jq -c '. + [.[0] | .container = "github-runner" | .target_id = "github-runner_new"]' "$STAND_IN/cells.json" > cells
-    mv cells "$STAND_IN/cells.json"
-    BAKE_BUILDS=$(jq -c '. + [{container: "github-runner", tag: "new", version: "2.335.0", is_latest_version: true}]' <<< "$BAKE_BUILDS")
     run_job bake-plan
+    : > "$STAND_IN/refused"
+    cat > github-runner/prepare-build-context.sh <<'EOF'
+echo "$*" >> "$STAND_IN/prepared"
+! grep -qxF "$1" "$STAND_IN/refused" || exit 1
+echo "$*" > "github-runner/runner-$1.tar.gz"
+EOF
     for arch in amd64 arm64; do
-        for preparation in 'echo half > github-runner/runner.tar.gz; exit 1' absent; do
-            _build_runner "$arch" "$preparation" "$attempt" "$attempt" "$attempt"
-            [ "$(attempts_made)" -eq 3 ]
-            [ "$(cat "$STAND_IN/context")" = '' ]
-            [ "$(pushed)" = 'debian:new=a debian:old=b php:new=c sslh:new=d wordpress:new=e' ]
-            [[ "$output" == *"::warning::The runner archive 2.335.0 ($arch) could not be prepared"* ]]
-            [ "$(cat github-runner/Dockerfile)" = "FROM scratch" ]
-        done
-
-        # The archive cannot be removed: nothing is built with it.
-        _build_runner "$arch" 'rm github-runner/runner.zip; mkdir github-runner/runner.zip; exit 1' "$attempt"
-        [ "$(color)" = failure ]
-        [ "$(outcome "Generate bake HCL and build ($arch)")" = skipped ]
-        [ "$(attempts_made)" -eq 0 ]
-
-        # A prepared archive reaches the build as it is.
-        _build_runner "$arch" 'echo "$*" > github-runner/runner.tar.gz; echo sum > github-runner/runner.sha256' \
-            "${attempt/=-/=f}"
+        # An older version and the latest one, whatever the plan calls latest.
+        _build_runner "$arch" "2.339.1 2.339.0" "$all"
         [ "$(color)" = success ]
-        [ "$(cat "$STAND_IN/context")" = "runner.sha256: sum
-runner.tar.gz: 2.335.0 $arch linux
-runner.zip: from the cache" ]
+        [ "$(cat "$STAND_IN/prepared")" = "2.339.0 $arch linux
+2.339.1 $arch linux" ]
+        [ "$(cat "$STAND_IN/context")" = "runner-2.339.0.tar.gz: 2.339.0 $arch linux
+runner-2.339.1.tar.gz: 2.339.1 $arch linux" ]
+
+        _build_runner "$arch" 2.339.0 "$all"
+        [ "$(cat "$STAND_IN/prepared")" = "2.339.0 $arch linux" ]
+
+        # Without an image of the runner, nothing is downloaded.
+        _build_runner "$arch" '' "$all"
+        [ "$(color)" = success ]
+        [ ! -s "$STAND_IN/prepared" ]
+
+        # One version cannot be prepared, the first or the last: the other one is, and the build starts.
+        for refused in 2.339.0 2.339.1; do
+            ready=$([[ "$refused" == 2.339.0 ]] && echo 2.339.1 || echo 2.339.0)
+            echo "$refused" > "$STAND_IN/refused"
+            _build_runner "$arch" "2.339.1 2.339.0" "$all"
+            [ "$(attempts_made)" -eq 1 ]
+            [ "$(cat "$STAND_IN/context")" = "runner-$ready.tar.gz: $ready $arch linux" ]
+            [ "$(pushed)" = 'debian:new=a debian:old=b php:new=c sslh:new=d wordpress:new=e' ]
+            [[ "$output" == *"::warning::The runner archive $refused ($arch) could not be prepared"* ]]
+            [[ "$output" != *"The runner archive $ready"* ]]
+        done
+        : > "$STAND_IN/refused"
     done
+
+    # The same without the script.
+    rm github-runner/prepare-build-context.sh
+    _build_runner amd64 2.339.0 "$all"
+    [ "$(attempts_made)" -eq 1 ]
+    [[ "$output" == *"::warning::The runner archive 2.339.0 (amd64) could not be prepared"* ]]
 }
 
 @test "without the list of an architecture, nothing is published and every image has a failure record" {
@@ -1306,44 +1258,220 @@ runner.zip: from the cache" ]
     done
 }
 
-@test "failed merge: the cells of both plans are recorded as failed" {
+@test "failed merge: the cells are recorded as failed" {
     _logging_checkout
     STEP_MERGE_OUTCOME=failure run _run_plan_step bake-merge "Emit manifest build-result artifacts (bake)" \
         "$(_cells debian:trixie:true wordpress:6.9.4-alpine:false)" ''
     [ "$status" -eq 0 ]
-    [ "$(_delivered_cells Emit)" = "debian_new:failure wordpress_new:failure wordpress_old:failure" ]
+    [ "$(_delivered_cells Emit)" = "debian_new:failure debian_old:failure wordpress_new:failure wordpress_old:failure" ]
 }
 
-@test "scoped run: the real generator plans the cells the dispatch asked for" {
-    local older_php older_wp latest_wp older_tf
-    older_php=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/php/variants.yaml")
-    latest_wp=$(yq -r '.versions[0].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
-    older_wp=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/wordpress/variants.yaml")
-    older_tf=$(yq -r '.versions[1].tag' "${PROJECT_ROOT}/terraform/variants.yaml")
-    _logging_checkout
-    printf '#!/bin/sh\ncd "%s" && exec ./scripts/generate-bake-hcl.sh "$@"\n' "$PROJECT_ROOT" \
-        > scripts/generate-bake-hcl.sh
-    source "${HELPERS_DIR}/variant-utils.sh"
-    source "${HELPERS_DIR}/container-scopes.sh"
-    source "${HELPERS_DIR}/bake-managed.sh"
-
-    local scopes expected builds
-    while IFS='|' read -r scopes expected; do
-        # The cells detection routes to bake for this scope.
-        builds=$(cd "$PROJECT_ROOT" && expand_variants_for_containers "$(jq -c keys <<< "$scopes")" \
-            '{"php":"latest","terraform":"latest","wordpress":"latest"}' '{}' "$scopes" "" "" "" 2>/dev/null)
-        builds=$(cd "$PROJECT_ROOT" && partition_builds "$builds" false true)
-        builds=$(jq -c .bake <<< "$builds")
-
-        run _run_plan_step bake-plan "Compute bake lineage plan" "$builds" "$scopes"
-        echo "$output"
-        [ "$status" -eq 0 ]
-        # The step that writes the lineage files reads the target id and the base.
-        [ "$(jq -r '.[] | "\(.container):\(.tag) \(.target_id) " + (.base_identity
-            | "\(.kind) \(.ref // .supplier.container)")' bake-plan.json)" = "$expected" ]
-    done <<EOF
-{"php":{"versions":"$older_php"},"wordpress":{"versions":"$latest_wp"}}|wordpress:$latest_wp wordpress_${latest_wp//[.-]/_} sibling_target php
-{"wordpress":{"versions":"$older_wp"}}|wordpress:$older_wp wordpress_${older_wp//[.-]/_} sibling_target php
-{"terraform":{"versions":"$older_tf","flavors":"aws"}}|terraform:$older_tf-aws terraform_${older_tf//[.-]/_}_aws external ghcr.io/oorabona/hashicorp/terraform:${older_tf%-alpine}
+# ---------------------------------------------------------------------------
+# Whole runs, with the real detection, generator, results, merge and copy. Only the
+# registries, the network, the builds, the image test and the downloads are replaced.
+# The checkout has five containers of the repository with fixed versions, so that the
+# expected lists do not follow the updates.
+# ---------------------------------------------------------------------------
+_setup_fleet() {
+    local container bin="$TEST_TEMP_DIR/bin"
+    FLEET="$TEST_TEMP_DIR/fleet"
+    export FLEET
+    mkdir -p "$FLEET" "$bin" "$TEST_TEMP_DIR/repository/scripts"
+    cd "$TEST_TEMP_DIR/repository" || return 1
+    cp -r "$PROJECT_ROOT"/{make,helpers} .
+    cp -r "$PROJECT_ROOT"/scripts/* scripts/
+    for container in debian github-runner php postgres wordpress; do
+        cp -r "$PROJECT_ROOT/$container" .
+    done
+    rm -rf github-runner/runner*
+    _fix_versions php 8.6.1-fpm-alpine 8.5.14-fpm-alpine
+    _fix_versions wordpress 7.2.0-alpine 6.9.4-alpine
+    _fix_versions github-runner 2.339.1 2.339.0
+    _fix_versions postgres 18 17
+    yq -i '.versions[].variants |= map(select(.name == "base" or .name == "vector")) | .tests.e2e.flavor = "vector"' postgres/variants.yaml
+    printf '%s\n' '#!/bin/sh' 'case "$1" in --tag-suffix) echo -alpine ;; 17) echo 17.9-alpine ;; *) echo 18.3-alpine ;; esac' > postgres/version.sh
+    # The test of the images accepts them all.
+    printf '%s\n' '#!/bin/sh' 'echo "passed_cells=$PUSHED_CELLS" >> "$GITHUB_OUTPUT"' > scripts/test-pushed-images.sh
+    chmod +x scripts/*.sh postgres/version.sh
+    printf '%s\n' '#!/bin/sh' 'exit 0' > "$bin/sleep"
+    printf '%s\n' '#!/bin/sh' 'exit 1' | tee "$bin/gh" "$bin/skopeo" "$bin/syft" > /dev/null
+    # curl gives the runner archives, and nothing else.
+    cat > "$bin/curl" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == *https://github.com/actions/runner/releases/download/* ]] || exit 22
+echo "${*: -3:1}" >> "$FLEET/downloads"
+echo "${*: -3:1}" > "${!#}"
 EOF
+    # docker builds what it is asked for, and the targets on which these are based. It
+    # logs the images by name, without the suffix of the architecture.
+    cat > "$bin/docker" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    "buildx bake"*)
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                -f) file="$2" ;;
+                --metadata-file) metadata="$2" ;;
+                --set) arch="${2##*/}" ;;
+            esac
+            shift
+        done
+        jq -r --arg arch "$arch" '.target as $targets | .group.default.targets as $asked
+            | def image: $targets[.].tags[0] | split("/")[-1] | rtrimstr("${ARCH_SUFFIX}");
+            def bases: [$targets[.].contexts // {} | .[] | select(startswith("target:")) | ltrimstr("target:")];
+            ($asked[] | "asked \($arch) \(image)"),
+            ([$asked[] | recurse(bases[])] | unique[] | "built \($arch) \(image)")' "$file" >> "$FLEET/log"
+        digest=$(printf "$([[ "$arch" == amd64 ]] && echo a || echo b)%.0s" {1..64})
+        jq --arg digest "sha256:$digest" '.target | map_values({"containerimage.digest": $digest})' "$file" > "$metadata"
+        ;;
+    "buildx imagetools create"*)
+        for argument in "$@"; do
+            [[ "$previous" != -t ]] || echo "tag $argument" >> "$FLEET/log"
+            previous="$argument"
+        done
+        ;;
+    *"json .Image"*) echo '{"config":{"Env":["PG_VERSION=17.9"]}}' ;;
+    *-amd64) printf '{"digest":"sha256:%s"}\n' "$(printf 'a%.0s' {1..64})" ;;
+    *-arm64) printf '{"digest":"sha256:%s"}\n' "$(printf 'b%.0s' {1..64})" ;;
+    *) exit 1 ;;
+esac
+EOF
+    chmod +x "$bin"/*
+    PATH="$bin:$PATH"
+}
+
+# _fix_versions <container> <latest> <older>
+_fix_versions() {
+    latest="$2" older="$3" yq -i '.versions = [.versions[0] * {"tag": strenv(latest)}, .versions[0] * {"tag": strenv(older)}]' "$1/variants.yaml"
+}
+
+# _play_run <jq change to a context: the event and the inputs of the run>: plays the
+# detection, the lists and the bake jobs, each with what the jobs before it gave.
+# PLAYED has the jobs that started and their results.
+_play_run() {
+    local context job given
+    : > "$FLEET/log"
+    : > "$FLEET/downloads"
+    rm -rf "$TEST_TEMP_DIR/play-artifacts"
+    context=$(jq -cn '{status: "success", inputs: {}, secrets: {GITHUB_TOKEN: "token", DOCKERHUB_USERNAME: "me", DOCKERHUB_TOKEN: "token"},
+        github: {event_name: "workflow_dispatch", ref: "refs/heads/master", repository: "me/repo", repository_owner: "me", actor: "me",
+            run_id: "77", run_attempt: "1", event: {}},
+        needs: {"plan-extension-legs": {result: "skipped"}, "build-extensions": {result: "skipped"},
+            "merge-extension-manifests": {result: "skipped"}, "sync-base-images": {result: "success"}}}' | jq -c "$1")
+    PLAYED=''
+    for job in detect-containers select-builds bake-plan bake-build-amd64 bake-build-arm64 test-images-amd64 test-images-arm64 bake-merge; do
+        rm -rf .build-lineage .bake-merge* bake-plan.json bake-base-descriptors.json github-runner/runner*
+        given=$(play_job "$job" "$context" '.inside = ["detect-containers"] | .prepared = ["Ensure /dev/net/tun"]') || return 1
+        context=$(jq -c --arg job "$job" --argjson given "$given" '.needs[$job] = ($given | {result, outputs})' <<< "$context")
+        [[ "$(jq -r .result <<< "$given")" == skipped ]] || PLAYED+=" $job=$(jq -r .result <<< "$given")"
+        case "$job" in
+            select-builds)
+                _log_images selected <<< "$(jq -r .outputs.bake_builds <<< "$given")"
+                _log_images matrix <<< "$(jq -r .outputs.matrix_builds <<< "$given")"
+                ;;
+            bake-plan) [[ ! -e bake-plan.json ]] || _log_images planned < bake-plan.json ;;
+            bake-build-*) _log_images "result ${job##*-}" <<< "$(jq -r '.outputs.pushed_cells // "" | if . == "" then "[]" else . end' <<< "$given")" ;;
+        esac
+    done
+}
+
+_log_images() {
+    jq -r --arg as "$1" '.[] | "\($as) \(.container):\(.tag)"' >> "$FLEET/log"
+}
+
+# _logged <what>: what the last run logged under this name, sorted, with its repetitions.
+_logged() {
+    sed -n "s|^$1 ||p" "$FLEET/log" | sort | paste -sd' '
+}
+
+# _assert_published <images> <tags>: every stage of the last run has exactly these images,
+# each once, and the merge and the copy wrote exactly these tags, each once.
+_assert_published() {
+    local images tags stage expected
+    images=$(printf '%s\n' $1 | sort | paste -sd' ')
+    tags=$(printf '%s\n' $2 | sort | paste -sd' ')
+    for stage in selected planned 'asked amd64' 'asked arm64' 'result amd64' 'result arm64' 'tag ghcr.io/me/' 'tag docker.io/me/'; do
+        [[ "$stage" == tag* ]] && expected="$tags" || expected="$images"
+        if [[ "$(sed -n "s|^$stage *||p" "$FLEET/log" | sort | paste -sd' ')" != "$expected" ]]; then
+            printf '%s:\n%s\nexpected:\n%s\n' "$stage" "$(grep "^$stage" "$FLEET/log")" "$expected"
+            tail -60 "$TEST_TEMP_DIR/play-log"
+            return 1
+        fi
+    done
+    [[ "$PLAYED" == ' detect-containers=success select-builds=success bake-plan=success bake-build-amd64=success bake-build-arm64=success test-images-amd64=success test-images-arm64=success bake-merge=success' ]] || { echo "$PLAYED"; return 1; }
+}
+
+RUNNER_IMAGES='github-runner:2.339.0 github-runner:2.339.0-dev github-runner:2.339.0-debian-trixie github-runner:2.339.0-debian-trixie-dev
+github-runner:2.339.1 github-runner:2.339.1-dev github-runner:2.339.1-debian-trixie github-runner:2.339.1-debian-trixie-dev'
+RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-2404-dev github-runner:latest-debian-trixie-base github-runner:latest-debian-trixie-dev"
+
+@test "run: a push that changes one container builds, tests and publishes all its versions, and its Windows images go to the matrix" {
+    local before
+    _setup_fleet
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.test \
+        GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.test
+    git init -q .
+    git add . && git commit -q -m one
+    before=$(git rev-parse HEAD)
+    echo '# changed' >> github-runner/Dockerfile.linux
+    git commit -q -a -m two
+    _play_run ".github |= (.event_name = \"push\" | .ref = \"refs/heads/main\" | .event.before = \"$before\" | .sha = \"$(git rev-parse HEAD)\")"
+    _assert_published "$RUNNER_IMAGES" "$RUNNER_TAGS"
+    [ "$(_logged matrix)" = 'github-runner:2.339.0-windows-ltsc2022 github-runner:2.339.0-windows-ltsc2022-dev github-runner:2.339.1-windows-ltsc2022 github-runner:2.339.1-windows-ltsc2022-dev' ]
+}
+
+@test "run: an older version of one container and the latest of another, and nothing else" {
+    _setup_fleet
+    _play_run '.inputs = {rebuild: "none", container_scopes: "{\"php\":{\"versions\":\"8.5.14-fpm-alpine\"},\"debian\":{}}"}'
+    _assert_published 'debian:trixie php:8.5.14-fpm-alpine' 'debian:trixie debian:latest php:8.5.14-fpm-alpine'
+}
+
+@test "run: a dry run plans the same images, and builds and writes nothing" {
+    _setup_fleet
+    _play_run '.inputs = {rebuild: "none", dry_run: true, container_scopes: "{\"php\":{\"versions\":\"8.5.14-fpm-alpine\"},\"debian\":{}}"}'
+    [ "$PLAYED" = ' detect-containers=success select-builds=success bake-plan=success bake-build-amd64=success bake-build-arm64=success bake-merge=success' ]
+    [ "$(_logged selected)" = 'debian:trixie php:8.5.14-fpm-alpine' ]
+    [ "$(_logged planned)" = 'debian:trixie php:8.5.14-fpm-alpine' ]
+    [ "$(grep -v '^selected\|^planned' "$FLEET/log")" = '' ]
+    # The merge says what it would write.
+    [ "$(grep 'DRY-RUN: docker buildx imagetools create' "$TEST_TEMP_DIR/play-log" | grep -o -- '-t ghcr[^ ]*' | paste -sd' ')" = \
+        '-t ghcr.io/me/debian:trixie -t ghcr.io/me/debian:latest -t ghcr.io/me/php:8.5.14-fpm-alpine' ]
+}
+
+@test "run: one older version of PostgreSQL is published alone, with the alias of its precise version" {
+    _setup_fleet
+    _play_run '.inputs = {rebuild: "none", container: "postgres", scope_versions: "17"}'
+    _assert_published 'postgres:17-alpine postgres:17-alpine-vector' \
+        'postgres:17-alpine postgres:17.9-alpine postgres:17-alpine-vector postgres:17.9-alpine-vector'
+}
+
+@test "run: the weekly rebuild publishes every Linux version once" {
+    _setup_fleet
+    _play_run '.inputs = {rebuild: "all", build_all_retained: "true", skip_extensions: "true", scope: "linux"}'
+    _assert_published "$RUNNER_IMAGES debian:trixie php:8.5.14-fpm-alpine php:8.6.1-fpm-alpine postgres:17-alpine postgres:17-alpine-vector
+        postgres:18-alpine postgres:18-alpine-vector wordpress:6.9.4-alpine wordpress:7.2.0-alpine" \
+        "$RUNNER_TAGS debian:trixie debian:latest php:8.5.14-fpm-alpine php:8.6.1-fpm-alpine php:latest postgres:17-alpine postgres:17.9-alpine
+        postgres:17-alpine-vector postgres:17.9-alpine-vector postgres:18-alpine postgres:latest postgres:18-alpine-vector
+        postgres:latest-vector wordpress:6.9.4-alpine wordpress:7.2.0-alpine wordpress:latest"
+    [ "$(_logged matrix)" = '' ]
+}
+
+@test "run: a container alone is built on the latest version of its base, which has no result and no tag" {
+    _setup_fleet
+    _play_run '.inputs = {rebuild: "none", container: "wordpress"}'
+    _assert_published wordpress:7.2.0-alpine 'wordpress:7.2.0-alpine wordpress:latest'
+    [ "$(_logged 'built amd64')" = 'php:8.6.1-fpm-alpine wordpress:7.2.0-alpine' ]
+    [ "$(_logged 'built arm64')" = 'php:8.6.1-fpm-alpine wordpress:7.2.0-alpine' ]
+}
+
+@test "run: a container and an older version of its base publish both, and not the latest base" {
+    _setup_fleet
+    _play_run '.inputs = {rebuild: "none", container_scopes: "{\"php\":{\"versions\":\"8.5.14-fpm-alpine\"},\"wordpress\":{}}"}'
+    _assert_published 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine' 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine wordpress:latest'
+}
+
+@test "run: one variant of one older version leaves out the other variant of its distribution" {
+    _setup_fleet
+    _play_run '.inputs = {rebuild: "none", container: "github-runner", scope_versions: "2.339.0", scope: "debian-trixie-base"}'
+    _assert_published github-runner:2.339.0-debian-trixie github-runner:2.339.0-debian-trixie
 }

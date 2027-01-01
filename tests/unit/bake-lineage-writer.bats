@@ -795,7 +795,7 @@ download_run_artifacts() {
     chmod +x "$TEST_TEMP_DIR/scripts/generate-bake-hcl.sh"
     fixture_cells=$(jq -cn '[range(0; 24) | {container:("fixture-" + tostring)}]')
 
-    run env BAKE_CONTAINERS=fixture BAKE_RETAINED_CONTAINERS= BAKE_FINAL_BUILDS='[]' \
+    run env BAKE_CONTAINERS=fixture CONTAINER_SCOPES='{}' BAKE_FINAL_BUILDS='[]' \
         FIXTURE_CELLS="$fixture_cells" \
         bash -c 'cd "$1" && bash -c "$2"' _ "$TEST_TEMP_DIR" "$compute_step"
     [ "$status" -eq 0 ]
@@ -803,7 +803,7 @@ download_run_artifacts() {
     [ "$(jq -r 'length' "$TEST_TEMP_DIR/bake-plan.json")" -eq 24 ]
     [[ "$output" == *'::notice::Bake lineage plan contains 24 cells'* ]]
 
-    run env BAKE_CONTAINERS=fixture BAKE_RETAINED_CONTAINERS= BAKE_FINAL_BUILDS='[]' \
+    run env BAKE_CONTAINERS=fixture CONTAINER_SCOPES='{}' BAKE_FINAL_BUILDS='[]' \
         FIXTURE_GENERATOR_MODE=fail FIXTURE_CELLS="$fixture_cells" \
         bash -c 'cd "$1" && bash -c "$2"' _ "$TEST_TEMP_DIR" "$compute_step"
     [ "$status" -ne 0 ]

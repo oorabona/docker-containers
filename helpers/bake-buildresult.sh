@@ -120,8 +120,7 @@ emit_bake_build_results() {
     # ::warning:: annotations that must surface in CI logs).
     #
     # When BAKE_GENERATE_ALL_RETAINED=true, pass --all-retained so the
-    # result set matches the built set (mirrors the RETAINED_FLAG decision
-    # in the bake build steps).
+    # result set matches the built set.
     # ------------------------------------------------------------------
     local cells_json
     local generator="${_BBR_SCRIPT_DIR}/../scripts/generate-bake-hcl.sh"
@@ -227,11 +226,11 @@ emit_bake_build_results() {
 
 # ---------------------------------------------------------------------------
 # bake_pushed_cells <file> — the lines of BAKE_PUSHED_CELLS_FILE as one JSON
-# array on one line. A cell of both plans is there once.
+# array on one line.
 # ---------------------------------------------------------------------------
 bake_pushed_cells() {
     [[ -f "$1" ]] || { echo '[]'; return 0; }
-    jq -cs 'unique_by([.container, .tag])' "$1"
+    jq -cs . "$1"
 }
 
 # ---------------------------------------------------------------------------

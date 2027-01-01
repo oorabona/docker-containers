@@ -109,7 +109,8 @@ Builds and pushes containers when triggered by upstream monitor or code changes.
 7. `cache-lineage` — Cache the `.build-lineage/` records, for the monitor of base images
 8. `update-dashboard` — Trigger dashboard regeneration
 
-Most images are built by the bake jobs instead of stages 5 and 6:
+Stages 5 and 6 are for the Windows images, and stage 5 builds every image of a pull request from a fork or with
+`run_tests`. In all other cases, the Linux images of every version are built by the bake jobs:
 1. `bake-plan` — Describe the images to build and read their external base images
 2. `bake-build-amd64`, `bake-build-arm64` — Build and push `<tag>-<arch>` to GHCR
 3. `test-images-amd64`, `test-images-arm64` — Start and test each pushed image on its architecture

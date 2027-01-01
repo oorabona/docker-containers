@@ -20,7 +20,7 @@ bats_require_minimum_version 1.5.0
 #   Hardcode include_all_retained=true → default mode emits retained versions (F4)
 #   --cells iterates full closure → dep container appears in merge publish-set (FIX D)
 #   --cells uses flavor instead of variant → github-runner cells share rolling alias (FIX F)
-#   bake_latest_only flag ignored → retained github-runner versions enter bake (security bug)
+#   Plan the latest github-runner version only → its older versions are not built
 #   Allow one internal dependency to use multiple resolved base refs → ambiguous graph emitted
 #   Remove the base-ref validator call from _build_bake_json → conflicting document is emitted
 
@@ -364,13 +364,13 @@ _make_timescaledb_lineage_root() {
 
 # "<container>:<image tag>" of each declared Linux variant, read from variants.yaml:
 # every version with --all-retained, otherwise the first one. All postgres majors are
-# current, and the runner declares bake_latest_only.
+# current.
 _declared_linux_targets() {
     local file container versions
     for file in "${PROJECT_ROOT}"/*/variants.yaml; do
         container=$(basename "$(dirname "$file")")
         versions=1
-        [[ "$container" == postgres || ( "${1:-}" == --all-retained && "$container" != github-runner ) ]] && versions=99
+        [[ "$container" == postgres || "${1:-}" == --all-retained ]] && versions=99
         yq -o=json '.' "$file" | jq -r --arg c "$container" --argjson n "$versions" \
             '(.build.base_suffix // "") as $base | .versions[:$n][] | .tag as $tag | (.variants // [{}])[]
              | select(.os != "windows") | "\($c):\($tag)\($base)\(.suffix // "")"'
@@ -412,13 +412,6 @@ _assert_fleet_receives_os_updates_date() {
         [ "$(jq '[.[] | select(.container == "postgres" or .container == "debian") | .container] | unique | length' <<< "$output")" -eq 2 ]
         [[ "$output" != *OS_UPDATES_DATE* ]]
     done
-}
-
-@test "a caller can set one build day for several documents" {
-    make_clock_before_utc_midnight
-    PATH="$TEST_TEMP_DIR/clock:$PATH" _BAKE_OS_UPDATES_DATE=2026-12-22 _run_generator debian
-    [ "$status" -eq 0 ]
-    [ "$(jq -c '[.target[].args.OS_UPDATES_DATE]' <<< "$output")" = '["2026-12-22"]' ]
 }
 
 # ---------------------------------------------------------------------------
@@ -1737,8 +1730,7 @@ _declared_target_ids() {
         '[.target | to_entries[] | select(.key | startswith("github_runner_") and test($t))] | length')
     [ "$latest_targets" -gt 0 ]
 
-    # bake_latest_only=true: github-runner is always latest-only regardless of --all-retained.
-    # Use terraform (no bake_latest_only) to verify F4 --all-retained expansion still works.
+    # --all-retained expands the versions.
     local tf_default_count
     tf_default_count=$(bash -c "
         source '${HELPERS_DIR}/variant-utils.sh'
@@ -1754,9 +1746,7 @@ _declared_target_ids() {
     [ "$tf_retained_count" -gt "$tf_default_count" ]
 }
 
-@test "F4 — --all-retained emits multiple versions for terraform (retained, no bake_latest_only)" {
-    # github-runner now has bake_latest_only=true so it is always latest-only.
-    # Use terraform (version_retention=3, no bake_latest_only) to verify --all-retained.
+@test "F4 — --all-retained emits multiple versions for terraform (retained)" {
     _run_generator --all-retained terraform
     [ "$status" -eq 0 ]
 
@@ -2112,80 +2102,40 @@ _declared_target_ids() {
 }
 
 # ---------------------------------------------------------------------------
-# bake_latest_only: github-runner must be latest-only even with --all-retained
-# bake_latest_only flag ignored → retained github-runner versions included
+# github-runner: each image is built from the archive of its own version, which the
+# Dockerfile takes from VERSION.
 # ---------------------------------------------------------------------------
-
-@test "bake_latest_only — github-runner --all-retained emits SAME count as without flag" {
-    # Arrange: capture latest-only cell count (stderr silenced — ::notice:: annotations ignored)
-    local latest_only_count
-    latest_only_count=$(bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --cells github-runner 2>/dev/null \
-        | jq '[.[] | select(.container == "github-runner")] | length')
-    [ -n "$latest_only_count" ]
-    [ "$latest_only_count" -gt 0 ]
-
-    # Act: --all-retained must produce the SAME count (flag forced off for github-runner)
-    local all_retained_count
-    all_retained_count=$(bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --cells --all-retained github-runner 2>/dev/null \
-        | jq '[.[] | select(.container == "github-runner")] | length')
-    [ -n "$all_retained_count" ]
-
-    # Assert: counts are identical — bake_latest_only overrides --all-retained
-    [ "$all_retained_count" -eq "$latest_only_count" ]
-}
-
-@test "bake_latest_only — github-runner bake mode --all-retained emits only latest version targets" {
-    # Capture the latest version tag
-    local latest_tag
-    latest_tag=$(bash -c "
-        source '${HELPERS_DIR}/variant-utils.sh'
-        source '${PROJECT_ROOT}/helpers/dependency-graph.sh'
-        list_build_matrix './github-runner' '' 'false' 2>/dev/null \
-            | jq -r 'first(.[] | select(.is_latest_version==true)) | .tag'
-    ")
-    [ -n "$latest_tag" ]
-
-    # With --all-retained the bake document must still have only latest version targets
-    # (stderr silenced — ::notice:: bake_latest_only annotation is expected but irrelevant)
-    local bake_out
-    bake_out=$(bash "${PROJECT_ROOT}/scripts/generate-bake-hcl.sh" --all-retained github-runner debian 2>/dev/null)
-    [ -n "$bake_out" ]
-
-    # All github-runner targets must belong to the latest version
-    local safe_tag="${latest_tag//[.\-\/]/_}"
-    local non_latest_targets
-    non_latest_targets=$(echo "$bake_out" | jq --arg t "$safe_tag" \
-        '[.target | to_entries[]
-         | select(.key | startswith("github_runner_"))
-         | select(.key | test($t) | not)] | length')
-    [ "$non_latest_targets" -eq 0 ]
-}
-
-@test "bake_latest_only — --all-retained terraform still expands (non-flagged container unaffected)" {
-    # terraform has version_retention=3 and no bake_latest_only flag
-    _run_generator terraform
+@test "the twelve images of github-runner each name the archive of their version" {
+    local repository="$TEST_TEMP_DIR/repository" version target
+    mkdir "$repository"
+    cp -r "${PROJECT_ROOT}"/{make,helpers,scripts,github-runner} "$repository/"
+    yq -i '.versions = [.versions[0] * {"tag": "2.339.1"}, .versions[0] * {"tag": "2.339.0"}, .versions[0] * {"tag": "2.338.2"}]' \
+        "$repository/github-runner/variants.yaml"
+    GITHUB_REPOSITORY_OWNER=oorabona run --separate-stderr bash "$repository/scripts/generate-bake-hcl.sh" --all-retained github-runner
+    echo "$stderr"
     [ "$status" -eq 0 ]
-    local default_count
-    default_count=$(echo "$output" | jq '[.target | to_entries[] | select(.key | startswith("terraform_"))] | length')
-
-    _run_generator --all-retained terraform
-    [ "$status" -eq 0 ]
-    local retained_count
-    retained_count=$(echo "$output" | jq '[.target | to_entries[] | select(.key | startswith("terraform_"))] | length')
-
-    # --all-retained must expand to MORE targets for terraform
-    [ "$retained_count" -gt "$default_count" ]
-}
-
-@test "bake_latest_only — ::notice:: emitted to stderr when flag overrides --all-retained" {
-    # The generator must emit a ::notice:: annotation when it overrides --all-retained
-    run bash -c "
-        export _DEPGRAPH_LINEAGE_DIR=/nonexistent
-        export GITHUB_ACTIONS=''
-        '${PROJECT_ROOT}/scripts/generate-bake-hcl.sh' --all-retained github-runner 2>&1 >/dev/null
-    "
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"github-runner"* ]] && [[ "$output" == *"bake_latest_only"* || "$output" == *"latest-only"* ]]
+    # What the Dockerfile of each target reads, with the VERSION that the target gives it.
+    # The bake turns $${ into ${.
+    jq -c '.target[] | select(.tags[0] | contains("/github-runner:"))' <<< "$output" | while read -r target; do
+        version=$(jq -r .args.VERSION <<< "$target")
+        echo "$(jq -r '.tags[0] | sub(".*:"; "") | rtrimstr("${ARCH_SUFFIX}")' <<< "$target") $(jq -r '."dockerfile-inline"' <<< "$target" \
+            | grep -o 'source=runner-[^,]*' | sed "s/[$][$]{VERSION}/$version/")"
+    done | sort > "$TEST_TEMP_DIR/archives"
+    cat "$TEST_TEMP_DIR/archives"
+    diff "$TEST_TEMP_DIR/archives" - <<'EOF'
+2.338.2 source=runner-2.338.2.tar.gz
+2.338.2-debian-trixie source=runner-2.338.2.tar.gz
+2.338.2-debian-trixie-dev source=runner-2.338.2.tar.gz
+2.338.2-dev source=runner-2.338.2.tar.gz
+2.339.0 source=runner-2.339.0.tar.gz
+2.339.0-debian-trixie source=runner-2.339.0.tar.gz
+2.339.0-debian-trixie-dev source=runner-2.339.0.tar.gz
+2.339.0-dev source=runner-2.339.0.tar.gz
+2.339.1 source=runner-2.339.1.tar.gz
+2.339.1-debian-trixie source=runner-2.339.1.tar.gz
+2.339.1-debian-trixie-dev source=runner-2.339.1.tar.gz
+2.339.1-dev source=runner-2.339.1.tar.gz
+EOF
 }
 
 # ---------------------------------------------------------------------------

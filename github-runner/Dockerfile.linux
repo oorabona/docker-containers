@@ -70,11 +70,12 @@ WORKDIR /home/runner/actions-runner
 ARG VERSION
 
 # Runner agent — pre-downloaded by prepare-build-context.sh into the build context
-# (avoids network issues inside BuildKit containers hitting GitHub CDN)
-COPY runner.tar.gz runner.tar.gz
-RUN tar xzf runner.tar.gz && \
-    rm runner.tar.gz && \
-    ./bin/installdependencies.sh
+# (avoids network issues inside BuildKit containers hitting GitHub CDN). It is
+# mounted, and the apt lists are deleted in the same step: no layer keeps them.
+RUN --mount=type=bind,source=runner-${VERSION}.tar.gz,target=/tmp/runner.tar.gz \
+    tar xzf /tmp/runner.tar.gz \
+    && ./bin/installdependencies.sh \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY entrypoint.sh /home/runner/entrypoint.sh
 RUN chmod +x /home/runner/entrypoint.sh
