@@ -333,10 +333,15 @@ trivy_summary_for_tag() {
 }
 
 # List the tags that the site shows for a container: those of the versions and
-# variants that the repository declares, and the current version.
+# variants that the repository declares, and the current version. Fails when the
+# declaration cannot be read.
 # Usage: container_site_tags <container_dir> <current_version or empty>
 container_site_tags() {
     local container_dir="$1" current_version="$2" version variant
+    if has_variants "$container_dir" && ! yq -e 'tag == "!!map"' "$container_dir/variants.yaml" >/dev/null 2>&1; then
+        log_error "$container_dir/variants.yaml cannot be read"
+        return 1
+    fi
     {
         if has_variants "$container_dir"; then
             if [[ "$(version_count "$container_dir")" -gt 0 ]]; then
@@ -1027,6 +1032,8 @@ generate_data() {
 
     # What GHCR serves is read into this directory, each tag once.
     PUBLISHED_DIR=$(mktemp -d "${TMPDIR:-/tmp}/published-images.XXXXXX")
+    # The indexes of package repositories serve every image of this generation.
+    export DEPENDENCY_FRESHNESS_DOWNLOAD_CACHE_DIR="$PUBLISHED_DIR/downloads"
     local image_history="$PUBLISHED_DIR/online-history.json" has_image_history=true history_status=0
     load_image_history "$image_history" || history_status=$?
     case "$history_status" in
@@ -1114,8 +1121,10 @@ generate_data() {
         if [[ "$never_published" != true ]]; then
             local readable_version=""
             [[ "$current_version_confirmed" != "true" ]] || readable_version="$current_version"
+            local declared_tags
             local -a site_tags=()
-            mapfile -t site_tags < <(container_site_tags "$container_dir" "$readable_version")
+            declared_tags=$(container_site_tags "$container_dir" "$readable_version") || return 1
+            [[ -z "$declared_tags" ]] || mapfile -t site_tags <<< "$declared_tags"
             if ! read_published_tags "$PUBLISHED_DIR" "$image_history" "$container" "${site_tags[@]}"; then
                 log_error "$container: what GHCR and GitHub hold for its tags could not be read; the site is not generated"
                 return 1
@@ -1337,12 +1346,25 @@ generate_data() {
         if has_variants "$container_dir"; then
             local variants_data
             variants_data=$(collect_variants_json "$container" "$container_dir" "$current_version") || return 1
-            container_json=$(printf '%s\n%s\n%s' "$container_json" "$container_fields" "$variants_data" | jq -s '
+            # Another tag can name the same image: that variant is the one shown.
+            local shown_variant shown_trivy
+            shown_variant=$(printf '%s\n%s' "$container_fields" "$variants_data" | jq -s --arg tag "$current_version" '
+                .[0].publication_observation.index_digest as $digest
+                | [.[1] | .versions[]?.variants[], .variants[]? | select(.published)] as $variants
+                | [($variants[] | select(.tag == $tag)),
+                   ($variants[] | select($digest != null and .publication_observation.index_digest == $digest))][0]
+                | if . == null then null else {tag, trivy_summary} end') || return 1
+            if [[ "$shown_variant" == null ]]; then
+                shown_trivy=$(trivy_summary_for_tag "$container" "$current_version")
+                shown_variant=$(jq '{tag: null, trivy_summary: .}' <<< "$shown_trivy") || return 1
+            fi
+            container_json=$(printf '%s\n%s\n%s\n%s' "$container_json" "$container_fields" "$variants_data" "$shown_variant" | jq -s '
                 .[0]
                 + (.[1] | {published, size_amd64: (.size_amd64 // ""), size_arm64: (.size_arm64 // ""),
                            publication_observation}
-                   + (if .multi_arch_platforms then {multi_arch_platforms} else {} end))
-                + .[2]')
+                   + with_entries(select(.key | IN("multi_arch_platforms", "attestation_id", "attestation_url"))))
+                + .[2]
+                + (.[3] | {trivy_summary} + (if .tag then {shown_variant_tag: .tag} else {} end))')
 
             # A declared variant that is not published needs attention.
             if [[ "$build_status" == "success" ]] && jq -e '

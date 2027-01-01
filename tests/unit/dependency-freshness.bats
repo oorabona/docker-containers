@@ -157,7 +157,8 @@ write_apk_index_tarball() {
     { "type": "updated", "name": "equal", "pkg_type": "pypi", "from": "4.5.5", "to": "4.5.6" },
     { "type": "updated", "name": "suffix", "pkg_type": "npm", "from": "1.2.2", "to": "1.2.3-beta.1" },
     { "type": "updated", "name": "apk-regressed", "pkg_type": "apk", "from": "2.9.0-r0", "to": "3.0.0-r0" },
-    { "type": "updated", "name": "unparseable", "pkg_type": "npm", "from": "older", "to": "release-candidate" }
+    { "type": "updated", "name": "unparseable", "pkg_type": "npm", "from": "older", "to": "release-candidate" },
+    { "type": "updated", "name": "advanced", "pkg_type": "gem", "from": "1.1.0", "to": "" }
   ]
 }
 JSON
@@ -198,7 +199,7 @@ JSON
     ' "$CHANGELOG" >/dev/null
     jq -e '
       .changes[]
-      | select(.name == "advanced")
+      | select(.name == "advanced" and .to != "")
       | .latest == "1.3.0"
         and .freshness == "update-available"
     ' "$CHANGELOG" >/dev/null
@@ -225,6 +226,12 @@ JSON
       | select(.name == "unparseable")
       | .latest == "2.0.0"
         and .freshness == "not-computed"
+    ' "$CHANGELOG" >/dev/null
+    # Without an installed version, nothing says that the latest one is newer.
+    jq -e '
+      .changes[]
+      | select(.to == "")
+      | (has("latest") or has("freshness")) | not
     ' "$CHANGELOG" >/dev/null
 }
 

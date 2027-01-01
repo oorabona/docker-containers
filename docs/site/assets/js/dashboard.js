@@ -68,6 +68,18 @@
       }
     }
 
+    // Show the pull command of a tag, or say that GHCR does not have it.
+    function showPullCommand(card, tag, published) {
+      var pullSection = card.querySelector('.pull-section');
+      if (!pullSection) return;
+      pullSection.dataset.tag = tag;
+      pullSection.dataset.published = published;
+      var input = pullSection.querySelector('.pull-input');
+      input.value = published ? 'docker pull ' + pullSection.dataset.ghcrBase + ':' + tag : '';
+      pullSection.querySelector('.pull-input-group').hidden = !published;
+      pullSection.querySelector('.pull-unpublished').hidden = published;
+    }
+
     // Set global registry for all containers
     function setGlobalRegistry(registry, save) {
       if (save === undefined) save = true;
@@ -88,17 +100,9 @@
       document.querySelectorAll('.container-card').forEach(function(card) {
         var pullSection = card.querySelector('.pull-section');
         if (pullSection) {
-          var ghcrBase = pullSection.dataset.ghcrBase;
-          var defaultTag = pullSection.dataset.defaultTag;
-          var selectedVariant = card.querySelector('.variant-tag.selected');
-          var tag = selectedVariant ? selectedVariant.dataset.tag : defaultTag;
-          var baseUrl = ghcrBase;
-          var imageUrl = baseUrl + ':' + tag;
-          var containerName = card.dataset.container;
-          var input = document.getElementById('pull-' + containerName);
-          if (input) {
-            input.value = 'docker pull ' + imageUrl;
-          }
+          // The address of the container, until a variant is chosen.
+          showPullCommand(card, pullSection.dataset.tag || pullSection.dataset.defaultTag,
+            pullSection.dataset.published !== 'false');
         }
       });
 
@@ -263,14 +267,7 @@
         }
       }
 
-      var pullSection = card.querySelector('.pull-section');
-      var ghcrBase = pullSection ? pullSection.dataset.ghcrBase : '';
-      var baseUrl = ghcrBase;
-      var imageUrl = baseUrl + ':' + tag;
-
-      var containerName = card.dataset.container;
-      var input = document.getElementById('pull-' + containerName);
-      if (input) input.value = 'docker pull ' + imageUrl;
+      showPullCommand(card, tag, element.dataset.published === 'true');
 
       var sizeAmd64El = card.querySelector('[data-meta="size-amd64"]');
       var sizeArm64El = card.querySelector('[data-meta="size-arm64"]');

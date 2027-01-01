@@ -91,8 +91,9 @@ _ghcr_read_tag() {
     return "$status"
 }
 
-# Print an object that the index names. One that the registry does not give is
-# an error, since the index says that it exists.
+# Print an object that the index names, checked against its digest: the copy kept
+# on this machine, or what the registry gives. Having neither is an error, since
+# the index says that the object exists.
 # Usage: _ghcr_read_object <owner/image> manifests|blobs <sha256:digest>
 _ghcr_read_object() {
     local repository="$1" kind="$2" digest="$3" attempt token
@@ -305,14 +306,20 @@ load_image_history() {
 # Write the changes between two package lists, with the marks about newer
 # versions, which ask the package repositories of the image.
 _compute_image_changes() {
-    local new="$1" old="$2" output="$3" image_ref="$4" platform="$5" had_image=true
+    local new="$1" old="$2" output="$3" image_ref="$4" platform="$5"
     rm -f -- "$output"
     compare_sboms "$new" "$old" "$output" >&2 || return 1
-    docker image inspect "$image_ref" >/dev/null 2>&1 || had_image=false
-    enrich_changelog "$output" "$image_ref" "$platform" >&2 \
-        || echo "::warning::The marks about newer versions are missing for $image_ref" >&2
-    # One generation can compare every image of the site: keep none on the disk.
-    [[ "$had_image" == true ]] || docker image rm "$image_ref" >/dev/null 2>&1 || true
+    # Two tags can name the same image: one reader at a time pulls and removes it.
+    (
+        flock 9 || exit 1
+        had_image=true
+        docker image inspect "$image_ref" >/dev/null 2>&1 || had_image=false
+        enrich_changelog "$output" "$image_ref" "$platform" >&2 \
+            || echo "::warning::The marks about newer versions are missing for $image_ref" >&2
+        # One generation can compare every image of the site, so an image that was
+        # not there is removed, when Docker accepts it.
+        [[ "$had_image" == true ]] || docker image rm "$image_ref" >/dev/null 2>&1 || true
+    ) 9> "$IMAGE_LOCKS_DIR/${image_ref##*:}"
 }
 
 # Bring the history of a tag up to date with the image just read, in
@@ -355,10 +362,13 @@ _update_image_history() {
 # Fails when one of them could not be read.
 # Usage: read_published_tags <directory> <history_file> <container> <tag>...
 read_published_tags() {
-    local root="$1" history="$2" container="$3" tag running=0 failed=0
+    local root="$1" history="$2" container="$3" tag reader failed=0
+    local -a readers=()
     shift 3
     # Settled here: the readers run in subshells.
     _ghcr_ensure_cachedir
+    local IMAGE_LOCKS_DIR="$root/$container"
+    mkdir -p "$IMAGE_LOCKS_DIR" || return 1
     for tag in "$@"; do
         if [[ ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
             log_error "$container: '$tag' is not a tag"
@@ -371,15 +381,15 @@ read_published_tags() {
             _read_published_image "$container" "$tag" "$root/$container/$tag" \
                 && _update_image_history "$container" "$tag" "$root/$container/$tag" "$history"
         ) &
-        running=$((running + 1))
-        if (( running >= PUBLISHED_PARALLEL_READS )); then
-            wait -n || failed=1
-            running=$((running - 1))
+        readers+=("$!")
+        # Each one is waited for by its number: its status is kept when it has ended.
+        if (( ${#readers[@]} >= PUBLISHED_PARALLEL_READS )); then
+            wait "${readers[0]}" || failed=1
+            readers=("${readers[@]:1}")
         fi
     done
-    while (( running > 0 )); do
-        wait -n || failed=1
-        running=$((running - 1))
+    for reader in "${readers[@]}"; do
+        wait "$reader" || failed=1
     done
     return "$failed"
 }
@@ -436,11 +446,16 @@ published_fields() {
 # tags read in this generation.
 # Usage: write_image_history <directory> <history_file> <output_file>
 write_image_history() {
-    local root="$1" history="$2" output="$3" rows key
+    local root="$1" history="$2" output="$3" list rows key
+    list=$(find "$root" -mindepth 3 -maxdepth 3 -name rows.json) || {
+        log_error "The rows read in this generation cannot be listed"
+        return 1
+    }
     while IFS= read -r rows; do
+        [[ -n "$rows" ]] || continue
         key="${rows%/rows.json}"
         key="${key#"$root"/}"
         jq -c --arg key "${key/\//:}" 'if length > 0 then {($key): .} else {} end' "$rows" || return 1
-    done < <(find "$root" -mindepth 3 -maxdepth 3 -name rows.json | sort) > "$root/updates.json"
+    done < <(sort <<< "$list") > "$root/updates.json"
     jq -c --slurpfile updates "$root/updates.json" '.tags += ($updates | add // {})' "$history" > "$output"
 }

@@ -3,8 +3,15 @@
 #   $SERVICES/accepted/<hex>  what `gh attestation verify --format json` prints
 #   $SERVICES/listed/<hex>    the documents that GitHub lists, accepted by the command or not
 #   $SERVICES/broken/gh-<hex> silent or truncated
-#   $SERVICES/broken/list-<hex> the list alone is cut short, with exit status 0
+#   $SERVICES/broken/list-<hex> the list alone is cut short, with exit status 0; with
+#                             "next-page" inside, its second page is a 404
 echo "$*" >> "$SERVICES/gh-requests"
+# The body of an error goes to the standard output, whatever --jq says.
+not_found() {
+    printf '{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}'
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1
+}
 case "$1 $2" in
     "attestation verify")
         hex="${3##*sha256:}"
@@ -20,11 +27,14 @@ case "$1 $2" in
     "api --paginate")
         hex="${3##*sha256:}"; hex="${hex%%\?*}"
         [[ ! -e "$SERVICES/broken/gh-$hex" ]] || { echo "error connecting to api.github.com" >&2; exit 1; }
-        [[ ! -e "$SERVICES/broken/list-$hex" ]] || { printf '{"7000"'; exit 0; }
         [[ "$4" == "--jq" ]] || { echo "the answer is not filtered" >&2; exit 1; }
+        if [[ "$(cat "$SERVICES/broken/list-$hex" 2>/dev/null)" == next-page ]]; then
+            jq -c '{attestations: .}' "$SERVICES/listed/$hex" | jq -c "$5"
+            not_found
+        fi
+        [[ ! -e "$SERVICES/broken/list-$hex" ]] || { printf '{"signature-1"'; exit 0; }
         [[ ! -e "$SERVICES/listed/$hex" ]] || { jq -c '{attestations: .}' "$SERVICES/listed/$hex" | jq -c "$5"; exit; }
-        echo "gh: Not Found (HTTP 404)" >&2
-        exit 1
+        not_found
         ;;
 esac
 exit 1

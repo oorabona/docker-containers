@@ -516,6 +516,32 @@ JSON
         ([.changes[].type] | sort) == ["added", "removed"]' "$changelog" >/dev/null
 }
 
+@test "compare_sboms compares by name a package that gains or loses its version" {
+    local old_sbom="$TEST_TEMP_DIR/old.sbom.json"
+    local new_sbom="$TEST_TEMP_DIR/new.sbom.json"
+    local changelog="$TEST_TEMP_DIR/result.changelog.json"
+    local versioned='{"name":"a","versionInfo":"1","externalRefs":[{"referenceCategory":"PACKAGE-MANAGER","referenceType":"purl","referenceLocator":"pkg:npm/a@1"}]}'
+    local other='{"name":"a","versionInfo":"1","externalRefs":[{"referenceCategory":"PACKAGE-MANAGER","referenceType":"purl","referenceLocator":"pkg:pypi/a@1"}]}'
+    local unversioned='{"name":"a"}'
+
+    write_packages_sbom "$old_sbom" "[$versioned]"
+    write_packages_sbom "$new_sbom" "[$unversioned]"
+    run bash -c 'source "$1"; compare_sboms "$2" "$3" "$4"' _ "$SBOM_UTILS" "$new_sbom" "$old_sbom" "$changelog"
+    [ "$status" -eq 0 ] || return 1
+    "$SYSTEM_JQ" -e '.summary == {added: 0, removed: 0, updated: 1} and
+        .changes == [{type: "updated", name: "a", pkg_type: "npm", from: "1", to: ""}]' "$changelog" >/dev/null || return 1
+
+    run bash -c 'source "$1"; compare_sboms "$2" "$3" "$4"' _ "$SBOM_UTILS" "$old_sbom" "$new_sbom" "$changelog"
+    [ "$status" -eq 0 ] || return 1
+    "$SYSTEM_JQ" -e '.changes == [{type: "updated", name: "a", pkg_type: "npm", from: "", to: "1"}]' "$changelog" >/dev/null || return 1
+
+    # The name does not say which of the two packages lost its version.
+    write_packages_sbom "$old_sbom" "[$versioned, $other]"
+    run bash -c 'source "$1"; compare_sboms "$2" "$3" "$4"' _ "$SBOM_UTILS" "$new_sbom" "$old_sbom" "$changelog"
+    [ "$status" -eq 0 ] || return 1
+    "$SYSTEM_JQ" -e '.summary == {added: 1, removed: 2, updated: 0}' "$changelog" >/dev/null
+}
+
 @test "compare_sboms returns 3 only for malformed old SBOMs" {
     local new_sbom="$TEST_TEMP_DIR/new.sbom.json"
     local old_sbom="$TEST_TEMP_DIR/old.sbom.json"

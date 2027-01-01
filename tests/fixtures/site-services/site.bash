@@ -107,13 +107,14 @@ list_document() {
     local listed='[]'
     [[ ! -f "$SERVICES/listed/$1" ]] || listed=$(< "$SERVICES/listed/$1")
     jq -c --arg id "$2" --arg image "$1" '[{bundle_url: "https://storage.example/attestations/1/\($id).json.sn?sig=SECRET",
-        bundle: {verificationMaterial: {tlogEntries: [{logIndex: "7000\($id)"}]},
-            dsseEnvelope: {payload: ({predicate: {SPDXID: "SPDXRef-DOCUMENT", documentDescribes: ["SPDXRef-image"],
+        bundle: {verificationMaterial: {tlogEntries: [{logIndex: "7000"}]},
+            dsseEnvelope: {signatures: [{sig: "signature-\($id)"}], payload: ({predicate: {SPDXID: "SPDXRef-DOCUMENT", documentDescribes: ["SPDXRef-image"],
                 packages: [{SPDXID: "SPDXRef-image", checksums: [{algorithm: "SHA256", checksumValue: $image}]},
                            {SPDXID: "SPDXRef-0", name: "listed-only"}]}} | tojson | @base64)}}}] + .' \
         <<< "$listed" > "$SERVICES/listed/$1"
 }
 
+# A signature is known by its own bytes: two public logs can give the same number.
 # sign <image> <attestation number> <date> <image described> [package@version[@type]]...
 # The documents of an image are listed in the order of the calls.
 sign() {
@@ -121,7 +122,8 @@ sign() {
     shift 4
     [[ -f "$SERVICES/accepted/$image" ]] || echo '[]' > "$SERVICES/accepted/$image"
     jq -c --arg id "$id" --arg date "$date" --arg described "$described" '. + [{
-        attestation: {bundle_url: "", bundle: {verificationMaterial: {tlogEntries: [{logIndex: "7000\($id)"}]}}},
+        attestation: {bundle_url: "", bundle: {verificationMaterial: {tlogEntries: [{logIndex: "7000"}]},
+            dsseEnvelope: {signatures: [{sig: "signature-\($id)"}]}}},
         verificationResult: {verifiedTimestamps: [{timestamp: $date}], statement: {predicate: {
             SPDXID: "SPDXRef-DOCUMENT",
             relationships: [{spdxElementId: "SPDXRef-DOCUMENT", relationshipType: "DESCRIBES", relatedSpdxElement: "SPDXRef-image"}],

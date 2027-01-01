@@ -648,6 +648,24 @@ compare_sboms() (
                     .added += ($new_surplus | map({type: "added", name, pkg_type, version}))
                 end
             ) |
+        # A package that gains or loses its version has another identity on each
+        # side: it is compared by its name, when the name says which one it is.
+        reduce ((.removed + .added) | group_by(.name)[]) as $named (.;
+            [$named[] | select(.type == "removed")] as $old |
+            [$named[] | select(.type == "added")] as $new |
+            if ($old | length) == 1 and ($new | length) == 1 and
+               (($old[0].version == "") != ($new[0].version == "")) and
+               ($old[0].pkg_type == $new[0].pkg_type or any($old[0], $new[0]; .pkg_type == "other")) then
+                .removed -= $old | .added -= $new |
+                .updated += [{
+                    type: "updated",
+                    name: $named[0].name,
+                    pkg_type: (if $new[0].pkg_type == "other" then $old[0].pkg_type else $new[0].pkg_type end),
+                    from: $old[0].version,
+                    to: $new[0].version
+                }]
+            else . end
+        ) |
         .added as $added |
         .removed as $removed |
         .updated as $updated |
@@ -815,7 +833,7 @@ enrich_changelog() (
             | select(.type == "updated" or .type == "added")
             | select(.pkg_type != null and .name != null)
             | {pkg_type, name, installed: (.to // .version // null)}
-            | select(.installed != null)
+            | select((.installed // "") != "")
         ]
     ' "$changelog_file"); then
         log_error "Failed to read changelog changes: $changelog_file"

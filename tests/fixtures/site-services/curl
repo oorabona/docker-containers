@@ -4,6 +4,7 @@
 #                                      the last line answers every later read
 #   $SERVICES/objects/<hex>            a manifest, a configuration or a record
 #   $SERVICES/history                  the image history online; absent is a 404
+#   $SERVICES/APKINDEX.tar.gz          the index of every Alpine repository
 #   $SERVICES/refused/<container>      GHCR refuses the repository; with "unknown"
 #                                      inside, it gives a token and then a 404
 #   $SERVICES/broken/<name>            what goes wrong for a tag, a digest or the
@@ -77,6 +78,10 @@ case "$url" in
         [[ "$(cat "$SERVICES/broken/history" 2>/dev/null)" != silent ]] || exit 28
         [[ -f "$SERVICES/history" ]] || { echo '<html>404</html>' > "$SERVICES/page.$$"; answer 404 "$SERVICES/page.$$"; }
         answer 200 "$SERVICES/history"
+        ;;
+    https://dl-cdn.alpinelinux.org/*)
+        [[ -f "$SERVICES/APKINDEX.tar.gz" ]] || exit 28
+        answer 200 "$SERVICES/APKINDEX.tar.gz"
         ;;
     https://hub.docker.com/*)
         printf '{}' > "$SERVICES/hub.$$"

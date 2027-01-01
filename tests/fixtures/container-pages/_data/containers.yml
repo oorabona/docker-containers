@@ -1,6 +1,21 @@
 - name: fixture-dashboard-invalid-security-evidence
   current_version: bogus-dashboard-alpine
-  current_version_confirmed: false
+  github_username: oorabona
+  current_version_confirmed: true
+  ghcr_image: ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine
+  shown_variant_tag: bogus-dashboard-alpine
+  attestation_id: "42"
+  attestation_url: https://github.com/oorabona/docker-containers/attestations/42
+  multi_arch_platforms: [amd64]
+  trivy_summary:
+    display_source: bogus
+    as_of: "2026-09-10"
+    counts:
+      critical: 9
+      high: 8
+      medium: 7
+      low: 6
+      info: 5
   has_variants: true
   pull_count_formatted: "328.7K"
   ghcr_downloads_formatted: "434.3K"
@@ -9,8 +24,17 @@
     - tag: bogus-dashboard
       base_tag: bogus-dashboard
       variants:
+        - name: absent
+          tag: bogus-dashboard-absent
+          published: false
+          attestation_id: "41"
+          attestation_url: https://github.com/oorabona/docker-containers/attestations/41
+          multi_arch_platforms: [amd64, arm64]
+          trivy_summary:
+            display_source: unavailable
         - name: alpine
           tag: bogus-dashboard-alpine
+          published: true
           size_amd64: 2.0MB
           trivy_summary:
             display_source: bogus

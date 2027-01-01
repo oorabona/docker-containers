@@ -439,6 +439,126 @@ dashboard_trivy_label=$(python3 "${EXTRACTOR}" attribute aria-label --class trus
 [[ ${dashboard_trivy_label} == 'Security evidence is not recorded for this image' ]] \
   || fail "dashboard Trivy badge does not say security evidence is not recorded; found ${dashboard_trivy_label}"
 
+# Before a variant is chosen, the card is about the image of the current version,
+# and its first variant is another image.
+card_attribute() { # <attribute> <class>
+  python3 "${EXTRACTOR}" attribute "$1" --class "$2" "${DASHBOARD_PAGE}" \
+    || fail "could not read $1 of $2 on the card"
+}
+[[ $(card_attribute href trust-badge--sbom) == https://github.com/oorabona/docker-containers/attestations/42 ]] \
+  || fail 'the SBOM badge of the card is not that of the current version'
+[[ $(card_attribute aria-label trust-badge--multi-arch) == 'Multi-arch manifest for fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine: amd64' ]] \
+  || fail 'the platforms of the card are not those of the current version'
+[[ $(card_attribute value pull-input) == 'docker pull ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine' ]] \
+  || fail 'the pull command of the card is not that of the current version'
+[[ $(card_attribute data-default-tag pull-section) == bogus-dashboard-alpine ]] \
+  || fail 'the script of the card starts from another tag'
+[[ $(card_attribute data-tag selected) == bogus-dashboard-alpine && $(card_attribute aria-pressed selected) == true ]] \
+  || fail 'the variant selected on the card is not that of the current version'
+
+# The script of the page, on the card as it is rendered: a variant that is not
+# published gives no command, and a published one gives its own.
+card_json=$(mktemp)
+trap 'rm -f -- "${card_json}"' EXIT
+python3 - "${DASHBOARD_PAGE}" > "${card_json}" <<'PY' || fail 'could not read the rendered card'
+import json
+import sys
+
+import html5lib
+
+page = html5lib.parse(open(sys.argv[1], "rb"), namespaceHTMLElements=False)
+card = next(e for e in page.iter("details") if "container-card" in e.get("class", "").split())
+
+
+def node(element):
+    return {"attributes": dict(element.attrib), "children": [node(c) for c in element if isinstance(c.tag, str)]}
+
+
+json.dump(node(card), sys.stdout)
+PY
+node - "${SITE_DIR}/assets/js/dashboard.js" "${card_json}" <<'NODE' || fail 'the card gives a wrong command when a variant is chosen'
+const assert = require('assert');
+const fs = require('fs');
+
+class Element {
+  constructor(tree, parent) {
+    this.attributes = tree.attributes;
+    this.parent = parent;
+    this.children = tree.children.map((child) => new Element(child, this));
+    this.hidden = 'hidden' in tree.attributes;
+    this.value = tree.attributes.value;
+    this.style = {};
+    this.listeners = {};
+    this.dataset = {};
+    for (const [name, value] of Object.entries(tree.attributes)) {
+      if (name.startsWith('data-')) {
+        this.dataset[name.slice(5).replace(/-(.)/g, (_, letter) => letter.toUpperCase())] = value;
+      }
+    }
+    const classes = new Set((tree.attributes.class || '').split(/\s+/));
+    this.classList = {
+      contains: (name) => classes.has(name),
+      add: (...names) => names.forEach((name) => classes.add(name)),
+      remove: (...names) => names.forEach((name) => classes.delete(name)),
+      toggle: (name, on) => (on ? classes.add(name) : classes.delete(name))
+    };
+  }
+  // One compound of classes and attributes, which is all that the script asks.
+  matches(selector) {
+    return selector.split(',').some((part) => {
+      const names = part.match(/\.[\w-]+/g) || [];
+      const asked = [...part.matchAll(/\[([\w-]+)(?:\^?="([^"]*)")?\]/g)];
+      return (names.length || asked.length)
+        && names.every((name) => this.classList.contains(name.slice(1)))
+        && asked.every(([, name, value]) => name in this.attributes
+          && (value === undefined || this.attributes[name].startsWith(value)));
+    });
+  }
+  querySelectorAll(selector) {
+    return this.children.flatMap((child) =>
+      [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  closest(selector) { return this.matches(selector) ? this : this.parent && this.parent.closest(selector); }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  removeAttribute(name) { delete this.attributes[name]; }
+  addEventListener(name, listener) { this.listeners[name] = listener; }
+  appendChild() {}
+  dispatchEvent() {}
+}
+
+const page = new Element({ attributes: {}, children: [JSON.parse(fs.readFileSync(process.argv[3], 'utf8'))] }, null);
+const listeners = {};
+page.addEventListener = (name, listener) => { (listeners[name] ||= []).push(listener); };
+page.getElementById = (id) => page.querySelector('[id="' + id + '"]');
+page.createElement = () => new Element({ attributes: {}, children: [] }, null);
+global.document = page;
+global.localStorage = { getItem: () => null, setItem() {} };
+global.CustomEvent = class {};
+(0, eval)(fs.readFileSync(process.argv[2], 'utf8'));
+(listeners.DOMContentLoaded || []).forEach((listener) => listener({}));
+
+const image = 'docker pull ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:';
+const input = page.querySelector('.pull-input');
+const command = page.querySelector('.pull-input-group');
+const message = page.querySelector('.pull-unpublished');
+function choose(tag) {
+  const variant = page.querySelectorAll('.variant-tag').find((element) => element.dataset.tag === tag);
+  const listener = variant.listeners.click || ((event) => listeners.click.forEach((each) => each(event)));
+  listener.call(variant, { target: variant, preventDefault() {}, stopPropagation() {} });
+  assert(variant.classList.contains('selected'), tag);
+}
+function expectCommand(tag) {
+  assert.deepStrictEqual([input.value, command.hidden, message.hidden], [image + tag, false, true]);
+}
+expectCommand('bogus-dashboard-alpine');
+choose('bogus-dashboard-absent');
+assert.deepStrictEqual([input.value, command.hidden, message.hidden], ['', true, false]);
+choose('bogus-dashboard-alpine');
+expectCommand('bogus-dashboard-alpine');
+NODE
+
 dashboard_text=$(python3 "${EXTRACTOR}" text "${DASHBOARD_PAGE}") \
   || fail 'could not extract dashboard text'
 [[ ${dashboard_text} == *'Hub 328.7K · GHCR 434.3K '* ]] \

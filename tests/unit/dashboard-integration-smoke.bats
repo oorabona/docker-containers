@@ -596,6 +596,35 @@ ALPHA='.versions[0].variants[0]'
         = '[["base","3.0-alpine","amd64"],["full","3.0-alpine-full","arm64"]]' ]
 }
 
+@test "site: the container gives the evidence of its current version, not of the first variant" {
+    site_setup
+    site_container delta 3.1-alpine 'versions:' '  - tag: "3"' '    variants:' '      - name: base' '        suffix: "-base"' '      - name: main' '        suffix: "-alpine"'
+    jq -n '{Tags: ["3.1-alpine"]}' > "$SERVICES/versions/delta"
+    local first current index
+    first=$(put_image 2026-12-01T10:00:00Z linux arm64)
+    current=$(put_image 2026-12-02T10:00:00Z)
+    index=$(put_index "linux/amd64=$current")
+    serve delta 3-base "$(put_index "linux/arm64=$first")"
+    serve delta 3-alpine "$index"
+    serve delta 3.1-alpine "$index"
+    sign "$current" 21 2026-12-02T11:00:00Z "$current" musl@1.0@apk
+
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(site_value delta .attestation_id)" = 21 ]
+    [ "$(site_value delta '.multi_arch_platforms | tojson')" = '["amd64"]' ]
+    [ "$(site_value delta .trivy_summary.display_source)" = unavailable ]
+    # Another declared tag names the same image: it is the variant selected.
+    [ "$(site_value delta .shown_variant_tag)" = 3-alpine ]
+
+    # No declared tag names it.
+    serve delta 3-alpine "$(put_index "linux/amd64=$(put_image 2026-12-03T10:00:00Z)")"
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(site_value delta .shown_variant_tag)" = null ]
+    [ "$(site_value delta .attestation_id)" = 21 ]
+}
+
 @test "site: a declared tag that GHCR does not have is not published, and has no details" {
     site_setup
     site_container alpha 1.0 'versions:' '  - tag: "1.0"' '  - tag: "0.9"'
@@ -675,6 +704,63 @@ assert_red() { # <text that the log must hold>
     rm "$SERVICES/listed/$image"
     list_document "$image" 12
     assert_red "alpha:1.0"
+}
+
+@test "site: a listed document without a usable address, or with an unread page, is not an absence" {
+    site_alpha
+    local image address
+    image=$(put_image 2026-12-01T10:00:00Z)
+    serve alpha 1.0 "$(put_index "linux/amd64=$image")"
+    for address in 'del(.[0].bundle_url)' '.[0].bundle_url = null' '.[0].bundle_url = "https://storage.example/other"'; do
+        rm -f "$SERVICES/listed/$image"
+        list_document "$image" 12
+        jq -c "$address" "$SERVICES/listed/$image" > "$SERVICES/changed"
+        mv "$SERVICES/changed" "$SERVICES/listed/$image"
+        assert_red "alpha:1.0" || { echo "$address"; return 1; }
+    done
+
+    # The second page is a 404, after a page that gave a document.
+    rm "$SERVICES/listed/$image"
+    list_document "$image" 12
+    echo next-page > "$SERVICES/broken/list-$image"
+    assert_red "alpha:1.0"
+}
+
+@test "site: variants that cannot be read are red, and no tag disappears" {
+    site_alpha
+    serve alpha 1.0 "$(put_index "linux/amd64=$(put_image 2026-12-01T10:00:00Z)")"
+    run site_generate
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(site_value alpha "$ALPHA.tag")" = 1.0 ]
+    rm "$SITE/docs/site/image-history.json"
+
+    printf 'versions: [\n' > "$SITE/alpha/variants.yaml"
+    assert_red "alpha/variants.yaml"
+}
+
+# read_tags <tag>...: what read_published_tags answers under bash -c, when every
+# reader ends before it is waited for. The reader of the tag "bad" fails.
+read_tags() {
+    bash -c 'cd "$1" && source helpers/published-image.sh && shift
+        _ghcr_ensure_cachedir() { :; }
+        _update_image_history() { :; }
+        _read_published_image() { [[ "$2" != bad ]]; }
+        mkdir() { command mkdir "$@" && sleep 0.2; }
+        read_published_tags "$TEST_TEMP_DIR/read" /dev/null alpha "$@"' _ "$PROJECT_ROOT" "$@"
+}
+
+@test "site: a reader that has ended keeps its status" {
+    run read_tags 1.0 1.1 1.2
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    run read_tags bad 1.1 1.2
+    [ "$status" -eq 1 ]
+    run read_tags 1.0 1.1 bad
+    [ "$status" -eq 1 ]
+    # More tags than readers at a time
+    run read_tags 1 2 3 4 5 6 7 8 9 10
+    [ "$status" -eq 0 ]
+    run read_tags bad 2 3 4 5 6 7 8 9 10
+    [ "$status" -eq 1 ]
 }
 
 @test "site: a short failure is read again" {
@@ -818,6 +904,42 @@ changes_of() { # <row>
     generate_and_deploy
     [ "$(site_value alpha "$ALPHA.attestation_id")" = 9 ]
     [ "$(changes_of 0)" = "+3 -2 ~1" ]
+}
+
+@test "history: rows that cannot be listed are an error" {
+    [ "$EUID" -ne 0 ] || skip "root reads every directory"
+    mkdir -p "$TEST_TEMP_DIR/read/alpha/1.0" "$TEST_TEMP_DIR/read/beta/1.0"
+    echo '[]' | tee "$TEST_TEMP_DIR/read/alpha/1.0/rows.json" > "$TEST_TEMP_DIR/read/beta/1.0/rows.json"
+    echo '{"format":1,"tags":{}}' > "$TEST_TEMP_DIR/online.json"
+    chmod 000 "$TEST_TEMP_DIR/read/beta"
+    run bash -c 'cd "$1" && source helpers/published-image.sh && write_image_history "$2/read" "$2/online.json" "$2/new.json"' \
+        _ "$PROJECT_ROOT" "$TEST_TEMP_DIR"
+    chmod 700 "$TEST_TEMP_DIR/read/beta"
+    [ "$status" -ne 0 ]
+    [ ! -e "$TEST_TEMP_DIR/new.json" ]
+}
+
+@test "history: the marks of two tags of one image ask each thing once at a time" {
+    site_setup
+    site_container alpha 1.0 'versions:' '  - tag: "1.0"' '  - tag: "1"'
+    local number image
+    echo 'https://dl-cdn.alpinelinux.org/alpine/v3.21/main' > "$SERVICES/repositories"
+    printf 'P:musl\nV:1.2\n\n' > "$TEST_TEMP_DIR/APKINDEX"
+    tar -czf "$SERVICES/APKINDEX.tar.gz" -C "$TEST_TEMP_DIR" APKINDEX
+    for number in 1 2; do
+        image=$(next_image "$number" "musl@1.$((number - 1))@apk")
+        cp "$SERVICES/tags/alpha/1.0" "$SERVICES/tags/alpha/1"
+        generate_and_deploy
+    done
+
+    [ "$(site_value alpha '[.versions[].variants[0].changelog.changes[0] | [.to, .latest, .freshness]] | tojson')" \
+        = '[["1.1","1.2","update-available"],["1.1","1.2","update-available"]]' ]
+    # One tag does not remove the image that the other one reads.
+    run grep -oE "^(create|cp|image rm)" "$SERVICES/docker-requests"
+    [ "$output" = "$(printf '%s\n' create cp "image rm" create cp "image rm")" ]
+    grep -qx "image rm ghcr.io/oorabona/alpha@$image" "$SERVICES/docker-requests"
+    # The index of the package repository is downloaded once for the site.
+    [ "$(grep -c "^https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/APKINDEX.tar.gz$" "$SERVICES/requests")" -eq 1 ]
 }
 
 @test "history: a change of the arm64 image alone adds no row" {

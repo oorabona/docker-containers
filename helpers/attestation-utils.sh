@@ -30,19 +30,21 @@ image_verify_command() {
 }
 
 # Print the documents that GitHub lists for this image: a JSON object that gives,
-# for the entry of each signature in the public log, the number of the document on
-# GitHub. It is empty when GitHub says that it has none.
+# for each signature, the number of the document on GitHub, or null when the
+# answer does not say it. It is empty only when GitHub says that it has none.
 _listed_signed_sboms() {
     local digest="$1" answer error_file status=1
     error_file=$(mktemp) || return 1
     if answer=$(timeout 60 gh api --paginate \
         "repos/${ATTESTATION_UTILS_OWNER_REPO}/attestations/${digest}?per_page=100&predicate_type=$(jq -rn --arg type "$SIGNED_SBOM_PREDICATE_TYPE" '$type | @uri')" \
-        --jq '.attestations[] | {(.bundle.verificationMaterial.tlogEntries[0].logIndex // "unknown"):
-              (.bundle_url | strings | capture("/(?<id>[0-9]+)\\.json") | .id)}' \
+        --jq '.attestations[] | {(.bundle.dsseEnvelope.signatures[0].sig // "unknown"):
+              ((.bundle_url | strings | capture("/(?<id>[0-9]+)\\.json") | .id) // null)}' \
         2> "$error_file") && answer=$(jq -sce 'add // {}' <<< "$answer"); then
         printf '%s\n' "$answer"
         status=0
-    elif grep -q 'HTTP 404' "$error_file"; then
+    elif grep -q 'HTTP 404' "$error_file" \
+        && jq -se 'length == 1 and .[0].status == "404"' <<< "$answer" >/dev/null 2>&1; then
+        # The answer is that one alone: no page before it gave a document.
         echo '{}'
         status=0
     fi
@@ -76,13 +78,13 @@ read_signed_sbom() {
                       and all(.[]; .verificationResult.statement.predicate | type == "object")' \
                 "$accepted" >/dev/null 2>&1; then
             # The command does not give the number of a document on GitHub, which the
-            # link to it needs: the entry of its signature in the public log names it.
+            # link to it needs: the list gives it, for the same signature.
             listed=$(_listed_signed_sboms "$digest") || continue
             if ! jq -c --arg digest "$digest" --argjson listed "$listed" "$SPDX_DESCRIBED_PACKAGE_JQ"'
                 [ .[] | {
                     document: .verificationResult.statement.predicate,
                     signed_at: ([.verificationResult.verifiedTimestamps[]?.timestamp | strings] | min),
-                    id: $listed[.attestation.bundle.verificationMaterial.tlogEntries[0].logIndex // "none"]
+                    id: $listed[.attestation.bundle.dsseEnvelope.signatures[0].sig // "none"]
                   } | select([.document | spdx_described_digest] == [$digest]) ]
                 | sort_by(.signed_at // "9") | .[0] // empty' "$accepted" > "$chosen"; then
                 break
