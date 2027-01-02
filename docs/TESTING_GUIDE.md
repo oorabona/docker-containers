@@ -116,6 +116,9 @@ Shell script unit tests using [bats-core](https://github.com/bats-core/bats-core
 # Run all unit tests
 ./tests/run-tests.sh
 
+# Run one part of them (CI runs the three parts in parallel jobs)
+./tests/run-tests.sh --shard 1/3
+
 # Run specific test file
 bats tests/unit/logging.bats
 

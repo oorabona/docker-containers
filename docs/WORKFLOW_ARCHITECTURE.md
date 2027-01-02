@@ -178,6 +178,19 @@ PostgreSQL image on its runner, without publishing it.
 
 For a passing problem, choose "Re-run failed jobs": the lists are computed again. Otherwise fix the extension.
 
+#### PostgreSQL is held back
+
+On `master`, except with `rebuild=sync` or in a dry run, `merge-extension-manifests` checks the published image of each
+extension that the run covers, at its configured version. It is red when one of them was not built from the Dockerfile
+and the source repository of the commit, or cannot be read. With `skip_extensions`, the job does not run. The older versions that an extension keeps are not read: PostgreSQL can take one that an
+earlier recipe built. Its log has one or more of these messages:
+
+| Message | What to do |
+|---------|------------|
+| `PostgreSQL is held back: not built from the recipe of this commit: <images>` | Another run wrote these images after the builds, or they could not be read before the builds. Start a new run on `master` that selects PostgreSQL and these extensions: it builds them again. After a push to `master` that no newer one has passed, the next push that builds images also does it, because PostgreSQL stays in the list to build again |
+| `PostgreSQL is held back: cannot read <images>` | The registry did not answer twice. Choose "Re-run failed jobs" |
+| `PostgreSQL is held back: cannot read the recipe of <extension>` | Restore its Dockerfile or its `repo` in `postgres/extensions/config.yaml`, or remove the extension from this file |
+
 #### Tests before publication (bake images)
 
 `scripts/test-pushed-images.sh` pulls each image by the digest that the build pushed, and runs
@@ -204,9 +217,12 @@ What to do when an image is not published:
 "Re-run failed jobs" also refuses to publish when the branch or tag of the run has moved, or cannot be
 read. The merge reads it once, before it publishes. Outside pull requests and dry runs, `build-and-push` and
 `create-manifest` read it once, when they start, and stop before they write to a registry.
+`plan-extension-legs` reads it too, before any extension is built, also with `rebuild=sync`. It runs again only with
+"Re-run all jobs", or when it failed.
 A branch that moves after it was read does not stop a job. The copy of `rebuild=sync` does not read it.
-When `build-and-push` or `create-manifest` fails at its checkout in a re-run, as for a Git tag that moved or was
-deleted, its log says to start a new run in that case.
+When `detect-containers`, `plan-extension-legs`, `build-and-push` or `create-manifest` fails at its checkout in a
+re-run, as for a Git tag that moved or was deleted, its log says to start a new run in that case. Pull requests and dry
+runs do not have this message.
 
 ### 2. upstream-monitor.yaml
 
@@ -289,6 +305,7 @@ All located in `.github/actions/`:
 |--------|---------|
 | `build-container.sh` | Orchestrates Docker Buildx builds, cache, build args, lineage |
 | `build-extensions.sh` | Builds PostgreSQL extension images |
+| `extension-recipes.sh` | Finds the extensions whose published image, at the configured version, was not built from the recipe of the commit |
 | `push-container.sh` | Pushes images to GHCR and Docker Hub |
 | `test-pushed-images.sh` | Starts and tests the images a bake build pushed, before their publication |
 | `bake-merge-manifests.sh` | Publishes the final tags of the bake images that passed their test |

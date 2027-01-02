@@ -58,6 +58,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Numbered from 1, without a gap; the number of parts is read from the job.
+        part: [1, 2, 3]
     timeout-minutes: 30
     steps:
       - name: Checkout repository
@@ -156,13 +161,16 @@ jobs:
 
       - name: Run unit tests
         shell: bash
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
         run: |
           set -o pipefail
           # Gate on the FULL unit suite: any unit test reaching a red state blocks
           # the merge (the #779 lesson — a drift in an ungated test file was invisible).
-          # run-tests.sh runs all unit/*.bats in one `bats --jobs 4` pass (~9-12 min
-          # on the 2-core runner; see timeout-minutes above).
-          ./tests/run-tests.sh 2>&1 | tee /tmp/unit-tests.log
+          # Each job runs one part of the unit/*.bats files; together the parts
+          # cover them all, and `unit-tests` needs every one of them green.
+          ./tests/run-tests.sh --shard "$PART/$PARTS" 2>&1 | tee /tmp/unit-tests.log
 
 
   unit-tests-site:
