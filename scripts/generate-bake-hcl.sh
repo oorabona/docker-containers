@@ -52,8 +52,7 @@ readonly _BAKE_REMOTE_CR="${REMOTE_CR:-ghcr.io/oorabona}"
 
 # UTC day passed to the Dockerfiles that declare ARG OS_UPDATES_DATE, so that their
 # package upgrade step runs again each day instead of being reused from the cache.
-# A caller that merges two documents sets it, so that both hold the same day.
-_BAKE_OS_UPDATES_DATE=${_BAKE_OS_UPDATES_DATE:-$(date -u +%F)}
+_BAKE_OS_UPDATES_DATE=$(date -u +%F)
 readonly _BAKE_OS_UPDATES_DATE
 
 # ---------------------------------------------------------------------------
@@ -150,7 +149,7 @@ Usage:
 
 Options:
   --cells                 Emit compact cell JSON instead of a bake document.
-  --all-retained          Include retained versions where allowed.
+  --all-retained          Include every declared version, not the latest one only.
   --include-final-build   include flag-marked extension containers' FINAL image build in the graph
                           (requires their extension lineage artifacts to be present; used by the
                           postgres bake routing -- NOT by the whole-fleet smoke).
@@ -709,15 +708,21 @@ _declared_base_ref_has_nested_image_path() {
 }
 
 # ---------------------------------------------------------------------------
-# Whether a ":latest" reference to an internal container must be left to the
-# registry because the selected bake target is an older version, as a scoped
-# build can select. Only an explicit ":latest" suffix is checked: other tags and
-# digests are not compared with the target. Bake contexts and --cells base
-# identities both use this decision.
+# Whether a reference to an internal container must be left to the registry
+# because it names another image than the selected bake target: ":latest" or no tag
+# when that target is an older version, and any other tag or a digest when it is not
+# the tag of that target. A reference that still holds a variable is not compared.
+# Bake contexts and --cells base identities both use this decision.
 # ---------------------------------------------------------------------------
-_latest_ref_excludes_selected_target() {
-    local container="$1" ref="$2"
-    [[ "$ref" == *:latest && "${_EC_first_target_is_latest[$container]:-true}" != "true" ]]
+_ref_excludes_selected_target() {
+    local container="$1" name="${2##*/}"
+    [[ "$name" != *'$'* ]] || return 1
+    [[ "$name" == *:* ]] || name+=":latest"
+    if [[ "$name" == *:latest ]]; then
+        [[ "${_EC_first_target_is_latest[$container]:-true}" != "true" ]]
+    else
+        [[ "${name#*:}" != "${_EC_first_target_tag[$container]:-${name#*:}}" ]]
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -828,7 +833,7 @@ _declared_base_identity() {
     fi
 
     if [[ -n "$internal_container" ]] && \
-            ! _latest_ref_excludes_selected_target "$internal_container" "$substituted_ref"; then
+            ! _ref_excludes_selected_target "$internal_container" "$substituted_ref"; then
         local supplier
         supplier=$(_declared_base_supplier "$internal_container" "$substituted_ref") || return 1
         jq -cn --argjson supplier "$supplier" '{kind:"sibling_target",supplier:$supplier}'
@@ -1251,7 +1256,7 @@ _contexts_for_cell() {
             local dep_target_id
             dep_target_id=$(jq -r --arg d "$dep" '.[$d] // ""' <<< "$dep_target_ids_json") || dep_target_id=""
             [[ -n "$dep_target_id" ]] || continue
-            if _latest_ref_excludes_selected_target "$dep" "$base_ref"; then
+            if _ref_excludes_selected_target "$dep" "$base_ref"; then
                 continue
             fi
             ctx=$(jq -cn --argjson base "$ctx" --arg k "${base_ref%:latest}" \
@@ -1320,6 +1325,7 @@ _validate_internal_dependency_base_refs() {
 #     _EC_all_matrix_json[container]        — list_build_matrix JSON array
 #     _EC_first_target_per_container[c]     — first target ID (for dep-contexts)
 #     _EC_first_target_is_latest[c]         — whether that target is the latest version
+#     _EC_first_target_tag[c]               — the tag of that target
 #   and one indexed array:
 #     _EC_closure_containers[...]           — topological order
 #
@@ -1368,20 +1374,8 @@ _enumerate_cells_init() {
     # F4: use the caller-supplied include_all_retained flag (default false = latest-only).
     local _ec_all_retained="${_BAKE_INCLUDE_ALL_RETAINED:-false}"
     for c in "${_EC_closure_containers[@]}"; do
-        # bake_latest_only: when true, force latest-only for this container regardless
-        # of the global --all-retained flag (e.g. github-runner shares a single
-        # runner.tar.gz across all variants in one bake invocation — retained older
-        # versions would get the wrong binary).
-        local _c_bake_latest_only
-        _c_bake_latest_only=$(yq -r '.build.bake_latest_only // false' "./${c}/variants.yaml" 2>/dev/null || echo "false")
-        local _c_retained="$_ec_all_retained"
-        if [[ "$_c_bake_latest_only" == "true" && "$_ec_all_retained" == "true" ]]; then
-            _c_retained="false"
-            printf '::notice::bake: %s forced latest-only (bake_latest_only=true; shared runner.tar.gz; retained rebuilds need per-version build contexts)\n' "$c" >&2
-        fi
-
         local matrix
-        if ! matrix=$(list_build_matrix "./${c}" "" "$_c_retained" 2>/dev/null); then
+        if ! matrix=$(list_build_matrix "./${c}" "" "$_ec_all_retained" 2>/dev/null); then
             printf 'ERROR: list_build_matrix failed for %q\n' "$c" >&2
             return 1
         fi
@@ -1448,6 +1442,7 @@ _enumerate_cells_init() {
             fi
             _EC_first_target_per_container[$c]="$ftid"
             _EC_first_target_is_latest[$c]="$_EC_cell_is_latest_version"
+            _EC_first_target_tag[$c]="$_EC_cell_tag"
         fi
     done
 }
@@ -1644,6 +1639,13 @@ _on_cell_bake() {
     # public: no secret may be passed as a build argument.
     target_obj=$(jq -c '. + {attest: ["type=provenance,mode=max"]}' <<< "$target_obj")
 
+    # A second image with the same target, a base included, would replace the first one.
+    if [[ -n "${target_images[$tid]:-}" ]]; then
+        gha_error '%s and %s have the same bake target %s' "${target_images[$tid]}" "${c}:${tag}" "$tid" >&2
+        return 1
+    fi
+    target_images[$tid]="${c}:${tag}"
+
     # Accumulate into caller-scope variables (set -n nameref not in bash 4.3; use globals)
     targets_json=$(printf '%s\n%s\n' "$targets_json" "$target_obj" | \
         jq -sc --arg tid "$tid" '.[0] + {($tid): .[1]}')
@@ -1669,6 +1671,7 @@ _build_bake_json() {
     declare -A _EC_all_matrix_json=()
     declare -A _EC_first_target_per_container=()
     declare -A _EC_first_target_is_latest=()
+    declare -A _EC_first_target_tag=()
     declare -A _EC_scope_active=()
     if ! _enumerate_cells_init "${requested_containers[@]}"; then
         return 1
@@ -1692,6 +1695,7 @@ _build_bake_json() {
     # -----------------------------------------------------------------------
     local targets_json='{}'
     declare -A container_target_lists   # container -> JSON array of target IDs
+    declare -A target_images=()         # target ID -> container:tag
 
     for c in "${_EC_closure_containers[@]}"; do
         local container_targets='[]'
@@ -1857,6 +1861,7 @@ _emit_cells_json() {
     declare -A _EC_all_matrix_json=()
     declare -A _EC_first_target_per_container=()
     declare -A _EC_first_target_is_latest=()
+    declare -A _EC_first_target_tag=()
     declare -A _EC_scope_active=()
     if ! _enumerate_cells_init "${requested_containers[@]}"; then
         return 1
@@ -1985,6 +1990,15 @@ _emit_cells_json() {
                 "$args_json" "$base_identity" "$_EC_cell_version" "$full_version"
         done
     done
+
+    # Two cells with one target would be one image, published under both tags.
+    local shared
+    shared=$(jq -r 'group_by(.target_id)[] | select(length > 1)
+        | "\(.[0].target_id): \(map("\(.container):\(.tag)") | join(" "))"' <<< "$cells_json") || return 1
+    if [[ -n "$shared" ]]; then
+        gha_error 'several images have the same bake target %s' "${shared//$'\n'/, }" >&2
+        return 1
+    fi
 
     # Validate and emit
     jq -e 'if type == "array" then . else error("not array") end' <<< "$cells_json"

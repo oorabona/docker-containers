@@ -88,8 +88,9 @@ This document describes the complete CI/CD architecture: version detection, mult
 └───────────────────────────────────────────────────────────────┘
 ```
 
-Most images do not go through `build-and-push`: they are built by the bake jobs of the same
-workflow, which run beside it:
+`build-and-push` builds the Windows images, and every image of a pull request from a fork or with
+`run_tests`. In the other runs, the bake jobs of the same workflow take the Linux images of every version,
+beside it. In a run that publishes:
 
 ```
 select-builds ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ test-images-amd64 ──┐
@@ -98,6 +99,9 @@ select-builds ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ 
                                 and <tag>-arm64         pushed image             tags of the images
                                 to GHCR                                          that passed on both
 ```
+
+In the other pull requests, `bake-plan` and the two builds run, and nothing is pushed. A dry run makes the plan
+and prints the tags that it would write: it builds no bake image. With `rebuild=sync`, none of these jobs runs.
 
 ## Workflows
 
@@ -116,7 +120,7 @@ select-builds ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ 
 | `build-and-push` | Multi-platform builds per container (amd64 + arm64 runners) + SBOM + attestation | select-builds, sync |
 | `create-manifest` | Create multi-arch manifest lists and push, except in a pull request or a dry run | build |
 | `bake-plan` | Describe the bake images of the run and read their external base images, for the build records | select-builds, sync |
-| `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and push `<tag>-<arch>` to GHCR, one job per architecture | bake-plan |
+| `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and, outside pull requests, push `<tag>-<arch>` to GHCR, one job per architecture. A dry run builds nothing | bake-plan |
 | `test-images-amd64`, `test-images-arm64` | Start every image just pushed on a machine of its architecture and run its `test.sh` | both bake builds, green or red |
 | `bake-merge` | Publish the final tags of the images that passed on both architectures, then copy them to Docker Hub | image tests |
 | `cache-lineage` | Cache the `.build-lineage/` records for the monitor of base images | manifest |
@@ -180,7 +184,7 @@ For a passing problem, choose "Re-run failed jobs": the lists are computed again
 the test of its container. `scripts/bake-merge-manifests.sh` publishes the digests that passed, and nothing
 else. It refuses an image that did not pass on both architectures, or whose architecture tag names another
 digest when it reads it. A refused image does not hold back the others: the run is red, and the final tags
-of that image do not change. The images of `build-and-push` do not have this check yet.
+of that image do not change. The images of `build-and-push` do not have this check.
 
 A pull request skips these test jobs and the merge of the bake images. A dry run tests no bake image and
 publishes no tag for it.
@@ -198,9 +202,9 @@ What to do when an image is not published:
 | `could not read the current digest` | Choose "Re-run failed jobs" |
 
 "Re-run failed jobs" also refuses to publish when the branch or tag of the run has moved, or cannot be
-read. The merge reads it once before the latest versions, and once before the older ones. Outside pull requests
-and dry runs, `build-and-push` and `create-manifest` read it once, when they start, and stop before they write to
-a registry. A branch that moves after it was read does not stop a job. The copy of `rebuild=sync` does not read it.
+read. The merge reads it once, before it publishes. Outside pull requests and dry runs, `build-and-push` and
+`create-manifest` read it once, when they start, and stop before they write to a registry.
+A branch that moves after it was read does not stop a job. The copy of `rebuild=sync` does not read it.
 When `build-and-push` or `create-manifest` fails at its checkout in a re-run, as for a Git tag that moved or was
 deleted, its log says to start a new run in that case.
 
@@ -337,7 +341,7 @@ Each container directory may include:
 | `version.sh` | Upstream version detection script |
 | `config.yaml` | Build configuration (base_image, build_args, schedules) |
 | `variants.yaml` | Multi-variant definitions (e.g., postgres: base, vector, full) |
-| `test.sh` | Container smoke tests |
+| `test.sh` | Test of the running container, executable. A Linux image is published only after it passed on both architectures |
 
 ## Build Lineage
 

@@ -116,7 +116,10 @@ get_latest_upstream() {
 handle_version_request "$1" "oorabona/my-app" "^[0-9]+\.[0-9]+\.[0-9]+$" "get_latest_upstream"
 ```
 
-3. Build and test:
+3. For CI, declare `base_image` in `config.yaml` and the versions in `variants.yaml`, and add an executable
+   `test.sh` that checks the running container: a Linux image is published only after it passed on amd64 and arm64.
+
+4. Build and test:
 
 ```bash
 ./make build my-app

@@ -300,7 +300,7 @@ The Windows runner uses PowerShell (`entrypoint.ps1`) and installs packages via 
 # From the repository root, for one distro and flavor.
 # VERSION is one of the versions listed in github-runner/variants.yaml.
 VERSION=2.339.1
-./github-runner/prepare-build-context.sh "$VERSION" amd64   # downloads runner.tar.gz
+./github-runner/prepare-build-context.sh "$VERSION" amd64   # downloads runner-$VERSION.tar.gz
 ./github-runner/generate-dockerfile.sh ubuntu-2404 base > github-runner/Dockerfile.ubuntu-2404-base
 docker build --platform linux/amd64 --build-arg VERSION="$VERSION" \
   --build-arg DOCKER_CLI_VERSION="$(yq -r .build_args.DOCKER_CLI_VERSION github-runner/config.yaml)" \

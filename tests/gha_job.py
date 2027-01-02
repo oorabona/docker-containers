@@ -119,7 +119,8 @@ def main():
                               check=True, capture_output=True, text=True).stdout
         action = json.loads(text)
         defaults = {name: str(declared.get("default", "")) for name, declared in action["inputs"].items()}
-        within = {**context, "steps": {}, "status": "success", "inputs": {**defaults, **given}}
+        within = {**context, "steps": {}, "status": "success", "inputs": {**defaults, **given},
+                  "env": {**context["env"], "GITHUB_ACTION_PATH": str(ACTIONS / directory)}}
         run_steps(action["runs"]["steps"], within)
         declared = {name: output["value"] for name, output in action.get("outputs", {}).items()}
         return within["status"] == "success", environment(declared, within)

@@ -87,7 +87,7 @@ Within each per-arch bake, the consumer consumes the **correct-arch** base in me
 The `manifest` job publishes the canonical/rolling tag **only** when the full required platform set was pushed; never a single-arch fallback for an internal base. The old `create-manifest` single-arch fallback for internal-base rolling tags is removed.
 
 ### 5. Context-artifact pre-fetch
-Targets that need build-context artifacts (e.g. `github-runner`'s `runner.tar.gz`, `web-shell`'s `ttyd`) get a pre-fetch step before bake (or a bake-managed remote context / secret). This is the integration surface the local e2e surfaced.
+Targets that need build-context artifacts (e.g. `github-runner`'s `runner-<version>.tar.gz`, `web-shell`'s `ttyd`) get a pre-fetch step before bake (or a bake-managed remote context / secret). This is the integration surface the local e2e surfaced.
 
 ## Out of scope (v1)
 

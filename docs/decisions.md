@@ -103,7 +103,7 @@ five base identities: external, `sibling_target`, `no_external_base`,
 `unresolved_external_base`, or `not_evaluated`. The plan may emit only the
 first three: a cell with no usable declaration, an unresolved declaration, or
 an external reference outside the writer's grammar fails planning rather than
-becoming a monitoring exclusion. A newly bake-managed container must declare
+becoming a monitoring exclusion. A new container must declare
 `base_image` (or a flavour-specific base) or `scratch`.
 
 The identity is the base the container declares in `config.yaml`, not a selected
@@ -239,7 +239,8 @@ runtime in `examples/` instead.
 On 2026-11-19 a retained `ubuntu-2404-dev` amd64 build hit the 60-minute job
 limit because `archive.ubuntu.com` was slow. Two larger changes were considered
 and not adopted (#2345): publishing the OS packages as a `github-runner-deps`
-image, and building the retained versions through Bake.
+image, and building the retained versions through Bake. The second has been done
+since, for another reason: an image is tested before its final tag is written.
 
 - **The slowness did not come back.** From 2026-11-20 to 2026-12-21, 13 master runs
   built 208 Linux github-runner legs. The longest took 17 minutes and none failed.

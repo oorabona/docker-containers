@@ -992,6 +992,21 @@ make_results_json() {
     [ "$(echo "$output" | jq 'index("web-shell") != null')" = "true" ]
 }
 
+@test "aggregate_build_results: a container that no file names stays to be built again after a bake build that stopped without its result" {
+    local repository="$BATS_TEST_TMPDIR/repository" matrix='["unheard-of"]'
+    mkdir -p "$repository/unheard-of" "$repository/debian"
+    cp -r "$PROJECT_ROOT/helpers" "$repository/"
+    touch "$repository/unheard-of/Dockerfile" "$repository/debian/Dockerfile"
+    source "$repository/helpers/coverage-checkpoint-utils.sh"
+    # amd64 gave its green result, and arm64 stopped.
+    run aggregate_build_results "$(make_results_json "unheard-of:success")" "$matrix" '{"jobs":[
+        {"name":"Bake build (amd64)","conclusion":"success"}, {"name":"Bake build (arm64)","conclusion":"failure"}]}'
+    [ "$status" -eq 0 ]
+    [ "$(jq -c . <<< "$output")" = '{"failed_this_run":[],"recovered_candidates":["unheard-of"],"unmapped_failure":true}' ]
+    run merge_failed_set '[]' '[]' '["unheard-of"]' "$matrix" "$(jq .unmapped_failure <<< "$output")"
+    [ "$output" = '["unheard-of"]' ]
+}
+
 @test "aggregate_build_results: bake build amd64 job name triggers anchored alias" {
     # "Bake build (amd64)" starts with "Bake build" → matched by "^Bake build" anchor.
     # Mutation locked: if the alias were removed or the anchor changed to not match this
@@ -1268,6 +1283,25 @@ _setup_end() {
     git commit -q --allow-empty -m 'chore: something'
     git tag -a -m "$(jq -cn '{sha: "x", run_id: "1", failed_containers: $ARGS.positional}' --args "$@")" "$TAG"
     git push -q origin "$TAG"
+}
+
+@test "the end of a run: a container that no file names stays to be built again after a bake job that stopped without its result" {
+    _setup_end
+    mkdir -p unheard-of debian
+    touch unheard-of/Dockerfile debian/Dockerfile
+    # amd64 gave its green result, and arm64 stopped.
+    _result unheard-of 1 amd64 success
+    _end_of_run '["unheard-of"]' '{"bake-plan":"success","bake-build-amd64":"success","bake-build-arm64":"failure"}' '[{"container":"unheard-of"}]'
+    [ "$(_left)" = '77 unheard-of' ]
+
+    # Both builds are green, and the merge stopped without its results.
+    _setup_end
+    mkdir -p unheard-of debian
+    touch unheard-of/Dockerfile debian/Dockerfile
+    _result unheard-of 1 amd64 success
+    _result unheard-of 1 arm64 success
+    _end_of_run '["unheard-of"]' '{"bake-plan":"success","bake-build-amd64":"success","bake-build-arm64":"success","bake-merge":"failure"}' '[{"container":"unheard-of"}]'
+    [ "$(_left)" = '77 unheard-of' ]
 }
 
 # _issue_of <container> <number>: its issue is open.

@@ -90,7 +90,7 @@ jobs:
           # shellcheck source=helpers/bake-managed.sh
           source helpers/bake-managed.sh
           # Read containers: honour BAKE_MANAGED_CONTAINERS override (set via inputs.containers);
-          # falls back to default "github-runner web-shell wordpress" when empty.
+          # when it is empty, every container of the repository.
           read -ra containers <<< "$(bake_managed_containers)"
           # Fail closed if the parsed array is empty — a whitespace-only override is a
           # misconfiguration; silently falling back to the whole fleet would be wrong.

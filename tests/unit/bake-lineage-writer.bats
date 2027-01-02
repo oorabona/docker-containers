@@ -795,7 +795,7 @@ download_run_artifacts() {
     chmod +x "$TEST_TEMP_DIR/scripts/generate-bake-hcl.sh"
     fixture_cells=$(jq -cn '[range(0; 24) | {container:("fixture-" + tostring)}]')
 
-    run env BAKE_CONTAINERS=fixture BAKE_RETAINED_CONTAINERS= BAKE_FINAL_BUILDS='[]' \
+    run env BAKE_BUILDS_JSON='[]' BAKE_CONTAINERS=fixture CONTAINER_SCOPES='{}' BAKE_FINAL_BUILDS='[]' \
         FIXTURE_CELLS="$fixture_cells" \
         bash -c 'cd "$1" && bash -c "$2"' _ "$TEST_TEMP_DIR" "$compute_step"
     [ "$status" -eq 0 ]
@@ -803,7 +803,7 @@ download_run_artifacts() {
     [ "$(jq -r 'length' "$TEST_TEMP_DIR/bake-plan.json")" -eq 24 ]
     [[ "$output" == *'::notice::Bake lineage plan contains 24 cells'* ]]
 
-    run env BAKE_CONTAINERS=fixture BAKE_RETAINED_CONTAINERS= BAKE_FINAL_BUILDS='[]' \
+    run env BAKE_BUILDS_JSON='[]' BAKE_CONTAINERS=fixture CONTAINER_SCOPES='{}' BAKE_FINAL_BUILDS='[]' \
         FIXTURE_GENERATOR_MODE=fail FIXTURE_CELLS="$fixture_cells" \
         bash -c 'cd "$1" && bash -c "$2"' _ "$TEST_TEMP_DIR" "$compute_step"
     [ "$status" -ne 0 ]
@@ -1216,7 +1216,7 @@ sslh-new=docker.io/library/alpine:3@$alpine" ]
 }
 
 @test "a second attempt that makes the plan gives it to the build, whatever the first one did" {
-    local first
+    local first five
     for first in 'no plan' 'another plan'; do
         setup_bake_job
         rm -rf "${ARTIFACTS:?}"/*
@@ -1230,10 +1230,13 @@ sslh-new=docker.io/library/alpine:3@$alpine" ]
             run run_job bake-build-amd64 '.needs."bake-plan".result = "failure"'
             [ "$output" = 'bake-build-amd64 does not start' ]
         else
-            # It does not have sslh.
+            # Its run does not have sslh.
             jq -c 'map(select(.container != "sslh"))' "$STAND_IN/five.json" > "$STAND_IN/cells.json"
+            five="$BAKE_BUILDS"
+            BAKE_BUILDS=$(jq -c 'map(select(.container != "sslh"))' <<< "$five")
             _plan_then_build "${ALL/ sslh_new=d/}"
             [ "$(color)" = success ]
+            BAKE_BUILDS="$five"
         fi
 
         cp "$STAND_IN/generate" scripts/generate-bake-hcl.sh
@@ -1266,6 +1269,8 @@ sslh-new=docker.io/library/alpine:3@$alpine" ]
 @test "a re-run reads the plan it made again, and the earlier one when it made none" {
     setup_bake_job
     # The first attempt of the run does not have sslh.
+    local five="$BAKE_BUILDS"
+    BAKE_BUILDS=$(jq -c 'map(select(.container != "sslh"))' <<< "$five")
     cp "$STAND_IN/cells.json" "$STAND_IN/five.json"
     jq -c 'map(select(.container != "sslh"))' "$STAND_IN/five.json" > "$STAND_IN/cells.json"
     _plan_then_build "${ALL/ sslh_new=d/}"
@@ -1285,6 +1290,7 @@ sslh-new=docker.io/library/alpine:3@$alpine" ]
 
     # The third one does, and the plan is kept for one day.
     cp "$STAND_IN/five.json" "$STAND_IN/cells.json"
+    BAKE_BUILDS="$five"
     run_job bake-plan '.github.run_attempt = "3"'
     [ "$(color)" = success ]
     [ "$(jq -r '.given["Upload bake lineage plan"]["retention-days"]' <<< "$RESULT")" = 1 ]

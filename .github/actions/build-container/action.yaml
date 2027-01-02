@@ -375,18 +375,6 @@ runs:
           echo "::endgroup::"
         fi
 
-    - name: Cache runner agent
-      if: contains(inputs.container, 'github-runner')
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: |
-          github-runner/runner.tar.gz
-          github-runner/runner.zip
-          github-runner/runner.sha256
-        key: runner-agent-${{ inputs.version }}-${{ steps.check-build.outputs.platform_suffix }}
-        restore-keys: |
-          runner-agent-${{ inputs.version }}-
-
     # Free disk space on Windows before building
     # windows-latest has ~80 GB but ~40 GB is pre-installed software we don't need.
     # VS Build Tools + Windows SDK + Docker layers need ~25 GB free.

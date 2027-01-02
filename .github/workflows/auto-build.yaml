@@ -210,7 +210,6 @@ env:
   CONTAINER_SCOPES: ${{ github.event.inputs.container_scopes || inputs.container_scopes || '' }}
   # Variant scope filter (free-text, matched against variant/os/build_flavor fields)
   BUILD_SCOPE: ${{ github.event.inputs.scope || inputs.scope || '' }}
-  BUILD_ALL_RETAINED: ${{ github.event.inputs.build_all_retained || inputs.build_all_retained || 'false' }}
 
 jobs:
   detect-containers:
@@ -2052,10 +2051,9 @@ jobs:
   # ---------------------------------------------------------------------------
   # Bake pipeline (ADR-013 production cutover)
   #
-  # Routes eligible cells of bake-managed containers (the set in
-  # helpers/bake-managed.sh) through `docker buildx bake`. Windows cells always
-  # stay on the flat matrix; a retained cell reaches bake when its container is
-  # retained-eligible or declares build.always_all_versions.
+  # Builds the Linux images of every container and version through
+  # `docker buildx bake`. The Windows images stay on the flat matrix, with every
+  # image of a pull request from a fork or with run_tests, which publish none.
   #
   # Architecture:
   #   bake-build-amd64 / bake-build-arm64  — Stage A: per-arch native builds
@@ -2080,7 +2078,6 @@ jobs:
     # 12 minutes; 20 leaves room for setup, plan generation, and upload.
     timeout-minutes: 20
     env:
-      CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
       PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
@@ -2119,7 +2116,7 @@ jobs:
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
       - name: Download declared extension lineage
         id: download-extension-lineage
@@ -2152,43 +2149,35 @@ jobs:
         env:
           BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
         run: |
           set -euo pipefail
           chmod +x scripts/generate-bake-hcl.sh
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
-          # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context).
-          # It is empty when no container belongs to the latest plan.
-          cells_json='[]'
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            cells_json=$(./scripts/generate-bake-hcl.sh --cells "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS})
-          fi
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            retained_cells=$(_BAKE_INCLUDE_ALL_RETAINED=true ./scripts/generate-bake-hcl.sh --cells "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS})
-            cells_json=$(jq -s '(.[0] + .[1]) | unique_by([.container, (.tag // ""), (.flavor // "")])' <<< "$cells_json"$'\n'"$retained_cells")
-          fi
+          # BAKE_CONTAINERS comes from the bake_builds of this run.
+          # shellcheck disable=SC2086
+          cells_json=$(./scripts/generate-bake-hcl.sh --cells --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS})
           if ! jq -e 'type == "array"' <<< "$cells_json" >/dev/null; then
             echo "::error::Bake lineage plan generator did not produce a JSON array"
             exit 1
           fi
           printf '%s\n' "$cells_json" > bake-plan.json
+          # The generator refuses an image that the run did not select. One that the run
+          # selected and that the plan leaves out would be lost without a trace.
+          left_out=$(jq -r --slurpfile plan bake-plan.json '
+            def images: map("\(.container):\(.tag)");
+            images - ($plan[0] | images) | join(" ")' <<< "$BAKE_BUILDS_JSON")
+          if [[ -n "$left_out" ]]; then
+            echo "::error::Bake plan: no target for ${left_out}"
+            exit 1
+          fi
           echo "::notice::Bake lineage plan contains $(jq -r 'length' bake-plan.json) cells"
 
       - name: Inspect planned external base indexes
@@ -2268,7 +2257,6 @@ jobs:
     outputs:
       pushed_cells: ${{ steps.build-results.outputs.pushed_cells }}
     env:
-      CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
       PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
@@ -2321,52 +2309,20 @@ jobs:
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve github-runner version from bake set
-        id: resolve-gh-version
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
+      - name: Prepare the github-runner archives (amd64)
+        if: env.DRY_RUN != 'true' && contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
           BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
-          # github-runner is latest-only: exactly one version in the bake set.
-          gh_version=$(printf '%s' "$BAKE_BUILDS_JSON" \
-            | jq -r '[.[] | select(.container == "github-runner") | .version] | unique | first // ""')
-          echo "gh_version=${gh_version}" >> "$GITHUB_OUTPUT"
-          echo "::notice::github-runner version in bake set (amd64): ${gh_version}"
-
-      - name: Restore runner agent cache (amd64)
-        if: steps.resolve-gh-version.outputs.gh_version != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            github-runner/runner.tar.gz
-            github-runner/runner.zip
-            github-runner/runner.sha256
-          key: runner-agent-${{ steps.resolve-gh-version.outputs.gh_version }}-amd64
-          restore-keys: |
-            runner-agent-${{ steps.resolve-gh-version.outputs.gh_version }}-
-
-      - name: Prepare build contexts (github-runner agent cache)
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
-        env:
-          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
-        run: |
-          set -euo pipefail
-          # Restore runner agent cache for each github-runner version in the bake set
-          # Version is extracted from the bake cell tag (injection-safe via env)
-          versions=$(printf '%s' "$BAKE_BUILDS_JSON" \
-            | jq -r '[.[] | select(.container == "github-runner") | .version] | unique | .[]')
+          versions=$(jq -r '[.[] | select(.container == "github-runner") | .version] | unique | .[]' <<< "$BAKE_BUILDS_JSON")
           while IFS= read -r ver; do
-            [[ -z "$ver" ]] && continue
-            echo "::notice::Preparing github-runner build context for version ${ver} (amd64)"
-            if ! bash github-runner/prepare-build-context.sh "$ver" amd64 linux; then
-              # The cache can have restored the archive of the other architecture.
-              # Without archive, only the images that copy it fail.
-              echo "::warning::The runner archive ${ver} (amd64) could not be prepared: the github-runner images cannot be built"
-              rm -f -- github-runner/runner.tar.gz github-runner/runner.zip github-runner/runner.sha256
-            fi
+            [[ -n "$ver" ]] || continue
+            # Without its archive, only the images of this version fail.
+            bash github-runner/prepare-build-context.sh "$ver" amd64 linux ||
+              echo "::warning::The runner archive ${ver} (amd64) could not be prepared: the github-runner images of this version cannot be built"
           done <<< "$versions"
 
       - name: Download declared extension lineage
@@ -2423,9 +2379,7 @@ jobs:
         id: bake-build
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           ARCH_SUFFIX: -amd64
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
@@ -2438,13 +2392,13 @@ jobs:
           set -euo pipefail
           source helpers/logging.sh
           source helpers/retry.sh
-          chmod +x scripts/generate-bake-hcl.sh scripts/bake-merge-hcl.sh
+          chmod +x scripts/generate-bake-hcl.sh
 
           # Validate each bake container token against the expected name pattern.
           # Tokens come from detect-containers JSON (trusted pipeline), but the check
           # makes word-splitting injection-safe for any future change in the source.
           set -f  # disable globbing while validating tokens
-          for _c in ${BAKE_CONTAINERS} ${BAKE_RETAINED_CONTAINERS}; do
+          for _c in ${BAKE_CONTAINERS}; do
             if ! printf '%s' "$_c" | grep -qE '^[a-z0-9][a-z0-9_-]*$'; then
               echo "::error::bake container token '${_c}' contains invalid characters — aborting"
               exit 1
@@ -2456,10 +2410,8 @@ jobs:
           # with `docker buildx bake -f <(...)` on some buildkit versions).
           # Using the real REMOTE_CR ensures base FROM refs resolve.
           #
-          # Bake defaults to latest-only. When build_all_retained is true,
-          # partition_builds admits the explicit, enumerated retained-bake rollout
-          # set, including admitted chained containers, but excludes containers
-          # pinned to their latest version (bake_latest_only).
+          # The cells that the run selected decide what is planned: --all-retained gives
+          # every declared version, and the scope map keeps those of these cells.
           bake_file="${RUNNER_TEMP}/bake-amd64.json"
           # BAKE_CACHE_EXPORT gates cache-to emission in the generator:
           #   true  → real publish path (push/dispatch): emit cache-to so master builds
@@ -2474,42 +2426,16 @@ jobs:
           if [[ "$IS_PR" != "true" && "$DRY_RUN" != "true" ]]; then
             bake_cache_export="true"
           fi
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
-          # One day for both plans: the merge refuses a target defined differently in each.
-          _BAKE_OS_UPDATES_DATE=$(date -u +%F)
-          export _BAKE_OS_UPDATES_DATE
-          bake_latest_file="${RUNNER_TEMP}/bake-amd64-latest.json"
-          # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context)
-          # It is empty when no container belongs to the latest plan.
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/generate-bake-hcl.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} > "$bake_latest_file"
-            cp "$bake_latest_file" "$bake_file"
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            bake_retained_file="${RUNNER_TEMP}/bake-amd64-retained.json"
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=true \
-              ./scripts/generate-bake-hcl.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS} > "$bake_retained_file"
-            if [[ -n "$BAKE_CONTAINERS" ]]; then
-              ./scripts/bake-merge-hcl.sh "$bake_latest_file" "$bake_retained_file" > "$bake_file"
-            else
-              cp "$bake_retained_file" "$bake_file"
-            fi
-          fi
+          # BAKE_CONTAINERS comes from the bake_builds of this run.
+          # shellcheck disable=SC2086
+          REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" \
+            ./scripts/generate-bake-hcl.sh --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} > "$bake_file"
 
           # FIX 3: honor DOCKER_NO_CACHE (rebuild=force) → --no-cache
           no_cache_flag=""
@@ -2545,12 +2471,11 @@ jobs:
 
       - name: Emit build-result artifacts (amd64)
         id: build-results
-        if: always() && env.DRY_RUN != 'true'
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && env.DRY_RUN != 'true' && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
         run: |
@@ -2560,28 +2485,14 @@ jobs:
           export BAKE_PUSHED_CELLS_FILE="${RUNNER_TEMP}/bake-pushed-cells.jsonl"
 
           mkdir -p .build-lineage
-          # BAKE_CONTAINERS is operator-set (trusted context)
-          export BAKE_GENERATE_ALL_RETAINED=false
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            emit_bake_build_results \
-              "${RUNNER_TEMP}/bake-metadata-amd64.json" \
-              amd64 \
-              .build-lineage \
-              ${BAKE_CONTAINERS}
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            # emit_bake_build_results reads CONTAINER_SCOPES from the environment.
-            export BAKE_GENERATE_ALL_RETAINED=true
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            CONTAINER_SCOPES="${RETAINED_CONTAINER_SCOPES:-}" emit_bake_build_results \
-              "${RUNNER_TEMP}/bake-metadata-amd64.json" \
-              amd64 \
-              .build-lineage \
-              ${BAKE_RETAINED_CONTAINERS}
-          fi
+          # It reads CONTAINER_SCOPES and BUILD_SCOPE from the environment.
+          export BAKE_GENERATE_ALL_RETAINED=true
+          # shellcheck disable=SC2086
+          emit_bake_build_results \
+            "${RUNNER_TEMP}/bake-metadata-amd64.json" \
+            amd64 \
+            .build-lineage \
+            ${BAKE_CONTAINERS}
 
           pushed_cells=$(bake_pushed_cells "$BAKE_PUSHED_CELLS_FILE")
           printf 'pushed_cells=%s\n' "$pushed_cells" >> "$GITHUB_OUTPUT"
@@ -2902,7 +2813,6 @@ jobs:
     outputs:
       pushed_cells: ${{ steps.build-results.outputs.pushed_cells }}
     env:
-      CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
       PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
@@ -2955,50 +2865,20 @@ jobs:
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve github-runner version from bake set
-        id: resolve-gh-version
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
+      - name: Prepare the github-runner archives (arm64)
+        if: env.DRY_RUN != 'true' && contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
           BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
-          # github-runner is latest-only: exactly one version in the bake set.
-          gh_version=$(printf '%s' "$BAKE_BUILDS_JSON" \
-            | jq -r '[.[] | select(.container == "github-runner") | .version] | unique | first // ""')
-          echo "gh_version=${gh_version}" >> "$GITHUB_OUTPUT"
-          echo "::notice::github-runner version in bake set (arm64): ${gh_version}"
-
-      - name: Restore runner agent cache (arm64)
-        if: steps.resolve-gh-version.outputs.gh_version != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            github-runner/runner.tar.gz
-            github-runner/runner.zip
-            github-runner/runner.sha256
-          key: runner-agent-${{ steps.resolve-gh-version.outputs.gh_version }}-arm64
-          restore-keys: |
-            runner-agent-${{ steps.resolve-gh-version.outputs.gh_version }}-
-
-      - name: Prepare build contexts (github-runner agent cache)
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
-        env:
-          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
-        run: |
-          set -euo pipefail
-          versions=$(printf '%s' "$BAKE_BUILDS_JSON" \
-            | jq -r '[.[] | select(.container == "github-runner") | .version] | unique | .[]')
+          versions=$(jq -r '[.[] | select(.container == "github-runner") | .version] | unique | .[]' <<< "$BAKE_BUILDS_JSON")
           while IFS= read -r ver; do
-            [[ -z "$ver" ]] && continue
-            echo "::notice::Preparing github-runner build context for version ${ver} (arm64)"
-            if ! bash github-runner/prepare-build-context.sh "$ver" arm64 linux; then
-              # The cache can have restored the archive of the other architecture.
-              # Without archive, only the images that copy it fail.
-              echo "::warning::The runner archive ${ver} (arm64) could not be prepared: the github-runner images cannot be built"
-              rm -f -- github-runner/runner.tar.gz github-runner/runner.zip github-runner/runner.sha256
-            fi
+            [[ -n "$ver" ]] || continue
+            # Without its archive, only the images of this version fail.
+            bash github-runner/prepare-build-context.sh "$ver" arm64 linux ||
+              echo "::warning::The runner archive ${ver} (arm64) could not be prepared: the github-runner images of this version cannot be built"
           done <<< "$versions"
 
       - name: Download declared extension lineage
@@ -3037,9 +2917,7 @@ jobs:
         id: bake-build
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           ARCH_SUFFIX: -arm64
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
@@ -3052,11 +2930,11 @@ jobs:
           set -euo pipefail
           source helpers/logging.sh
           source helpers/retry.sh
-          chmod +x scripts/generate-bake-hcl.sh scripts/bake-merge-hcl.sh
+          chmod +x scripts/generate-bake-hcl.sh
 
           # Validate each bake container token against the expected name pattern.
           set -f
-          for _c in ${BAKE_CONTAINERS} ${BAKE_RETAINED_CONTAINERS}; do
+          for _c in ${BAKE_CONTAINERS}; do
             if ! printf '%s' "$_c" | grep -qE '^[a-z0-9][a-z0-9_-]*$'; then
               echo "::error::bake container token '${_c}' contains invalid characters — aborting"
               exit 1
@@ -3066,10 +2944,8 @@ jobs:
 
           # Using the real REMOTE_CR ensures base FROM refs resolve.
           #
-          # Bake defaults to latest-only. When build_all_retained is true,
-          # partition_builds admits the explicit, enumerated retained-bake rollout
-          # set, including admitted chained containers, but excludes containers
-          # pinned to their latest version (bake_latest_only).
+          # The cells that the run selected decide what is planned: --all-retained gives
+          # every declared version, and the scope map keeps those of these cells.
           bake_file="${RUNNER_TEMP}/bake-arm64.json"
           # BAKE_CACHE_EXPORT gates cache-to emission: true only on the real publish
           # path (not IS_PR, not DRY_RUN).  See amd64 step comment for full rationale.
@@ -3077,42 +2953,16 @@ jobs:
           if [[ "$IS_PR" != "true" && "$DRY_RUN" != "true" ]]; then
             bake_cache_export="true"
           fi
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
-          # One day for both plans: the merge refuses a target defined differently in each.
-          _BAKE_OS_UPDATES_DATE=$(date -u +%F)
-          export _BAKE_OS_UPDATES_DATE
-          bake_latest_file="${RUNNER_TEMP}/bake-arm64-latest.json"
-          # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context)
-          # It is empty when no container belongs to the latest plan.
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/generate-bake-hcl.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} > "$bake_latest_file"
-            cp "$bake_latest_file" "$bake_file"
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            bake_retained_file="${RUNNER_TEMP}/bake-arm64-retained.json"
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=true \
-              ./scripts/generate-bake-hcl.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS} > "$bake_retained_file"
-            if [[ -n "$BAKE_CONTAINERS" ]]; then
-              ./scripts/bake-merge-hcl.sh "$bake_latest_file" "$bake_retained_file" > "$bake_file"
-            else
-              cp "$bake_retained_file" "$bake_file"
-            fi
-          fi
+          # BAKE_CONTAINERS comes from the bake_builds of this run.
+          # shellcheck disable=SC2086
+          REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" \
+            ./scripts/generate-bake-hcl.sh --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} > "$bake_file"
 
           # FIX 3: honor DOCKER_NO_CACHE (rebuild=force) → --no-cache
           no_cache_flag=""
@@ -3146,12 +2996,11 @@ jobs:
 
       - name: Emit build-result artifacts (arm64)
         id: build-results
-        if: always() && env.DRY_RUN != 'true'
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && env.DRY_RUN != 'true' && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
         run: |
@@ -3161,27 +3010,14 @@ jobs:
           export BAKE_PUSHED_CELLS_FILE="${RUNNER_TEMP}/bake-pushed-cells.jsonl"
 
           mkdir -p .build-lineage
-          export BAKE_GENERATE_ALL_RETAINED=false
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            emit_bake_build_results \
-              "${RUNNER_TEMP}/bake-metadata-arm64.json" \
-              arm64 \
-              .build-lineage \
-              ${BAKE_CONTAINERS}
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            # emit_bake_build_results reads CONTAINER_SCOPES from the environment.
-            export BAKE_GENERATE_ALL_RETAINED=true
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            CONTAINER_SCOPES="${RETAINED_CONTAINER_SCOPES:-}" emit_bake_build_results \
-              "${RUNNER_TEMP}/bake-metadata-arm64.json" \
-              arm64 \
-              .build-lineage \
-              ${BAKE_RETAINED_CONTAINERS}
-          fi
+          # It reads CONTAINER_SCOPES and BUILD_SCOPE from the environment.
+          export BAKE_GENERATE_ALL_RETAINED=true
+          # shellcheck disable=SC2086
+          emit_bake_build_results \
+            "${RUNNER_TEMP}/bake-metadata-arm64.json" \
+            arm64 \
+            .build-lineage \
+            ${BAKE_CONTAINERS}
 
           pushed_cells=$(bake_pushed_cells "$BAKE_PUSHED_CELLS_FILE")
           printf 'pushed_cells=%s\n' "$pushed_cells" >> "$GITHUB_OUTPUT"
@@ -3610,15 +3446,13 @@ jobs:
       toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure') &&
       (needs.bake-build-arm64.result == 'success' || needs.bake-build-arm64.result == 'failure')
-    # NOTE: No job-level concurrency here — a cell admitted to retained-bake
-    # leaves matrix_builds, the only input create-manifest consumes. Therefore
+    # NOTE: No job-level concurrency here — a cell routed to bake is not in
+    # matrix_builds, the only input create-manifest consumes. Therefore
     # bake-merge and create-manifest write disjoint ref sets, so no serialization
     # is needed (same rationale as build-and-push).
     runs-on: ubuntu-latest
     # The weekly merge and copy take 25 minutes.
     timeout-minutes: 45
-    env:
-      CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
     permissions:
       contents: read
       packages: write
@@ -3666,16 +3500,14 @@ jobs:
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
       - name: Canonical GHCR manifest merge (strict, fail-closed)
         id: bake-merge-step
         env:
           BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           DRY_RUN: ${{ env.DRY_RUN }}
@@ -3689,7 +3521,7 @@ jobs:
 
           # Validate each bake container token against the expected name pattern.
           set -f
-          for _c in ${BAKE_CONTAINERS} ${BAKE_RETAINED_CONTAINERS}; do
+          for _c in ${BAKE_CONTAINERS}; do
             if ! printf '%s' "$_c" | grep -qE '^[a-z0-9][a-z0-9_-]*$'; then
               echo "::error::bake container token '${_c}' contains invalid characters — aborting"
               exit 1
@@ -3697,49 +3529,16 @@ jobs:
           done
           set +f
 
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
 
-          # Bake defaults to latest-only.  When build_all_retained is true,
-          # merge retained cells only for the retained-eligible container subset.
-          # BAKE_CONTAINERS is empty when no container belongs to the latest plan.
-          # Both plans run: a cell refused in the first must not hold back the second.
-          merge_result=0
-          if [[ -z "$BAKE_CONTAINERS" ]]; then
-            echo "::notice::no latest version to merge"
-          elif [[ "$DRY_RUN" == "true" ]]; then
-            echo "::notice::manifest merge running in DRY-RUN (no canonical tags published; dry_run=${DRY_RUN})"
-            # shellcheck disable=SC2086
-            DRY_RUN=true REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/bake-merge-manifests.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} || merge_result=1
-          else
-            # BAKE_CONTAINERS is operator-set from bake_builds JSON (trusted context)
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/bake-merge-manifests.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} || merge_result=1
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            if [[ "$DRY_RUN" == "true" ]]; then
-              # shellcheck disable=SC2086
-              DRY_RUN=true REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=true \
-                ./scripts/bake-merge-manifests.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS} || merge_result=1
-            else
-              # shellcheck disable=SC2086
-              REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=true \
-                ./scripts/bake-merge-manifests.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS} || merge_result=1
-            fi
-          fi
-          exit "$merge_result"
+          # A dry run publishes no tag: the script reads DRY_RUN.
+          # shellcheck disable=SC2086
+          ./scripts/bake-merge-manifests.sh --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS}
 
       - name: Upload bake merge receipts
         if: always()
@@ -3760,9 +3559,7 @@ jobs:
         env:
           BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
@@ -3771,34 +3568,18 @@ jobs:
           set -euo pipefail
           chmod +x helpers/mirror-dockerhub.sh
           source helpers/mirror-dockerhub.sh
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
-          # BAKE_CONTAINERS is operator-set (trusted context)
-          export BAKE_GENERATE_ALL_RETAINED=false
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            mirror_to_dockerhub "${scope_args[@]}" ${BAKE_CONTAINERS}
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            export BAKE_GENERATE_ALL_RETAINED=true
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            mirror_to_dockerhub "${retained_scope_args[@]}" ${BAKE_RETAINED_CONTAINERS}
-          fi
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
+          export BAKE_GENERATE_ALL_RETAINED=true
+          # shellcheck disable=SC2086
+          mirror_to_dockerhub "${scope_args[@]}" ${BAKE_CONTAINERS}
 
       - name: Emit manifest build-result artifacts (bake)
-        if: always()
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           MERGE_OUTCOME: ${{ steps.bake-merge-step.outcome }}
           BAKE_MERGE_PUBLISHED_TAGS_FILE: .bake-merge-published-tags.jsonl
@@ -3822,52 +3603,31 @@ jobs:
             fi
           }
 
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
 
-          emit_manifest_results() {
-            local cells_json="$1"
-            local ncells
-            ncells=$(jq 'length' <<< "$cells_json")
-            for (( i=0; i<ncells; i++ )); do
-              cell=$(jq -c ".[$i]" <<< "$cells_json")
-              container=$(jq -r '.container'        <<< "$cell")
-              tag=$(jq -r '.tag'                    <<< "$cell")
-              variant=$(jq -r '.variant // ""'      <<< "$cell")
-              out_file=".build-lineage/build-result-manifest-${container}-${tag}.json"
-              jq -cn \
-                --arg c "$container" \
-                --arg v "$variant" \
-                --arg t "$tag" \
-                --arg a "manifest" \
-                --arg r "$(cell_result "$container" "$tag")" \
-                '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}' \
-                > "$out_file" || true
-            done
-          }
-
-          # BAKE_CONTAINERS is operator-set (trusted context)
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            cells_json=$(_BAKE_INCLUDE_ALL_RETAINED=false ./scripts/generate-bake-hcl.sh --cells "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS})
-            emit_manifest_results "$cells_json"
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            cells_json=$(_BAKE_INCLUDE_ALL_RETAINED=true ./scripts/generate-bake-hcl.sh --cells "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS})
-            emit_manifest_results "$cells_json"
-          fi
+          # shellcheck disable=SC2086
+          cells_json=$(./scripts/generate-bake-hcl.sh --cells --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS})
+          ncells=$(jq 'length' <<< "$cells_json")
+          for (( i=0; i<ncells; i++ )); do
+            cell=$(jq -c ".[$i]" <<< "$cells_json")
+            container=$(jq -r '.container'        <<< "$cell")
+            tag=$(jq -r '.tag'                    <<< "$cell")
+            variant=$(jq -r '.variant // ""'      <<< "$cell")
+            out_file=".build-lineage/build-result-manifest-${container}-${tag}.json"
+            jq -cn \
+              --arg c "$container" \
+              --arg v "$variant" \
+              --arg t "$tag" \
+              --arg a "manifest" \
+              --arg r "$(cell_result "$container" "$tag")" \
+              '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}' \
+              > "$out_file" || true
+          done
 
       - name: Upload manifest build-result artifacts (bake)
         id: upload-bres-manifest-bake

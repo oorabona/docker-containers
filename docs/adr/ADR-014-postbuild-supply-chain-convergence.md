@@ -6,6 +6,11 @@
 **Supersedes:** None
 **Siblings:** ADR-013 (dependency-ordered builds / bake engine), ADR-008 (Trivy severity policy)
 
+> **Since this decision:** phase 1 is complete. Outside the pull requests that come from a fork or set `run_tests`,
+> the Linux images of every container and version are built by the bake jobs, github-runner included: its build
+> context holds one agent archive per version. The matrix builds the Windows images. The sections below describe the
+> state at the date of the decision.
+
 ## Context
 
 After the bake cutover (ADR-013, #628), the fleet runs **two divergent post-build chains**:

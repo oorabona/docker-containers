@@ -57,7 +57,7 @@ inputs:
     required: false
     default: "false"
   run_tests:
-    description: 'When true, route all bake-managed containers to the flat matrix so test hooks run'
+    description: 'When true, run the test hooks of the containers. A pull request then sends every build to the flat matrix'
     required: false
     default: "false"
 
@@ -87,10 +87,10 @@ outputs:
     description: 'Total number of builds (including variants)'
     value: ${{ steps.expand-variants.outputs.builds_count }}
   bake_builds:
-    description: 'JSON array of builds routed to the bake engine (github-runner, web-shell, wordpress by default)'
+    description: 'JSON array of builds routed to the bake engine: the Linux ones, unless the run is a pull request that uses the flat matrix'
     value: ${{ steps.split-build-engine.outputs.bake_builds }}
   matrix_builds:
-    description: 'JSON array of builds routed to the flat matrix engine (all non-bake containers)'
+    description: 'JSON array of the other builds, routed to the flat matrix engine'
     value: ${{ steps.split-build-engine.outputs.matrix_builds }}
   e2e_builds:
     description: 'JSON array of changed latest Linux builds eligible for e2e tests'
@@ -880,7 +880,6 @@ runs:
         BUILDS: ${{ steps.expand-variants.outputs.builds }}
         VERIFICATION_BUILDS: ${{ steps.expand-verification-variants.outputs.builds }}
         EVENT_NAME: ${{ github.event_name }}
-        BUILD_ALL_RETAINED: ${{ inputs.build_all_retained }}
         RUN_TESTS: ${{ inputs.run_tests }}
         # Fork PRs cannot rely on the owner's GHCR base-image mirror (sync is
         # skipped on PR + a fork's token may not read it); keep them on the flat
@@ -899,29 +898,24 @@ runs:
         [[ -z "$verification_builds_input" ]] && verification_builds_input="[]"
 
         # force_matrix=true disables bake routing — all cells go to the flat matrix.
-        # Scope inputs do NOT force the matrix: expand-variants has already filtered
-        # BUILDS to the scoped subset before this partition step, so scoped
-        # bake-managed Linux latest cells may route to bake.  auto-build forwards
-        # the same scope flags to the bake generator so the emitted bake graph and
-        # cell plans stay aligned with this routed subset.
-        # Two independent reasons still force the matrix:
+        # Otherwise the Linux cells go to bake and the Windows cells to the matrix.
+        # Two independent reasons force the matrix, and both are pull requests, which
+        # publish no image:
         #   1. fork pull_request: a fork cannot rely on the owner's GHCR base-image
         #      mirror (PR sync is skipped + the fork token may not read it); the
         #      flat matrix's use_base_cache falls back to direct upstream pulls, so
         #      fork PRs stay on the matrix.
         #   2. run_tests=true on pull_request: bake-test needs pushed per-arch refs,
         #      which do not exist on PR build-only runs.
-        # run_tests=true no longer disables bake routing: bake-managed Linux bats
-        # tests run in the bake-test job, while Windows Pester stays in build-and-push.
-        # SAME-REPO pull_request events route bake-managed Linux cells through
+        # In the other runs, run_tests=true runs the Linux bats tests in the bake-test
+        # job, while Windows Pester stays in build-and-push.
+        # SAME-REPO pull_request events route their Linux cells through
         # bake-build (build-only, no push, no Trivy/SBOM/attest — those run on the
         # push/merge path via bake-trivy/bake-attest on the published image).
         # PR-time Trivy is intentionally NOT run: it is advisory only (never gates),
         # and its purpose is to SURFACE upstream-image CVEs we cannot fix —
         # surfacing on the published artifact post-merge is the authoritative
         # signal, so duplicating it on every PR only adds latency.
-        # postgres/windows/non-bake cells stay on the flat matrix through the
-        # normal partition gates.
         force_matrix="false"
         # run_tests on a pull_request stays on the matrix: bake-test needs a
         # PUSHED per-arch ref to pull, which does not exist on a PR (build-only).
@@ -931,7 +925,7 @@ runs:
           force_matrix="true"
         fi
 
-        partitioned=$(partition_builds "$builds_input" "$force_matrix" "$BUILD_ALL_RETAINED")
+        partitioned=$(partition_builds "$builds_input" "$force_matrix")
 
         bake_builds=$(echo "$partitioned" | jq -c '.bake')
         matrix_builds=$(echo "$partitioned" | jq -c '.matrix')

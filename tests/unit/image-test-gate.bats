@@ -135,6 +135,78 @@ EOF
     [ "$(runs bake-merge '.cancelled = true')" = false ]
 }
 
+# The two kinds of pull request whose images are all in the matrix.
+PULL_REQUEST='.github.event_name = "pull_request" | .github.event.pull_request.number = 7
+    | .needs."select-builds".outputs.matrix_builds = "[{\"container\":\"sslh\"}]" | .needs."build-and-push".result = "success"'
+FORK="$PULL_REQUEST | .github.event.pull_request.head.repo.full_name = \"other/repo\""
+WITH_TESTS="$PULL_REQUEST | .github.event.pull_request.head.repo.full_name = \"me/repo\" | .inputs.run_tests = true"
+
+@test "a pull request builds the images of the matrix, and starts no job that writes a last tag" {
+    local change job
+    for change in "$PULL_REQUEST" "$FORK" "$WITH_TESTS"; do
+        [ "$(runs build-and-push "$change")" = true ]
+        for job in create-manifest bake-merge sync-registries; do
+            [ "$(runs "$job" "$change | .needs.\"detect-containers\".outputs.builds_count = 1")" = false ]
+        done
+    done
+    # After a push with the same lists, both jobs start.
+    [ "$(runs create-manifest "$PULL_REQUEST | .github.event_name = \"push\"")" = true ]
+    [ "$(runs bake-merge "$PULL_REQUEST | .github.event_name = \"push\"")" = true ]
+}
+
+@test "a copy run starts neither the bake plan, nor a bake build, nor the merge" {
+    local job by_hand='.github.event_name = "workflow_dispatch" | .needs."bake-plan".result = "success"'
+    for job in bake-plan bake-build-amd64 bake-build-arm64 bake-merge; do
+        [ "$(runs "$job" "$by_hand | .inputs.rebuild = \"sync\"")" = false ]
+        [ "$(runs "$job" "$by_hand | .inputs.rebuild = \"all\"")" = true ]
+    done
+}
+
+@test "a pull request, and a run with a red build, start no scan of the bake images" {
+    local arch
+    [ "$(runs bake-trivy .)" = true ]
+    [ "$(runs bake-trivy '.github.event_name = "pull_request"')" = false ]
+    for arch in amd64 arm64; do
+        [ "$(runs bake-trivy ".needs.\"bake-build-$arch\".result = \"failure\"")" = false ]
+    done
+}
+
+@test "with run_tests, a base image runs its bats after a green amd64 build, and none after a red one" {
+    local container flavor expected context given
+    [ "$(runs bake-test '.inputs.run_tests = true')" = true ]
+    # The build of the other architecture does not count.
+    [ "$(runs bake-test '.inputs.run_tests = true | .needs."bake-build-arm64".result = "failure"')" = true ]
+    [ "$(runs bake-test '.inputs.run_tests = true | .needs."bake-build-amd64".result = "failure"')" = false ]
+    [ "$(runs bake-test .)" = false ]
+
+    # The job itself, with a stand-in for docker and one for bats, which logs its call.
+    mkdir -p "$TEST_TEMP_DIR/bin" "$TEST_TEMP_DIR/checkout/github-runner/tests" "$TEST_TEMP_DIR/checkout/sslh"
+    cp -r helpers "$TEST_TEMP_DIR/checkout/"
+    cp github-runner/tests/test-runner-linux.bats "$TEST_TEMP_DIR/checkout/github-runner/tests/"
+    printf '%s\n' '#!/bin/sh' 'cat > /dev/null' > "$TEST_TEMP_DIR/bin/docker"
+    printf '%s\n' '#!/bin/sh' 'echo "bats $*" >> "$BATS_CALLS"' > "$TEST_TEMP_DIR/bin/bats"
+    chmod +x "$TEST_TEMP_DIR/bin"/*
+    export BATS_CALLS="$TEST_TEMP_DIR/bats-calls"
+    cd "$TEST_TEMP_DIR/checkout"
+    while IFS='|' read -r container flavor expected; do
+        : > "$BATS_CALLS"
+        context=$(jq -cn --arg container "$container" --arg flavor "$flavor" '
+            {container: $container, tag: "1", build_flavor: $flavor} as $build
+            | {inputs: {run_tests: true}, secrets: {GITHUB_TOKEN: "token"}, matrix: {build: $build},
+               github: {event_name: "workflow_dispatch", repository_owner: "me", actor: "me"},
+               needs: {"detect-containers": {result: "success"}, "bake-build-amd64": {result: "success"},
+                   "select-builds": {result: "success", outputs: {bake_builds: ([$build] | tojson)}}}}')
+        given=$(PATH="$TEST_TEMP_DIR/bin:$PATH" play_job bake-test "$context")
+        [ "$(jq -r .result <<< "$given")" = success ]
+        [ "$(cat "$BATS_CALLS")" = "$expected" ]
+    done <<'EOF'
+github-runner|base|bats github-runner/tests/test-runner-linux.bats
+github-runner||bats github-runner/tests/test-runner-linux.bats
+github-runner|dev|
+sslh||
+EOF
+}
+
 @test "the merge waits for both image test jobs and reads the list of each" {
     [ "$(jq -c '.jobs."bake-merge".needs | map(select(startswith("test-images"))) | sort' <<< "$WORKFLOW")" = '["test-images-amd64","test-images-arm64"]' ]
     local arch machine step cells
@@ -377,14 +449,12 @@ Compute bake lineage plan: BAKE_BUILDS_JSON ["b"]
 Compute bake lineage plan: BAKE_FINAL_BUILDS ["f"]
 == bake-build-amd64
 Resolve bake container names: BAKE_BUILDS_JSON ["b"]
-Resolve github-runner version from bake set: BAKE_BUILDS_JSON ["b"]
-Prepare build contexts (github-runner agent cache): BAKE_BUILDS_JSON ["b"]
+Prepare the github-runner archives (amd64): BAKE_BUILDS_JSON ["b"]
 Generate bake HCL and build (amd64): BAKE_FINAL_BUILDS ["f"]
 Emit build-result artifacts (amd64): BAKE_GENERATE_FINAL_BUILD true
 == bake-build-arm64
 Resolve bake container names: BAKE_BUILDS_JSON ["b"]
-Resolve github-runner version from bake set: BAKE_BUILDS_JSON ["b"]
-Prepare build contexts (github-runner agent cache): BAKE_BUILDS_JSON ["b"]
+Prepare the github-runner archives (arm64): BAKE_BUILDS_JSON ["b"]
 Generate bake HCL and build (arm64): BAKE_FINAL_BUILDS ["f"]
 Emit build-result artifacts (arm64): BAKE_GENERATE_FINAL_BUILD true
 == bake-test
