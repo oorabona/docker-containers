@@ -44,7 +44,7 @@ on:
         type: string
         default: ''
       scope_extensions:
-        description: 'Comma-separated extensions to consider for build (skipped when image already exists in registry; pass `force` rebuild mode to override). Empty = all.'
+        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when another Dockerfile or source repository built it). Empty = all.'
         required: false
         type: string
         default: ''
@@ -147,7 +147,7 @@ on:
         type: string
         default: ''
       scope_extensions:
-        description: 'Comma-separated extensions to consider for build (skipped when image already exists in registry; pass `force` rebuild mode to override). Empty = all.'
+        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when another Dockerfile or source repository built it). Empty = all.'
         required: false
         type: string
         default: ''
@@ -231,9 +231,18 @@ jobs:
       force_extension_builds: ${{ steps.detect.outputs.force_extension_builds }}
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      # The checkout of a Git tag that moved or was deleted fails. It can also fail for
+      # another reason.
+      - name: Say what to do when the checkout of a re-run fails
+        if: failure() && steps.checkout.outcome == 'failure' && github.run_attempt > 1 && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          echo "::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run."
 
       - name: Install yq for variant detection
         shell: bash
@@ -462,7 +471,16 @@ jobs:
       stale_extensions: ${{ steps.recipes.outputs.stale_extensions }}
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The checkout of a Git tag that moved or was deleted fails: the next check is not
+      # reached. The checkout can also fail for another reason.
+      - name: Say what to do when the checkout of a re-run fails
+        if: failure() && steps.checkout.outcome == 'failure' && github.run_attempt > 1 && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          echo "::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run."
 
       # A re-run keeps the commit of its first attempt: it must not write its extensions
       # over newer ones.

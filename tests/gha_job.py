@@ -21,7 +21,7 @@ The scenario holds:
   prepared   the names of the steps taken as done. A step for another shell than bash
              is taken as done too.
 
-Prints the result of the job, "skipped" when its condition does not hold, its outputs,
+Prints the result of the job, "skipped" when its condition does not hold, its name, its outputs,
 the outcome of each step, what each action was given and the actions called, in order;
 the output of the steps goes to the standard error.
 """
@@ -168,7 +168,7 @@ def main():
     for level in (workflow, job):
         context["env"].update(environment(level.get("env"), context))
     outcomes, received = run_steps(job["steps"], context)
-    print(json.dumps({"job": job_name, "result": context["status"],
+    print(json.dumps({"job": job_name, "result": context["status"], "name": render(job.get("name", job_name), context),
                       "outputs": environment(job.get("outputs"), context), "steps": outcomes, "given": received, "calls": calls}))
 
 

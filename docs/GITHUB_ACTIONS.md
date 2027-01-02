@@ -131,11 +131,13 @@ Fix the extension, or choose "Re-run failed jobs" for a passing problem: the lis
 - In a pull request whose extension plan failed, the e2e test can still build a PostgreSQL image on its runner.
 - `rebuild=sync` does not read these lists: it can still copy a PostgreSQL image of GHCR to Docker Hub.
 
-An extension image has a label that says which Dockerfile and source repository built it. A run on `master` that
-selects PostgreSQL reads it twice, except with `skip_extensions`, `rebuild=sync` or in a dry run. The weekly run of
-system updates uses `skip_extensions`: it publishes PostgreSQL with the extension images that it finds.
-- Before the builds, in `plan-extension-legs`. An extension whose published image was built from something else is
-  built again, whatever the run changes. An image that cannot be read gives a warning.
+The build gives each extension image a label that says which Dockerfile and source repository built it. A run on
+`master` that selects PostgreSQL reads the labels of the published images, except with `skip_extensions`,
+`rebuild=sync` or in a dry run. The weekly run of system updates uses `skip_extensions`: it publishes PostgreSQL with
+the extension images that it finds.
+- Before the builds, in `plan-extension-legs`, for the extensions that the run does not already build again. With
+  `rebuild=force` or `rebuild=all`, none is read. An extension whose published image was built from something else, or
+  has no label, is built again, whatever the run changes. An image that cannot be read gives a warning.
 - After the merge, in `merge-extension-manifests`. An image built from something else, or that cannot be read, makes
   the job red: no PostgreSQL image is published.
 
@@ -147,8 +149,9 @@ In a re-run, `plan-extension-legs`, `build-and-push` and `create-manifest` read 
 they start, and `bake-merge` before it publishes. They refuse, and ask for a new run, when it points to another commit
 or cannot be read. A branch that moves later does not stop them. Pull requests and dry runs are not checked, and with
 `rebuild=sync` only `plan-extension-legs` checks.
-When `build-and-push` or `create-manifest` fails at its checkout in a re-run, as for a Git tag that moved or was
-deleted, its log says to start a new run in that case.
+When `detect-containers`, `plan-extension-legs`, `build-and-push` or `create-manifest` fails at its checkout in a
+re-run, as for a Git tag that moved or was deleted, its log says to start a new run in that case. Pull requests and dry
+runs do not have this message.
 
 **Features:**
 - Native multi-architecture builds (separate amd64/arm64 runners, no QEMU)

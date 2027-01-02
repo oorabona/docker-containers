@@ -8,13 +8,15 @@
 # sslh. hypopg has one version, 1.0.0. pgvector has 2.1.0 and keeps 2.0.0.
 #
 # The registry is a stand-in of docker that keeps the labels and the digests. Of an image
-# it also keeps what it was built from: the last line of its Dockerfile and its source
-# repository. What it does is read from files of $WORLD:
+# it also keeps what it was built from: the line "# recipe" of its Dockerfile and its
+# source repository. What it does is read from files of $WORLD:
 #   no-build   patterns: an image whose name matches one is not built
 #   no-index   patterns: an index whose name matches one is not written
 #   no-answer  patterns: a reading of labels that matches one fails with the text of the
 #              file refusal. no-answer-once: only the first reading. slow: it answers late
 #   answer     what every reading of labels gives, when this file is there
+#   notice     what every reading of labels also writes to the standard error, when this
+#              file is there
 #   no-login   the registry refuses the sign-in, when this file is there
 # It writes there the files builds, writes and reads: the images built, the names written
 # and the images whose labels were read.
@@ -39,7 +41,10 @@ setup_extension_world() {
         | .flavors |= with_entries(.value = ["pgvector", "hypopg"]) | .flavors.base = []' postgres/extensions/config.yaml
     printf '%s\n' '#!/bin/sh' "echo '[\"2.0.0\",\"2.1.0\"]'" > scripts/resolvers/kept.sh
     printf '%s\n' '#!/bin/sh' 'echo "[]"' > scripts/check-version-drift.sh
-    chmod +x scripts/resolvers/kept.sh
+    # The newest version of sslh is read from here, not from its repository.
+    rm helpers/latest-git-tag
+    printf '%s\n' '#!/bin/sh' 'echo v2.3.2' > helpers/latest-git-tag
+    chmod +x scripts/resolvers/kept.sh helpers/latest-git-tag
     recipe hypopg first
     recipe pgvector first
     git init -q --bare "$WORLD/remote.git"
@@ -118,7 +123,7 @@ case "$command" in
     "buildx build")
         echo "$tag" >> "$WORLD/builds"
         ! matches no-build "$tag" || { echo "this image is not built: $tag" >&2; exit 1; }
-        jq -cn --arg from "$(tail -n 1 "$file") $repository" --arg arch "${platform#*/}" --arg label "$label" \
+        jq -cn --arg from "$(grep "^# recipe " "$file") $repository" --arg arch "${platform#*/}" --arg label "$label" \
             '{from: $from, arch: $arch, labels: (if $label == "" then {} else {($label | split("=")[0]): ($label | split("=")[1])} end)}' \
             > "$WORLD/local/${tag//\//_}"
         ;;
@@ -147,6 +152,7 @@ case "$command" in
                 cat "$WORLD/refusal" >&2
                 exit 1
             fi
+            [[ ! -e "$WORLD/notice" ]] || cat "$WORLD/notice" >&2
             [[ ! -e "$WORLD/answer" ]] || { cat "$WORLD/answer"; exit 0; }
         fi
         digest=$(digest_of "$ref") || { echo "ERROR: $ref: not found" >&2; exit 1; }
@@ -167,10 +173,9 @@ esac
 DOCKER
 }
 
-# recipe <extension> <word>: gives its Dockerfile another last line.
+# recipe <extension> <word>: gives its Dockerfile another second line.
 recipe() {
-    sed -i '/^# recipe /d' "postgres/extensions/build/$1.Dockerfile"
-    echo "# recipe $2" >> "postgres/extensions/build/$1.Dockerfile"
+    sed -i -e '/^# recipe /d' -e "1a # recipe $2" "postgres/extensions/build/$1.Dockerfile"
 }
 
 # push_commit [<file to change>...]: commits what changed and pushes it to master.
@@ -183,31 +188,41 @@ push_commit() {
     git push -q origin HEAD:master
 }
 
-# _play <job> [<matrix>]: RESULT and OUTPUTS get what it gives. The folder of the run in
-# $WORLD/runs gets its log, <job>, and its description, <job>.json.
+# _scenario [<matrix>]: what a job of this run reads, for gha_job.py.
 declare -gA RESULT OUTPUTS
-_play() {
-    local played needs name job
-    name="$1$(jq -rn --argjson matrix "${2:-"{}"}" '[$matrix.arch, $matrix.pg] | map(strings | "-" + .) | add // ""')"
-    rm -rf .build-lineage "$WORLD/temp"
-    mkdir "$WORLD/temp"
+_scenario() {
+    local needs job
     needs=$(for job in "${!RESULT[@]}"; do
         jq -cn --arg job "$job" --arg result "${RESULT[$job]}" --argjson outputs "${OUTPUTS[$job]}" '{($job): {result: $result, outputs: $outputs}}'
     done | jq -cs 'add // {}')
-    played=$(jq -cn --argjson needs "$needs" --argjson matrix "${2:-"{}"}" --argjson inputs "$INPUTS" --arg event "$EVENT" \
+    jq -cn --argjson needs "$needs" --argjson matrix "${1:-"{}"}" --argjson inputs "$INPUTS" --arg event "$EVENT" \
         --arg ref "$REF" --arg sha "$(git rev-parse HEAD)" --arg before "$(git rev-parse HEAD~1 2> /dev/null)" --arg run "$RUN" --arg attempt "$ATTEMPT" \
         --arg artifacts "$WORLD/runs/$RUN/artifacts" --arg temp "$WORLD/temp" '{artifacts: $artifacts, temp: $temp, inside: ["detect-containers", "docker-login"],
             context: {needs: $needs, matrix: $matrix, inputs: $inputs, secrets: {GITHUB_TOKEN: "s3cret"}, runner: {os: "Linux"},
                 github: {token: "s3cret", actor: "me", event_name: $event, ref: $ref, ref_name: ($ref | split("/") | last), sha: $sha,
                     repository: "me/repo", repository_owner: "me", run_id: $run, run_attempt: $attempt, server_url: "https://github.com",
                     event: ({before: $before, after: $sha, inputs: $inputs, head_commit: {message: "chore: something"}}
-                        + if $event == "pull_request" then {pull_request: {number: 7, head: {sha: $sha, repo: {full_name: "me/repo"}}, base: {sha: $before}}} else {} end)}}}' \
+                        + if $event == "pull_request" then {pull_request: {number: 7, head: {sha: $sha, repo: {full_name: "me/repo"}}, base: {sha: $before}}} else {} end)}}}'
+}
+
+# _legs <job>: the matrix of each of its legs, one per line. None when it does not start.
+_legs() {
+    _scenario | jq -c .context | python3 "$TESTS_DIR/gha_expression.py" legs "$(jq -c --arg job "$1" '.jobs[$job]' "$WORLD/workflow.json")"
+}
+
+# _play <job> [<matrix>]: RESULT and OUTPUTS get what it gives. The folder of the run in
+# $WORLD/runs gets its log, <job>, and its description, <job>.json.
+_play() {
+    local played name
+    name="$1$(jq -rn --argjson matrix "${2:-"{}"}" '[$matrix.arch, $matrix.pg] | map(strings | "-" + .) | add // ""')"
+    rm -rf .build-lineage "$WORLD/temp"
+    mkdir "$WORLD/temp"
+    played=$(_scenario "${2:-}" \
         | python3 "$TESTS_DIR/gha_job.py" "$WORLD/workflow.json" "$1" 2> "$WORLD/runs/$RUN/$name") || { cat "$WORLD/runs/$RUN/$name"; return 1; }
     echo "$played" > "$WORLD/runs/$RUN/$name.json"
     RESULT[$1]=$(jq -r .result <<< "$played")
     OUTPUTS[$1]=$(jq -c .outputs <<< "$played")
-    [[ "${RESULT[$1]}" == skipped ]] || jq -r --arg job "$1" --argjson matrix "${2:-"{}"}" --arg result "${RESULT[$1]}" '.jobs[$job].name
-        | if $matrix == {} then . else "Build PostgreSQL Extensions (\($matrix.arch), pg\($matrix.pg))" end | "\(.)\t\($result)"' "$WORLD/workflow.json" >> "$WORLD/runs/$RUN/jobs"
+    [[ "${RESULT[$1]}" == skipped ]] || jq -r '"\(.name)\t\(.result)"' <<< "$played" >> "$WORLD/runs/$RUN/jobs"
 }
 
 # run_workflow: runs the workflow on the commit of the checkout. Read from the caller:
@@ -217,7 +232,7 @@ _play() {
 #                       build-extensions, only the builds for amd64 are played
 #   IN_BETWEEN          a command to run after the builds and before the merge
 run_workflow() {
-    local EVENT="${EVENT:-push}" REF="${REF:-refs/heads/master}" INPUTS="${INPUTS:-"{}"}" ATTEMPT=1 major arch job images leg
+    local EVENT="${EVENT:-push}" REF="${REF:-refs/heads/master}" INPUTS="${INPUTS:-"{}"}" ATTEMPT=1 job images leg legs result=skipped
     RUN=$(($(< "$WORLD/run") + 1))
     if [[ -n "${AGAIN:-}" ]]; then RUN="$AGAIN" ATTEMPT=2; else echo "$RUN" > "$WORLD/run"; fi
     RESULT=() OUTPUTS=()
@@ -233,16 +248,14 @@ run_workflow() {
     RESULT[sync-base-images]=success OUTPUTS[sync-base-images]='{}'
     _play plan-extension-legs
     [[ "${CANCELLED_AFTER:-}" != plan-extension-legs ]] || return 0
-    leg=skipped
-    for major in $(jq -r '.majors // "[]" | if . == "" then "[]" else . end | fromjson[]' <<< "${OUTPUTS[plan-extension-legs]}"); do
-        for arch in amd64 arm64; do
-            [[ "${CANCELLED_AFTER:-} $arch" != "build-extensions arm64" ]] || continue
-            unset 'RESULT[build-extensions]'
-            _play build-extensions "{\"arch\":\"$arch\",\"pg\":\"$major\",\"platform\":\"linux/$arch\",\"runner\":\"ubuntu\"}"
-            [[ "$leg" == failure ]] || leg="${RESULT[build-extensions]}"
-        done
-    done
-    RESULT[build-extensions]="$leg" OUTPUTS[build-extensions]='{}'
+    legs=$(_legs build-extensions) || return 1
+    while read -r leg; do
+        [[ -n "$leg" && "${CANCELLED_AFTER:-} $leg" != "build-extensions "*'"arm64"'* ]] || continue
+        unset 'RESULT[build-extensions]'
+        _play build-extensions "$leg" < /dev/null
+        [[ "$result" == failure ]] || result="${RESULT[build-extensions]}"
+    done <<< "$legs"
+    RESULT[build-extensions]="$result" OUTPUTS[build-extensions]='{}'
     [[ "${CANCELLED_AFTER:-}" != build-extensions ]] || return 0
     eval "${IN_BETWEEN:-}"
     _play merge-extension-manifests
@@ -285,6 +298,11 @@ said() {
 # step <job> <name>: how this step of the job ended.
 step() {
     jq -r --arg name "$2" '.steps[$name]' "$WORLD/runs/$RUN/$1.json"
+}
+
+# legs: the builds of extensions that started.
+legs() {
+    sed -n 's/^Build PostgreSQL Extensions (\(.*\))\t.*/\1/p' "$WORLD/runs/$RUN/jobs" | sort
 }
 
 # built, written and read_labels: the images of the run, without the registry.

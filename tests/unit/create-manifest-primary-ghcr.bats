@@ -494,6 +494,24 @@ EOF
     [ "$(grep -c "$message" "$TEST_TEMP_DIR/play-log")" -eq 3 ]
 }
 
+@test "the detection and the plan of the extensions, when they fail at their checkout in a re-run, say when to start a new run" {
+    local job attempt change count played
+    while read -r attempt count change; do
+        for job in detect-containers plan-extension-legs; do
+            rm -f "$TEST_TEMP_DIR/play-log"
+            played=$(play_job "$job" "$(run_context ".github.run_attempt = \"$attempt\" | $change")" '.fail = ["Checkout repository"]')
+            [ "$(jq -c '[.result, .calls]' <<< "$played")" = '["failure",["actions/checkout"]]' ]
+            [ "$job $attempt $change $(grep -cx '::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run.' \
+                "$TEST_TEMP_DIR/play-log")" = "$job $attempt $change $count" ]
+        done
+    done <<'EOF'
+2 1 .
+1 0 .
+2 0 .github.event_name = "pull_request"
+2 0 .github.event_name = "workflow_dispatch" | .inputs.dry_run = true
+EOF
+}
+
 @test "matrix: a pull request and a dry run that are run again do not read the branch" {
     local change
     _matrix_checkout

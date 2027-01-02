@@ -185,7 +185,7 @@ the Dockerfile and the source repository of the commit. Its log has one of these
 
 | Message | What to do |
 |---------|------------|
-| `PostgreSQL is held back: not built from the recipe of this commit: <images>` | Another run wrote these images after the builds, or they could not be read before the builds. Start a new run on `master`, or wait for the next push that builds images: it builds them again |
+| `PostgreSQL is held back: not built from the recipe of this commit: <images>` | Another run wrote these images after the builds, or they could not be read before the builds. Start a new run on `master` that selects PostgreSQL and these extensions: it builds them again. After a push to `master` that no newer one has passed, the next push that builds images also does it, because PostgreSQL stays in the list to build again |
 | `PostgreSQL is held back: cannot read <images>` | The registry did not answer twice. Choose "Re-run failed jobs" |
 | `PostgreSQL is held back: cannot read the recipe of <extension>` | Restore its Dockerfile or its `repo` in `postgres/extensions/config.yaml`, or remove the extension from this file |
 
@@ -218,8 +218,9 @@ read. The merge reads it once, before it publishes. Outside pull requests and dr
 `plan-extension-legs` reads it too, before any extension is built, also with `rebuild=sync`. It runs again only with
 "Re-run all jobs", or when it failed.
 A branch that moves after it was read does not stop a job. The copy of `rebuild=sync` does not read it.
-When `build-and-push` or `create-manifest` fails at its checkout in a re-run, as for a Git tag that moved or was
-deleted, its log says to start a new run in that case.
+When `detect-containers`, `plan-extension-legs`, `build-and-push` or `create-manifest` fails at its checkout in a
+re-run, as for a Git tag that moved or was deleted, its log says to start a new run in that case. Pull requests and dry
+runs do not have this message.
 
 ### 2. upstream-monitor.yaml
 

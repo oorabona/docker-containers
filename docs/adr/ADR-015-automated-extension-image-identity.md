@@ -63,9 +63,11 @@ Reuse: the identity-suffix **threading** through `ext_image_name` / `ext_ref_res
 ## Note of 2027-01-02: the recipe is a label, not a part of the name
 
 An edited Dockerfile or source repository is now picked up on its own, without this plan. The image names keep their
-form. Each extension image has the label `io.github.oorabona.extension.recipe`, a hash of the bytes of its Dockerfile
-and of its declared repository, and `scripts/extension-recipes.sh` compares it with the commit before the builds and
-after the merge of a run on `master` (#2597).
+form. Since this change, the build gives each extension image the label `io.github.oorabona.extension.recipe`, a hash
+of the bytes of its Dockerfile and of its declared repository. An image published earlier has no label until it is
+built again. In a run on `master` that builds extensions, `scripts/extension-recipes.sh` compares the label with the
+commit twice: before the builds, for the extensions that the run does not already build again, and after the merge, for
+each extension, or for those that a manual run is limited to (#2597).
 
 The label covers less than the declared-input record of step 1. It leaves out the source commit behind a tag, the base
 image, the Alpine packages, `build_deps` and the retained older versions of an extension. As the name is shared, two

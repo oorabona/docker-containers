@@ -3,6 +3,8 @@
 
   gha_expression.py if '<condition>' < context.json     prints true or false
   gha_expression.py starts '<job as JSON>' < context.json     prints true or false
+  gha_expression.py legs '<job as JSON>' < context.json     prints the matrix of each leg
+                                                            that starts, one per line
   gha_expression.py render < {"text": ..., "context": ...}
 
 The context holds the objects an expression reads (needs, steps, inputs, github,
@@ -203,6 +205,29 @@ def before_job(job, context):
     return {**context, "needs": needs, "status": status}
 
 
+def legs(job, context):
+    """The `matrix` object of each leg: none when the condition of the job does not hold."""
+    context = before_job(job, context)
+    if not condition(str(job.get("if", "")), context):
+        return []
+    declared = dict(job["strategy"]["matrix"])
+    if "exclude" in declared:
+        raise SystemExit("unsupported matrix: exclude")
+    include, found = declared.pop("include", []), [{}]
+    for name, values in declared.items():
+        if isinstance(values, str):
+            values = Expression(re.fullmatch(r"\s*\$\{\{(.*)\}\}\s*", values, flags=re.S)[1], context).result()
+        found = [{**leg, name: value} for leg in found for value in values]
+    alone = []
+    for entry in include:
+        fitting = [leg for leg in found if all(leg[name] == entry[name] for name in declared if name in entry)]
+        for leg in fitting:
+            leg.update(entry)
+        if not fitting:
+            alone.append(entry)
+    return found + alone
+
+
 def shown(value):
     if value is None:
         return ""
@@ -221,6 +246,9 @@ if __name__ == "__main__":
     elif sys.argv[1] == "starts":
         declared = json.loads(sys.argv[2])
         print(str(condition(str(declared.get("if", "")), before_job(declared, json.load(sys.stdin)))).lower())
+    elif sys.argv[1] == "legs":
+        for leg in legs(json.loads(sys.argv[2]), json.load(sys.stdin)):
+            print(json.dumps(leg))
     else:
         request = json.load(sys.stdin)
         print(render(request["text"], request["context"]))
