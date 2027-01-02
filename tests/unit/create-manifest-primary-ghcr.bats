@@ -236,17 +236,21 @@ EOF
 }
 
 # _cells_of <job> <context>: the cells of the matrix of a job, one per line: each image
-# with each architecture, without the pairs of "exclude" and with what "include" adds.
+# with each architecture, without the pairs of "exclude" and with what "include" adds. As
+# on GitHub, an entry of "include" that no cell can take is a cell of its own.
 _cells_of() {
     local builds
     builds=$(jq -c --arg job "$1" --argjson context "$(own_needs "$1" "$2")" '{text: .jobs[$job].strategy.matrix.build, context: $context}' \
         "$(played_workflow)" | python3 "$TESTS_DIR/gha_expression.py" render) || return 1
     jq -c --arg job "$1" --argjson builds "$builds" '
+        def takes($more): .arch == $more.arch;
         def has_all($wanted): . as $cell | all($wanted | paths(scalars); . as $at | ($cell | getpath($at)) == ($wanted | getpath($at)));
-        .jobs[$job].strategy.matrix as $matrix | {build: $builds[]}
-        | if $matrix.arch then . + {arch: $matrix.arch[]} else . end
-        | . as $cell | select(any($matrix.exclude[]?; . as $left_out | $cell | has_all($left_out)) | not)
-        | reduce $matrix.include[]? as $more (.; if .arch == $more.arch then . + $more else . end)' "$(played_workflow)"
+        .jobs[$job].strategy.matrix as $matrix
+        | [{build: $builds[]}
+            | if $matrix.arch then . + {arch: $matrix.arch[]} else . end
+            | . as $cell | select(any($matrix.exclude[]?; . as $left_out | $cell | has_all($left_out)) | not)] as $cells
+        | ($cells[] | reduce $matrix.include[]? as $more (.; if takes($more) then . + $more else . end)),
+          ($matrix.include[]? | . as $more | select(any($cells[]; takes($more)) | not))' "$(played_workflow)"
 }
 
 # _play <context> [<job>...]: runs these jobs, or the three of the path, once the lists
@@ -335,6 +339,28 @@ WINDOWS_GHCR="ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-runn
     [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
     [ "$(_written)" = 'docker.io/me/postgres:17 docker.io/me/postgres:latest ghcr.io/me/postgres:17 ghcr.io/me/postgres:latest' ]
     [ "$(_pushed)" = 'ghcr.io/me/postgres:17-amd64 ghcr.io/me/postgres:17-arm64' ]
+}
+
+@test "matrix: each build asks for a machine of its system and architecture" {
+    local context cell machines=''
+    _matrix_checkout
+    context=$(with_lists "$(run_context)")
+    while read -r cell; do
+        machines+=" $(jq -r '"\(.build.container)-\(.arch)"' <<< "$cell")=$(jq -c --argjson cell "$cell" '{text: .jobs."build-and-push"."runs-on", context: {matrix: $cell}}' \
+            "$(played_workflow)" | python3 "$TESTS_DIR/gha_expression.py" render)"
+    done < <(_cells_of build-and-push "$context")
+    [ "$machines" = ' openresty-amd64=ubuntu-latest openresty-arm64=ubuntu-24.04-arm postgres-amd64=ubuntu-latest postgres-arm64=ubuntu-24.04-arm github-runner-amd64=windows-latest' ]
+}
+
+@test "matrix: with Windows images only, there is one build for each image" {
+    local context
+    _matrix_checkout
+    context=$(with_lists "$(run_context '.needs."detect-containers".outputs |= (.matrix_builds |= (fromjson | map(select(.os == "windows")) | tojson))')")
+    [ "$(_cells_of build-and-push "$context" | jq -c '[.build.tag, .arch]')" = '["3-windows-ltsc2022","amd64"]' ]
+    _play "$context"
+    [ "$PLAYED" = 'build-and-push=success create-manifest=success sync-registries=skipped' ]
+    [ "$(_written)" = "$WINDOWS $WINDOWS_GHCR" ]
+    [ "$(_pushed)" = 'ghcr.io/me/github-runner:3-windows-ltsc2022-amd64' ]
 }
 
 @test "matrix: a dry run writes no tag, for Linux and for Windows, with green and with failed extensions" {

@@ -1329,7 +1329,7 @@ jobs:
       # An empty value covers skipped or failed extension stages.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
       PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
-    runs-on: ${{ matrix.build.os == 'windows' && 'windows-latest' || matrix.runner }}
+    runs-on: ${{ matrix.build.os == 'windows' && 'windows-latest' || matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: ${{ matrix.build.os == 'windows' && 120 || 60 }}
     strategy:
       fail-fast: false
@@ -1337,13 +1337,8 @@ jobs:
       matrix:
         build: ${{ fromJson(needs.select-builds.outputs.matrix_builds) }}
         arch: [amd64, arm64]
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        # No `include` here: with Windows images only, its arm64 entry would start a job
+        # without an image.
         exclude:
           # Windows containers are amd64 only — skip arm64 fan-out
           - arch: arm64
@@ -1465,7 +1460,7 @@ jobs:
           is_latest_version: ${{ matrix.build.is_latest_version }}
           variant: ${{ matrix.build.variant }}
           dockerfile: ${{ matrix.build.dockerfile }}
-          platform: ${{ matrix.platform }}
+          platform: linux/${{ matrix.arch }}
           rebuild_mode: ${{ env.REBUILD_MODE }}
           docker_no_cache: ${{ env.DOCKER_NO_CACHE }}
           dockerhub_username: ${{ secrets.DOCKERHUB_USERNAME }}
