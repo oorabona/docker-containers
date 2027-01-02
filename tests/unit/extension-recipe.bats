@@ -326,6 +326,24 @@ CASES
     [ "$(received hypopg)" = "$(_from '# recipe second HypoPG/hypopg')" ]
 }
 
+@test "the check after the merge is made with rebuild=force, with rebuild=all and with a limit, and refuses an answer without an image" {
+    local inputs
+    for inputs in '{"container":"postgres","scope_extensions":"hypopg"}' '{"container":"postgres","rebuild":"all"}' \
+        '{"container":"postgres","rebuild":"force"}'; do
+        EVENT=workflow_dispatch INPUTS="$inputs" IN_BETWEEN='earlier hypopg 18 arm64; index hypopg 18' run_workflow
+        [ "$inputs $(extension_results)" = "$inputs success success failure" ]
+        said merge-extension-manifests '::error::PostgreSQL is held back: not built from the recipe of this commit: ghcr.io/me/ext-hypopg:pg18-1.0.0'
+        [ "$inputs ${RESULT[select-builds]} $(listed)" = "$inputs success " ]
+    done
+
+    # docker succeeds, and its answer has no image.
+    push_commit "$POSTGRES"
+    IN_BETWEEN='echo "{}" > "$WORLD/answer"' run_workflow
+    [ "$(extension_results)" = 'success success failure' ]
+    said merge-extension-manifests '::error::PostgreSQL is held back: cannot read ghcr.io/me/ext-pgvector:pg18-2.1.0 ghcr.io/me/ext-hypopg:pg18-1.0.0'
+    [ "$(lists)" = "$HELD_BACK" ]
+}
+
 @test "one index that the registry does not give holds PostgreSQL back, even when the merge does not use it" {
     echo 'hypopg:pg18' > "$WORLD/no-answer"
     recipe pgvector second
