@@ -47,6 +47,7 @@ setup_extension_world() {
     chmod +x scripts/resolvers/kept.sh helpers/latest-git-tag
     recipe hypopg first
     recipe pgvector first
+    truncate -s -1 postgres/extensions/build/hypopg.Dockerfile # no last line break
     git init -q --bare "$WORLD/remote.git"
     git init -q -b master
     git remote add origin "file://$WORLD/remote.git"

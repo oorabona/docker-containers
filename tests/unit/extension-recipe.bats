@@ -40,7 +40,6 @@ OTHER=sslh/Dockerfile
 
 @test "a recipe whose build failed is built by the next push, which changes nothing of PostgreSQL, and only once" {
     recipe hypopg second
-    truncate -s -1 postgres/extensions/build/hypopg.Dockerfile # no last line break
     echo 'hypopg:pg17.*arm64' > "$WORLD/no-build"
     push_commit
     run_workflow
