@@ -212,8 +212,9 @@ versions:
         flavor: full
 ```
 
-A container without variants has the same file, with its versions only. Each version is declared by its own tag:
-a run stops in its plan, and names the container, when a Linux container declares `tag: latest`, or has no `versions`.
+Declare every version under `versions`, each with its precise tag, and never `latest`: the workflow adds the `latest`
+tag itself. A container without variants has the same file, with its versions only. A run stops in its plan when an
+image that it selected is not there, or when the plan has an image that it did not select.
 
 ### Output Tags
 

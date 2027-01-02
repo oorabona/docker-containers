@@ -194,14 +194,17 @@ _calls_for() {
 # build-container action, create-manifest and the copy to Docker Hub, as the workflow
 # writes them, for each image of their matrix. WRITES has what reaches a registry:
 # "push <image>", "tag <image> <sources>" and "copy <source> <target>". REGISTRY has the
-# images that were pushed: a tag is refused when one of its sources is not there.
+# images that were pushed: a tag is refused when one of its sources is not there. TRIED
+# has every push and every tag that was asked for, refused or not.
 # ---------------------------------------------------------------------------
 _matrix_checkout() {
     WRITES="$TEST_TEMP_DIR/writes"
     : > "$WRITES"
     REGISTRY="$TEST_TEMP_DIR/registry"
     : > "$REGISTRY"
-    export WRITES REGISTRY
+    TRIED="$TEST_TEMP_DIR/tried"
+    : > "$TRIED"
+    export WRITES REGISTRY TRIED
     mkdir -p "$TEST_TEMP_DIR/checkout"
     cd "$TEST_TEMP_DIR/checkout" || return 1
     cp -r "$PROJECT_ROOT"/{helpers,scripts,openresty,postgres,github-runner} .
@@ -209,6 +212,7 @@ _matrix_checkout() {
     # The image of each build is in the local store.
     cat > "$TEST_TEMP_DIR/bin/docker" <<'EOF'
 #!/usr/bin/env bash
+[[ "$1 $2 $3" != push* && "$1 $2 $3" != "buildx imagetools create" ]] || echo "$*" >> "$TRIED"
 case "$1 $2 $3" in
     push*)
         echo "push $2" >> "$WRITES"
@@ -350,10 +354,13 @@ WINDOWS_GHCR="ghcr.io/me/github-runner:3-windows-ltsc2022 ghcr.io/me/github-runn
 @test "matrix: a pull request pushes no image and gives none a tag, from a fork and with run_tests" {
     local change pull_request='.github.event_name = "pull_request" | .github.event.pull_request = {number: 7, head: {repo: {full_name: "HEAD"}}}'
     _matrix_checkout
+    # An earlier run left the tags of each architecture.
+    printf '%s\n' $PUSHED ghcr.io/me/postgres:17-{amd64,arm64} > "$REGISTRY"
     for change in "${pull_request/HEAD/other/repo}" "${pull_request/HEAD/me\/repo} | .inputs.run_tests = true"; do
         _play "$(run_context "$change")"
         [ "$PLAYED" = 'build-and-push=success create-manifest=skipped sync-registries=skipped' ]
         [ "$(_written)$(_pushed)" = '' ]
+        [ ! -s "$TRIED" ]
     done
 }
 

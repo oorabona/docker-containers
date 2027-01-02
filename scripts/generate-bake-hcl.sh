@@ -1639,6 +1639,13 @@ _on_cell_bake() {
     # public: no secret may be passed as a build argument.
     target_obj=$(jq -c '. + {attest: ["type=provenance,mode=max"]}' <<< "$target_obj")
 
+    # A second image with the same target, a base included, would replace the first one.
+    if [[ -n "${target_images[$tid]:-}" ]]; then
+        gha_error '%s and %s have the same bake target %s' "${target_images[$tid]}" "${c}:${tag}" "$tid" >&2
+        return 1
+    fi
+    target_images[$tid]="${c}:${tag}"
+
     # Accumulate into caller-scope variables (set -n nameref not in bash 4.3; use globals)
     targets_json=$(printf '%s\n%s\n' "$targets_json" "$target_obj" | \
         jq -sc --arg tid "$tid" '.[0] + {($tid): .[1]}')
@@ -1688,6 +1695,7 @@ _build_bake_json() {
     # -----------------------------------------------------------------------
     local targets_json='{}'
     declare -A container_target_lists   # container -> JSON array of target IDs
+    declare -A target_images=()         # target ID -> container:tag
 
     for c in "${_EC_closure_containers[@]}"; do
         local container_targets='[]'
@@ -1982,15 +1990,6 @@ _emit_cells_json() {
                 "$args_json" "$base_identity" "$_EC_cell_version" "$full_version"
         done
     done
-
-    # Two cells with one target would be one image, published under both tags.
-    local shared
-    shared=$(jq -r 'group_by(.target_id)[] | select(length > 1)
-        | "\(.[0].target_id): \(map("\(.container):\(.tag)") | join(" "))"' <<< "$cells_json") || return 1
-    if [[ -n "$shared" ]]; then
-        gha_error 'several images have the same bake target %s' "${shared//$'\n'/, }" >&2
-        return 1
-    fi
 
     # Validate and emit
     jq -e 'if type == "array" then . else error("not array") end' <<< "$cells_json"

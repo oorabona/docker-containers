@@ -1199,6 +1199,10 @@ _build_runner() {
 @test "each architecture prepares the archive of each selected version of the runner, and builds without those it could not prepare" {
     local arch refused ready all='debian_new=a debian_old=b php_new=c sslh_new=d wordpress_new=e'
     setup_bake_job
+    # The same plan with an image of each version of the runner.
+    cp "$STAND_IN/cells.json" "$STAND_IN/five.json"
+    jq '. + [("2.339.1", "2.339.0") as $version | .[0] + {container: "github-runner", tag: $version, version: $version,
+        matrix_version: $version, target_id: "github-runner_\($version)"}]' "$STAND_IN/five.json" > "$STAND_IN/with-runner.json"
     run_job bake-plan
     : > "$STAND_IN/refused"
     cat > github-runner/prepare-build-context.sh <<'EOF'
@@ -1229,18 +1233,23 @@ runner-2.339.1.tar.gz: 2.339.1 $arch linux" ]
         [ "$(attempts_made)" -eq 0 ]
         [ ! -s "$STAND_IN/prepared" ]
 
-        # One version cannot be prepared, the first or the last: the other one is, and the build starts.
+        # One version cannot be prepared, the first or the last: the other one is, and the
+        # build starts. Only the image of this version does not build.
+        cp "$STAND_IN/with-runner.json" "$STAND_IN/cells.json"
         for refused in 2.339.0 2.339.1; do
             ready=$([[ "$refused" == 2.339.0 ]] && echo 2.339.1 || echo 2.339.0)
             echo "$refused" > "$STAND_IN/refused"
-            _build_runner "$arch" "2.339.1 2.339.0" "$all"
-            [ "$(attempts_made)" -eq 1 ]
+            _build_runner "$arch" "2.339.1 2.339.0" "$all github-runner_$ready=f github-runner_$refused=-"{,,}
+            [ "$(color)" = failure ]
+            [ "$(attempts_made)" -eq 3 ]
+            [ "$(asked)" = 'debian_new debian_old github-runner_2.339.0 github-runner_2.339.1 php_new sslh_new wordpress_new' ]
             [ "$(cat "$STAND_IN/context")" = "runner-$ready.tar.gz: $ready $arch linux" ]
-            [ "$(pushed)" = 'debian:new=a debian:old=b php:new=c sslh:new=d wordpress:new=e' ]
+            [ "$(pushed | tr ' ' '\n' | sort | paste -sd' ')" = "debian:new=a debian:old=b github-runner:$ready=f php:new=c sslh:new=d wordpress:new=e" ]
             [[ "$output" == *"::warning::The runner archive $refused ($arch) could not be prepared"* ]]
             [[ "$output" != *"The runner archive $ready"* ]]
         done
         : > "$STAND_IN/refused"
+        cp "$STAND_IN/five.json" "$STAND_IN/cells.json"
     done
 
     # The same without the script.
@@ -1313,39 +1322,62 @@ _setup_fleet() {
 echo "${*: -3:1}" >> "$FLEET/downloads"
 echo "${*: -3:1}" > "${!#}"
 EOF
-    # docker builds what it is asked for, and the targets on which these are based. It
+    # docker builds what it is asked for, the targets that the command names or else the
+    # default group, and the targets on which these are based. It
     # logs the images by name, without the suffix of the architecture, and the image of the
     # run that each one is built on. Without one, BuildKit reads the FROM in the registry.
+    # Each image has its own digest on each architecture, which the file digests describes,
+    # and each tag is logged with the images that it joins, or the tag that it copies.
     cat > "$bin/docker" <<'EOF'
 #!/usr/bin/env bash
+digest_of() {
+    local digest
+    digest="sha256:$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"
+    echo "$digest $1" >> "$FLEET/digests"
+    echo "$digest"
+}
 case "$*" in
     "buildx bake"*)
+        shift 2
+        asked=()
         while [[ $# -gt 0 ]]; do
             case "$1" in
-                -f) file="$2" ;;
-                --metadata-file) metadata="$2" ;;
-                --set) arch="${2##*/}" ;;
+                -f) file="$2"; shift ;;
+                --metadata-file) metadata="$2"; shift ;;
+                --set) arch="${2##*/}"; shift ;;
+                -*) ;;
+                *) asked+=("$1") ;;
             esac
             shift
         done
-        jq -r --arg arch "$arch" '.target as $targets | .group.default.targets as $asked
+        jq -r --arg arch "$arch" '.target as $targets | ($ARGS.positional | if . == [] then ["default"] else . end) as $names
+            | .group as $groups | [$names[] | $groups[.].targets // [.] | .[]] as $asked
+            | ($asked - ($targets | keys) | if . != [] then error("no target \(.)") else . end)
             | def image: $targets[.].tags[0] | split("/")[-1] | rtrimstr("${ARCH_SUFFIX}");
             def bases: [$targets[.].contexts // {} | .[] | select(startswith("target:")) | ltrimstr("target:")];
             ($asked[] | "asked \($arch) \(image)"),
             ([$asked[] | recurse(bases[])] | unique[] | "built \($arch) \(image)"),
-            ($asked[] | "base \($arch) \(image) on \([bases[] | image] | join(",") | if . == "" then "its FROM" else . end)")' "$file" >> "$FLEET/log"
-        digest=$(printf "$([[ "$arch" == amd64 ]] && echo a || echo b)%.0s" {1..64})
-        jq --arg digest "sha256:$digest" '.target | map_values({"containerimage.digest": $digest})' "$file" > "$metadata"
+            ($asked[] | "base \($arch) \(image) on \([bases[] | image] | join(",") | if . == "" then "its FROM" else . end)")' "$file" --args "${asked[@]}" >> "$FLEET/log" || exit 1
+        while read -r target image; do
+            jq -n --arg target "$target" --arg digest "$(digest_of "$image-$arch")" '{($target): {"containerimage.digest": $digest}}'
+        done < <(jq -r '.target | to_entries[] | "\(.key) \(.value.tags[0] | split("/")[-1] | rtrimstr("${ARCH_SUFFIX}"))"' "$file") \
+            | jq -s add > "$metadata"
         ;;
     "buildx imagetools create"*)
-        for argument in "$@"; do
-            [[ "$previous" != -t ]] || echo "tag $argument" >> "$FLEET/log"
-            previous="$argument"
+        shift 3
+        tags=() sources=()
+        while [[ "$1" == -t ]]; do tags+=("$2"); shift 2; done
+        for source in "$@"; do
+            [[ "$source" != *@* ]] || source="${source%@*}@$(sed -n "s/^${source##*@} //p" "$FLEET/digests" | sort -u)"
+            sources+=("${source#ghcr.io/me/}")
+        done
+        for tag in "${tags[@]}"; do
+            echo "tag $tag" >> "$FLEET/log"
+            echo "sources $tag $(printf '%s\n' "${sources[@]}" | sort | paste -sd+)" >> "$FLEET/log"
         done
         ;;
     *"json .Image"*) echo '{"config":{"Env":["PG_VERSION=17.9"]}}' ;;
-    *-amd64) printf '{"digest":"sha256:%s"}\n' "$(printf 'a%.0s' {1..64})" ;;
-    *-arm64) printf '{"digest":"sha256:%s"}\n' "$(printf 'b%.0s' {1..64})" ;;
+    *-amd64 | *-arm64) printf '{"digest":"%s"}\n' "$(digest_of "$(basename "${!#}")")" ;;
     *) exit 1 ;;
 esac
 EOF
@@ -1398,11 +1430,19 @@ _logged() {
 }
 
 # _assert_published <images> <tags>: every stage of the last run has exactly these images,
-# each once, and the merge and the copy wrote exactly these tags, each once.
+# each once, and the merge and the copy wrote exactly these tags, each once. A tag that is
+# not the one of its image is written <tag>=<image>. The merge joins the image of each
+# architecture, and the copy takes the tag that the merge wrote.
 _assert_published() {
-    local images tags stage expected
+    local images tags stage expected tag image
     images=$(printf '%s\n' $1 | sort | paste -sd' ')
-    tags=$(printf '%s\n' $2 | sort | paste -sd' ')
+    tags=$(printf '%s\n' $2 | sed 's/=.*//' | sort | paste -sd' ')
+    for tag in $2; do
+        image="${tag#*=}" tag="${tag%%=*}"
+        echo "sources docker.io/me/$tag $tag"
+        echo "sources ghcr.io/me/$tag ${image%%:*}@$image-amd64+${image%%:*}@$image-arm64"
+    done | sort > "$FLEET/expected-sources"
+    diff <(grep '^sources ' "$FLEET/log" | sort) "$FLEET/expected-sources" || { tail -60 "$TEST_TEMP_DIR/play-log"; return 1; }
     for stage in selected planned 'asked amd64' 'asked arm64' 'result amd64' 'result arm64' 'tag ghcr.io/me/' 'tag docker.io/me/'; do
         [[ "$stage" == tag* ]] && expected="$tags" || expected="$images"
         if [[ "$(sed -n "s|^$stage *||p" "$FLEET/log" | sort | paste -sd' ')" != "$expected" ]]; then
@@ -1416,7 +1456,10 @@ _assert_published() {
 
 RUNNER_IMAGES='github-runner:2.339.0 github-runner:2.339.0-dev github-runner:2.339.0-debian-trixie github-runner:2.339.0-debian-trixie-dev
 github-runner:2.339.1 github-runner:2.339.1-dev github-runner:2.339.1-debian-trixie github-runner:2.339.1-debian-trixie-dev'
-RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-2404-dev github-runner:latest-debian-trixie-base github-runner:latest-debian-trixie-dev"
+RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest=github-runner:2.339.1 github-runner:latest-ubuntu-2404-dev=github-runner:2.339.1-dev
+github-runner:latest-debian-trixie-base=github-runner:2.339.1-debian-trixie github-runner:latest-debian-trixie-dev=github-runner:2.339.1-debian-trixie-dev"
+
+ONE_VARIANT='.inputs = {rebuild: "none", container: "github-runner", scope_versions: "2.339.0", scope: "debian-trixie-base"}'
 
 @test "run: a push that changes one container builds, tests and publishes all its versions, and its Windows images go to the matrix" {
     local before
@@ -1436,7 +1479,7 @@ RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-240
 @test "run: an older version of one container and the latest of another, and nothing else" {
     _setup_fleet
     _play_run '.inputs = {rebuild: "none", container_scopes: "{\"php\":{\"versions\":\"8.5.14-fpm-alpine\"},\"debian\":{}}"}'
-    _assert_published 'debian:trixie php:8.5.14-fpm-alpine' 'debian:trixie debian:latest php:8.5.14-fpm-alpine'
+    _assert_published 'debian:trixie php:8.5.14-fpm-alpine' 'debian:trixie debian:latest=debian:trixie php:8.5.14-fpm-alpine'
 }
 
 @test "run: a dry run plans the same images, and builds and writes nothing" {
@@ -1449,13 +1492,23 @@ RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-240
     # The merge says what it would write.
     [ "$(grep 'DRY-RUN: docker buildx imagetools create' "$TEST_TEMP_DIR/play-log" | grep -o -- '-t ghcr[^ ]*' | paste -sd' ')" = \
         '-t ghcr.io/me/debian:trixie -t ghcr.io/me/debian:latest -t ghcr.io/me/php:8.5.14-fpm-alpine' ]
+    : > "$TEST_TEMP_DIR/play-log"
+
+    # One variant of one older version, as in the run that publishes it.
+    _play_run "$ONE_VARIANT | .inputs.dry_run = true"
+    [ "$PLAYED" = ' detect-containers=success select-builds=success bake-plan=success bake-build-amd64=success bake-build-arm64=success bake-merge=success' ]
+    [ "$(_logged selected)" = github-runner:2.339.0-debian-trixie ]
+    [ "$(_logged planned)" = github-runner:2.339.0-debian-trixie ]
+    [ "$(grep -v '^selected\|^planned' "$FLEET/log")" = '' ]
+    [ "$(grep 'DRY-RUN: docker buildx imagetools create' "$TEST_TEMP_DIR/play-log" | grep -o -- '-t ghcr[^ ]*' | paste -sd' ')" = \
+        '-t ghcr.io/me/github-runner:2.339.0-debian-trixie' ]
 }
 
 @test "run: one older version of PostgreSQL is published alone, with the alias of its precise version" {
     _setup_fleet
     _play_run '.inputs = {rebuild: "none", container: "postgres", scope_versions: "17"}'
     _assert_published 'postgres:17-alpine postgres:17-alpine-vector' \
-        'postgres:17-alpine postgres:17.9-alpine postgres:17-alpine-vector postgres:17.9-alpine-vector'
+        'postgres:17-alpine postgres:17.9-alpine=postgres:17-alpine postgres:17-alpine-vector postgres:17.9-alpine-vector=postgres:17-alpine-vector'
 }
 
 @test "run: the weekly rebuild publishes every Linux version once" {
@@ -1463,16 +1516,17 @@ RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-240
     _play_run '.inputs = {rebuild: "all", build_all_retained: "true", skip_extensions: "true", scope: "linux"}'
     _assert_published "$RUNNER_IMAGES debian:trixie php:8.5.14-fpm-alpine php:8.6.1-fpm-alpine postgres:17-alpine postgres:17-alpine-vector
         postgres:18-alpine postgres:18-alpine-vector wordpress:6.9.4-alpine wordpress:7.2.0-alpine" \
-        "$RUNNER_TAGS debian:trixie debian:latest php:8.5.14-fpm-alpine php:8.6.1-fpm-alpine php:latest postgres:17-alpine postgres:17.9-alpine
-        postgres:17-alpine-vector postgres:17.9-alpine-vector postgres:18-alpine postgres:latest postgres:18-alpine-vector
-        postgres:latest-vector wordpress:6.9.4-alpine wordpress:7.2.0-alpine wordpress:latest"
+        "$RUNNER_TAGS debian:trixie debian:latest=debian:trixie php:8.5.14-fpm-alpine php:8.6.1-fpm-alpine php:latest=php:8.6.1-fpm-alpine
+        postgres:17-alpine postgres:17.9-alpine=postgres:17-alpine postgres:17-alpine-vector postgres:17.9-alpine-vector=postgres:17-alpine-vector
+        postgres:18-alpine postgres:latest=postgres:18-alpine postgres:18-alpine-vector postgres:latest-vector=postgres:18-alpine-vector
+        wordpress:6.9.4-alpine wordpress:7.2.0-alpine wordpress:latest=wordpress:7.2.0-alpine"
     [ "$(_logged matrix)" = '' ]
 }
 
 @test "run: a container alone is built on the latest version of its base, which has no result and no tag" {
     _setup_fleet
     _play_run '.inputs = {rebuild: "none", container: "wordpress"}'
-    _assert_published wordpress:7.2.0-alpine 'wordpress:7.2.0-alpine wordpress:latest'
+    _assert_published wordpress:7.2.0-alpine 'wordpress:7.2.0-alpine wordpress:latest=wordpress:7.2.0-alpine'
     [ "$(_logged 'built amd64')" = 'php:8.6.1-fpm-alpine wordpress:7.2.0-alpine' ]
     [ "$(_logged 'built arm64')" = 'php:8.6.1-fpm-alpine wordpress:7.2.0-alpine' ]
     [ "$(_logged 'base amd64')" = 'wordpress:7.2.0-alpine on php:8.6.1-fpm-alpine' ]
@@ -1482,7 +1536,7 @@ RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-240
 @test "run: a container and an older version of its base publish both, and not the latest base" {
     _setup_fleet
     _play_run '.inputs = {rebuild: "none", container_scopes: "{\"php\":{\"versions\":\"8.5.14-fpm-alpine\"},\"wordpress\":{}}"}'
-    _assert_published 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine' 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine wordpress:latest'
+    _assert_published 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine' 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine wordpress:latest=wordpress:7.2.0-alpine'
     # wordpress is built on php:latest, which is not the php of this run.
     [ "$(_logged 'base amd64')" = 'php:8.5.14-fpm-alpine on its FROM wordpress:7.2.0-alpine on its FROM' ]
     [ "$(_logged 'base arm64')" = 'php:8.5.14-fpm-alpine on its FROM wordpress:7.2.0-alpine on its FROM' ]
@@ -1490,7 +1544,7 @@ RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-240
 
 @test "run: one variant of one older version leaves out the other variant of its distribution" {
     _setup_fleet
-    _play_run '.inputs = {rebuild: "none", container: "github-runner", scope_versions: "2.339.0", scope: "debian-trixie-base"}'
+    _play_run "$ONE_VARIANT"
     _assert_published github-runner:2.339.0-debian-trixie github-runner:2.339.0-debian-trixie
     [ "$(_logged 'built amd64')" = github-runner:2.339.0-debian-trixie ]
     [ "$(_logged 'built arm64')" = github-runner:2.339.0-debian-trixie ]
@@ -1524,11 +1578,19 @@ _refused_run() {
     versions='[{"tag": "18"}, {"tag": "18.1"}]' yq '.versions = env(versions)' "$declared" > debian/variants.yaml
     DEBIAN_VERSION=18 _play_run '.inputs = {rebuild: "none", container: "debian"}'
     _refused_run debian:18 'could not resolve authoritative full_version for bake cell debian version=18.1'
+}
 
-    # Two tags that give one name of target.
-    versions='[{"tag": "1.2-a"}, {"tag": "1.2_a"}]' yq '.versions = env(versions)' "$declared" > debian/variants.yaml
-    DEBIAN_VERSION=1.2-a _play_run '.inputs = {rebuild: "none", container: "debian", build_all_retained: "true"}'
-    _refused_run debian:1.2_a 'several images have the same bake target debian_1_2_a: debian:1.2-a debian:1.2_a'
+@test "run: two images with one bake target, selected or only a base, are named and nothing is built" {
+    local inputs
+    _setup_fleet
+    _fix_versions php 1.2-a 1.2_a
+    for inputs in '{rebuild: "none", container: "php", build_all_retained: "true"}' '{rebuild: "none", container: "wordpress"}'; do
+        : > "$TEST_TEMP_DIR/play-log"
+        _play_run ".inputs = $inputs"
+        [[ "$PLAYED" == *' bake-build-amd64=failure bake-build-arm64=failure '* ]]
+        [ "$(grep -c 'php:1.2-a and php:1.2_a have the same bake target php_1_2_a' "$TEST_TEMP_DIR/play-log")" -ge 2 ]
+        [ "$(grep '^asked\|^built\|^result\|^tag' "$FLEET/log")" = '' ]
+    done
 }
 
 @test "run: a job that stops before it reads the list of its containers writes a result for no image" {
