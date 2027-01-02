@@ -1991,6 +1991,15 @@ _emit_cells_json() {
         done
     done
 
+    # Two cells with one target would be one image, published under both tags.
+    local shared
+    shared=$(jq -r 'group_by(.target_id)[] | select(length > 1)
+        | "\(.[0].target_id): \(map("\(.container):\(.tag)") | join(" "))"' <<< "$cells_json") || return 1
+    if [[ -n "$shared" ]]; then
+        gha_error 'several images have the same bake target %s' "${shared//$'\n'/, }" >&2
+        return 1
+    fi
+
     # Validate and emit
     jq -e 'if type == "array" then . else error("not array") end' <<< "$cells_json"
 }

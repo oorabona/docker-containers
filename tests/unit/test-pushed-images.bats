@@ -288,6 +288,51 @@ suite flavor=full" ]
     [ "$(passed)" = "[]" ]
 }
 
+@test "the runner passes with the version that its agent reports, and the same image fails with another" {
+    cp "$PROJECT_ROOT/tests/e2e-test.sh" "$REPO/tests/e2e-test.sh"
+    cp -r "$PROJECT_ROOT"/{test-harness,github-runner} "$REPO/"
+    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$TEST_TEMP_DIR/docker.sock"
+    export DOCKER_HOST="unix://$TEST_TEMP_DIR/docker.sock"
+    export CLI BUILDX
+    CLI=$(yq -r .build_args.DOCKER_CLI_VERSION "$REPO/github-runner/config.yaml")
+    BUILDX=$(yq -r .build_args.DOCKER_BUILDX_VERSION "$REPO/github-runner/config.yaml")
+    # A container of the runner whose agent is 2.339.0. The rest is the stand-in of setup.
+    mv "$TEST_TEMP_DIR/bin/docker" "$TEST_TEMP_DIR/bin/images"
+    cat > "$TEST_TEMP_DIR/bin/docker" <<'EOF'
+#!/bin/bash
+case "$*" in
+    *"{{.Config.User}}"*) echo runner ;;
+    "image inspect --format {{.Id}} sha256:"*) echo "${!#}" ;;
+    "run "*stat*) echo 999 ;;
+    "run "*) echo container-id ;;
+    "ps "*) echo e2e-github-runner ;;
+    "inspect "*) echo healthy ;;
+    "rm "* | "logs "*) ;;
+    *"Runner.Listener --version") echo 2.339.0 ;;
+    *" id -un") echo runner ;;
+    *"{{.Client.Version}}") echo "$CLI" ;;
+    *"{{.Server.Version}}") echo 29.0.0 ;;
+    *"buildx version") echo "buildx v$BUILDX build" ;;
+    *RUNNER_TOOL_CACHE*) echo ok ;;
+    *containerd*) echo end ;;
+    *download.docker.com*) echo "grep: 1" ;;
+    *) exec images "$@" ;;
+esac
+EOF
+    chmod +x "$TEST_TEMP_DIR/bin/docker"
+    local cell
+    cell=$(entry github-runner:2.339.0 "$A" ubuntu-2404-base ubuntu-2404 | jq -c '.version = "2.339.0"')
+    test_images "[$cell]"
+    [ "$status" -eq 0 ]
+    [ "$(passed)" = "[$cell]" ]
+
+    test_images "[$(jq -c '.version = "2.339.1"' <<< "$cell")]"
+    [ "$status" -eq 1 ]
+    [ "$(passed)" = "[]" ]
+    [[ "$output" == *"expected: '2.339.1', got: '2.339.0'"* ]]
+    [ "$(grep -c '  FAIL ' <<< "$output")" -eq 1 ]
+}
+
 @test "every container that declares a Linux image has an executable test.sh" {
     local declaration container matrix checked=''
     source "$HELPERS_DIR/logging.sh"

@@ -212,8 +212,8 @@ versions:
         flavor: full
 ```
 
-Declare every version under `versions`, each with its precise tag, and never `latest`: the workflow adds the `latest`
-tag itself. A container without variants has the same file, with its versions only. A run stops in its plan when an
+Declare every version under `versions`, each with its precise tag, and never `latest`: the workflow adds the aliases.
+Each variant of the current version gets its own, `latest-<variant>`, and the default one gets `latest`. A container without variants has the same file, with its versions only. A run stops in its plan when an
 image that it selected is not there, or when the plan has an image that it did not select.
 
 ### Output Tags

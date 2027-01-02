@@ -1234,7 +1234,7 @@ runner-2.339.1.tar.gz: 2.339.1 $arch linux" ]
         [ ! -s "$STAND_IN/prepared" ]
 
         # One version cannot be prepared, the first or the last: the other one is, and the
-        # build starts. Only the image of this version does not build.
+        # build starts. The stand-in fails the build of this image: the other one keeps its digest.
         cp "$STAND_IN/with-runner.json" "$STAND_IN/cells.json"
         for refused in 2.339.0 2.339.1; do
             ready=$([[ "$refused" == 2.339.0 ]] && echo 2.339.1 || echo 2.339.0)
@@ -1309,7 +1309,7 @@ _setup_fleet() {
     _fix_versions github-runner 2.339.1 2.339.0
     _fix_versions postgres 18 17
     yq -i '.versions[].variants |= map(select(.name == "base" or .name == "vector")) | .tests.e2e.flavor = "vector"' postgres/variants.yaml
-    printf '%s\n' '#!/bin/sh' 'case "$1" in --tag-suffix) echo -alpine ;; 17) echo 17.9-alpine ;; *) echo 18.3-alpine ;; esac' > postgres/version.sh
+    printf '%s\n' '#!/bin/sh' 'case "$1" in --tag-suffix) echo -alpine ;; 17) [ -e "$FLEET/detected" ] && echo 17.10-alpine || echo 17.9-alpine ;; *) echo 18.3-alpine ;; esac' > postgres/version.sh
     # The test of the images accepts them all.
     printf '%s\n' '#!/bin/sh' 'echo "passed_cells=$PUSHED_CELLS" >> "$GITHUB_OUTPUT"' > scripts/test-pushed-images.sh
     chmod +x scripts/*.sh postgres/version.sh
@@ -1325,7 +1325,8 @@ EOF
     # docker builds what it is asked for, the targets that the command names or else the
     # default group, and the targets on which these are based. It
     # logs the images by name, without the suffix of the architecture, and the image of the
-    # run that each one is built on. Without one, BuildKit reads the FROM in the registry.
+    # run that each one is built on. Without one, BuildKit reads the FROM in the registry:
+    # for wordpress, the log has the reference that the call gives.
     # Each image has its own digest on each architecture, which the file digests describes,
     # and each tag is logged with the images that it joins, or the tag that it copies.
     cat > "$bin/docker" <<'EOF'
@@ -1357,7 +1358,8 @@ case "$*" in
             def bases: [$targets[.].contexts // {} | .[] | select(startswith("target:")) | ltrimstr("target:")];
             ($asked[] | "asked \($arch) \(image)"),
             ([$asked[] | recurse(bases[])] | unique[] | "built \($arch) \(image)"),
-            ($asked[] | "base \($arch) \(image) on \([bases[] | image] | join(",") | if . == "" then "its FROM" else . end)")' "$file" --args "${asked[@]}" >> "$FLEET/log" || exit 1
+            ($asked[] | (if startswith("wordpress_") then $targets[.] | "\(.args.REMOTE_CR)/php:\(.args.PHP_TAG)" as $from | .contexts[$from, ($from | rtrimstr(":latest"))] // $from
+                else "its FROM" end) as $named | "base \($arch) \(image) on \([bases[] | image] | join(",") | if . != "" then . else $named end)")' "$file" --args "${asked[@]}" >> "$FLEET/log" || exit 1
         while read -r target image; do
             jq -n --arg target "$target" --arg digest "$(digest_of "$image-$arch")" '{($target): {"containerimage.digest": $digest}}'
         done < <(jq -r '.target | to_entries[] | "\(.key) \(.value.tags[0] | split("/")[-1] | rtrimstr("${ARCH_SUFFIX}"))"' "$file") \
@@ -1369,7 +1371,7 @@ case "$*" in
         while [[ "$1" == -t ]]; do tags+=("$2"); shift 2; done
         for source in "$@"; do
             [[ "$source" != *@* ]] || source="${source%@*}@$(sed -n "s/^${source##*@} //p" "$FLEET/digests" | sort -u)"
-            sources+=("${source#ghcr.io/me/}")
+            sources+=("$source")
         done
         for tag in "${tags[@]}"; do
             echo "tag $tag" >> "$FLEET/log"
@@ -1397,7 +1399,7 @@ _play_run() {
     local context job given
     : > "$FLEET/log"
     : > "$FLEET/downloads"
-    rm -rf "$TEST_TEMP_DIR/play-artifacts"
+    rm -rf "$TEST_TEMP_DIR/play-artifacts" "$FLEET/detected"
     context=$(jq -cn '{inputs: {}, secrets: {GITHUB_TOKEN: "token", DOCKERHUB_USERNAME: "me", DOCKERHUB_TOKEN: "token"},
         github: {event_name: "workflow_dispatch", ref: "refs/heads/master", repository: "me/repo", repository_owner: "me", actor: "me",
             run_id: "77", run_attempt: "1", event: {}},
@@ -1410,12 +1412,19 @@ _play_run() {
         context=$(jq -c --arg job "$job" --argjson given "$given" '.needs[$job] = ($given | {result, outputs})' <<< "$context")
         [[ "$(jq -r .result <<< "$given")" == skipped ]] || PLAYED+=" $job=$(jq -r .result <<< "$given")"
         case "$job" in
+            # A new PostgreSQL appears upstream once the run has read its version.
+            detect-containers) touch "$FLEET/detected" ;;
             select-builds)
                 _log_images selected <<< "$(jq -r .outputs.bake_builds <<< "$given")"
                 _log_images matrix <<< "$(jq -r .outputs.matrix_builds <<< "$given")"
                 ;;
             bake-plan) [[ ! -e bake-plan.json ]] || _log_images planned < bake-plan.json ;;
-            bake-build-*) _log_images "result ${job##*-}" <<< "$(jq -r '.outputs.pushed_cells // "" | if . == "" then "[]" else . end' <<< "$given")" ;;
+            bake-build-*)
+                _log_images "result ${job##*-}" <<< "$(jq -r '.outputs.pushed_cells // "" | if . == "" then "[]" else . end' <<< "$given")"
+                # The results that the next jobs download.
+                find "$TEST_TEMP_DIR/play-artifacts/build-result-bake-${job##*-}-77" -name '*.json' -exec cat {} + 2> /dev/null \
+                    | jq -r --arg arch "${job##*-}" '"handed \($arch) \(.container):\(.tag)" + (if .result == "success" and .arch == $arch then "" else " \(.result) \(.arch)" end)' >> "$FLEET/log"
+                ;;
         esac
     done
 }
@@ -1439,11 +1448,11 @@ _assert_published() {
     tags=$(printf '%s\n' $2 | sed 's/=.*//' | sort | paste -sd' ')
     for tag in $2; do
         image="${tag#*=}" tag="${tag%%=*}"
-        echo "sources docker.io/me/$tag $tag"
-        echo "sources ghcr.io/me/$tag ${image%%:*}@$image-amd64+${image%%:*}@$image-arm64"
+        echo "sources docker.io/me/$tag ghcr.io/me/$tag"
+        echo "sources ghcr.io/me/$tag ghcr.io/me/${image%%:*}@$image-amd64+ghcr.io/me/${image%%:*}@$image-arm64"
     done | sort > "$FLEET/expected-sources"
     diff <(grep '^sources ' "$FLEET/log" | sort) "$FLEET/expected-sources" || { tail -60 "$TEST_TEMP_DIR/play-log"; return 1; }
-    for stage in selected planned 'asked amd64' 'asked arm64' 'result amd64' 'result arm64' 'tag ghcr.io/me/' 'tag docker.io/me/'; do
+    for stage in selected planned 'asked amd64' 'asked arm64' 'result amd64' 'result arm64' 'handed amd64' 'handed arm64' 'tag ghcr.io/me/' 'tag docker.io/me/'; do
         [[ "$stage" == tag* ]] && expected="$tags" || expected="$images"
         if [[ "$(sed -n "s|^$stage *||p" "$FLEET/log" | sort | paste -sd' ')" != "$expected" ]]; then
             printf '%s:\n%s\nexpected:\n%s\n' "$stage" "$(grep "^$stage" "$FLEET/log")" "$expected"
@@ -1538,8 +1547,8 @@ ONE_VARIANT='.inputs = {rebuild: "none", container: "github-runner", scope_versi
     _play_run '.inputs = {rebuild: "none", container_scopes: "{\"php\":{\"versions\":\"8.5.14-fpm-alpine\"},\"wordpress\":{}}"}'
     _assert_published 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine' 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine wordpress:latest=wordpress:7.2.0-alpine'
     # wordpress is built on php:latest, which is not the php of this run.
-    [ "$(_logged 'base amd64')" = 'php:8.5.14-fpm-alpine on its FROM wordpress:7.2.0-alpine on its FROM' ]
-    [ "$(_logged 'base arm64')" = 'php:8.5.14-fpm-alpine on its FROM wordpress:7.2.0-alpine on its FROM' ]
+    [ "$(_logged 'base amd64')" = 'php:8.5.14-fpm-alpine on its FROM wordpress:7.2.0-alpine on ghcr.io/me/php:latest' ]
+    [ "$(_logged 'base arm64')" = 'php:8.5.14-fpm-alpine on its FROM wordpress:7.2.0-alpine on ghcr.io/me/php:latest' ]
 }
 
 @test "run: one variant of one older version leaves out the other variant of its distribution" {
@@ -1578,19 +1587,33 @@ _refused_run() {
     versions='[{"tag": "18"}, {"tag": "18.1"}]' yq '.versions = env(versions)' "$declared" > debian/variants.yaml
     DEBIAN_VERSION=18 _play_run '.inputs = {rebuild: "none", container: "debian"}'
     _refused_run debian:18 'could not resolve authoritative full_version for bake cell debian version=18.1'
+
+    # Two tags that give one name of target.
+    versions='[{"tag": "1.2-a"}, {"tag": "1.2_a"}]' yq '.versions = env(versions)' "$declared" > debian/variants.yaml
+    DEBIAN_VERSION=1.2-a _play_run '.inputs = {rebuild: "none", container: "debian", build_all_retained: "true"}'
+    _refused_run debian:1.2_a 'several images have the same bake target debian_1_2_a: debian:1.2-a debian:1.2_a'
+
+    # Two containers that give one name of target.
+    local container
+    for container in sample-app sample_app; do
+        cp -r debian "$container"
+        versions='[{"tag": "1"}]' yq '.versions = env(versions)' "$declared" > "$container/variants.yaml"
+    done
+    DEBIAN_VERSION=1 _play_run '.inputs = {rebuild: "none", container_scopes: "{\"sample-app\":{},\"sample_app\":{}}"}'
+    _refused_run sample_app:1 'several images have the same bake target sample_app_1: sample-app:1 sample_app:1'
+    # The document of the builds refuses them too.
+    DEBIAN_VERSION=1 GITHUB_REPOSITORY_OWNER=me REMOTE_CR=ghcr.io/me run ./scripts/generate-bake-hcl.sh sample-app sample_app
+    [ "$status" -ne 0 ]
+    [[ "$output" == *'sample-app:1 and sample_app:1 have the same bake target sample_app_1'* ]]
 }
 
-@test "run: two images with one bake target, selected or only a base, are named and nothing is built" {
-    local inputs
+@test "run: two bases with one bake target are named, and nothing is built" {
     _setup_fleet
     _fix_versions php 1.2-a 1.2_a
-    for inputs in '{rebuild: "none", container: "php", build_all_retained: "true"}' '{rebuild: "none", container: "wordpress"}'; do
-        : > "$TEST_TEMP_DIR/play-log"
-        _play_run ".inputs = $inputs"
-        [[ "$PLAYED" == *' bake-build-amd64=failure bake-build-arm64=failure '* ]]
-        [ "$(grep -c 'php:1.2-a and php:1.2_a have the same bake target php_1_2_a' "$TEST_TEMP_DIR/play-log")" -ge 2 ]
-        [ "$(grep '^asked\|^built\|^result\|^tag' "$FLEET/log")" = '' ]
-    done
+    _play_run '.inputs = {rebuild: "none", container: "wordpress"}'
+    [[ "$PLAYED" == *' bake-build-amd64=failure bake-build-arm64=failure '* ]]
+    [ "$(grep -c 'php:1.2-a and php:1.2_a have the same bake target php_1_2_a' "$TEST_TEMP_DIR/play-log")" -ge 2 ]
+    [ "$(grep '^asked\|^built\|^result\|^tag' "$FLEET/log")" = '' ]
 }
 
 @test "run: a job that stops before it reads the list of its containers writes a result for no image" {
