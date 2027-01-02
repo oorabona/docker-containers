@@ -648,3 +648,26 @@ NODE
             || { echo "$readme speaks of the SBOM without a link to the guide"; return 1; }
     done
 }
+
+@test "collect_variants_json: a version lists the variants it lacks with the reason" {
+    mkdir -p "$TEST_DIR/employees"
+    cat > "$TEST_DIR/employees/variants.yaml" <<'YAML'
+versions:
+  - tag: "2"
+    variants:
+      - name: base
+      - name: full
+  - tag: "3"
+    unavailable:
+      - variants: [full]
+        reason: "Not supported: yet"
+    variants:
+      - name: base
+YAML
+    collect_variant_json() { jq -nc --arg name "$3" '{name: $name}'; }
+
+    run collect_variants_json employees "$TEST_DIR/employees" 3 "" true
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.versions[] | {tag, unavailable}]' <<<"$output")" = \
+        '[{"tag":"2","unavailable":null},{"tag":"3","unavailable":[{"variants":["full"],"reason":"Not supported: yet"}]}]' ]
+}

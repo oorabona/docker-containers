@@ -166,10 +166,7 @@ _postgres_oldest_major() {
 }
 
 _postgres_expected_cell_count() {
-    local majors variants
-    majors=$(_postgres_majors | wc -l)
-    variants=$(yq -r '.versions[0].variants | length' "${PROJECT_ROOT}/postgres/variants.yaml")
-    echo $((majors * variants))
+    yq -r '[.versions[].variants[]] | length' "${PROJECT_ROOT}/postgres/variants.yaml"
 }
 
 _postgres_expected_flavor_count() {
@@ -1389,6 +1386,20 @@ YAML
     [ "$count" -eq "$(_postgres_expected_cell_count)" ]
     [ "$majors" = "$(_postgres_majors_joined)" ]
     [ "$flavor_count" -eq "$(_postgres_expected_flavor_count)" ]
+}
+
+# Catches, in the plan: a flavor whose extension does not support 19 being added,
+# one of the four being dropped, or 19 being marked as the latest version.
+@test "postgres 19 is planned as four flavors and is not marked as the latest version" {
+    _run_generator --include-final-build --cells postgres
+    [ "$status" -eq 0 ]
+
+    local pg19 latest
+    pg19=$(echo "$output" | jq -c '[.[] | select(.tag | startswith("19")) | [.tag, .is_latest_version]] | sort')
+    latest=$(echo "$output" | jq -c '[.[] | select(.is_latest_version) | .tag] | sort')
+
+    [ "$pg19" = '[["19-alpine",false],["19-alpine-analytics",false],["19-alpine-spatial",false],["19-alpine-vector",false]]' ]
+    [ "$latest" = '["18-alpine","18-alpine-analytics","18-alpine-distributed","18-alpine-full","18-alpine-spatial","18-alpine-timeseries","18-alpine-vector"]' ]
 }
 
 @test "postgres bake graph materializes inline base/vector/timeseries Dockerfiles offline" {

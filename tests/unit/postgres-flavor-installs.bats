@@ -879,3 +879,14 @@ teardown() {
         done < <(grep -oE '@@[A-Z0-9_]+@@' "$template" | sort -u)
     done
 }
+
+@test "the generator refuses the flavors declared as unavailable for the major, wherever the template is" {
+    cp "$PROJECT_ROOT/postgres/Dockerfile" "$BATS_TEST_TMPDIR/Dockerfile"
+    local flavor
+    for flavor in timeseries full distributed; do
+        run --separate-stderr bash "$PROJECT_ROOT/postgres/generate-dockerfile.sh" "$BATS_TEST_TMPDIR/Dockerfile" "$flavor" 19-alpine
+        [ "$status" -ne 0 ]
+        [ -z "$output" ]
+        [[ "$stderr" == *"PostgreSQL 19 has no $flavor variant: "* ]]
+    done
+}

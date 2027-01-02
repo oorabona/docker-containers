@@ -435,7 +435,7 @@ collect_variant_json() {
 # Handles both multi-version (postgres) and single-version (terraform) layouts
 collect_variants_json() {
     local container="$1" container_dir="$2" current_version="$3"
-    local ver_tag variant_name base_tag var_json
+    local ver_tag variant_name base_tag unavailable var_json
 
     if [[ "$(version_count "$container_dir")" -gt 0 ]]; then
         # Multi-version: {has_variants: true, versions: [{tag, base_tag, variants: [...]}]}
@@ -447,11 +447,17 @@ collect_variants_json() {
             # only variant, without a name.
             [[ "${#names[@]}" -gt 0 ]] || names=("")
             base_tag=$(variant_image_tag "$ver_tag" "base" "$container_dir")
+            # Variants other versions have and this one lacks, with the reason.
+            unavailable=$(ver_tag="$ver_tag" yq -o=json -I=0 \
+                '[.versions[] | select(.tag == strenv(ver_tag)) | .unavailable // [] | .[]]' \
+                "$container_dir/variants.yaml") || return 1
             for variant_name in "${names[@]}"; do
                 var_json=$(collect_variant_json "$container" "$container_dir" "$variant_name" "$ver_tag" true) || return 1
                 printf '%s\n' "$var_json"
             done | jq -s --arg tag "$ver_tag" --arg base_tag "$base_tag" \
-                '{tag: $tag, base_tag: $base_tag, variants: .}' || return 1
+                --argjson unavailable "$unavailable" \
+                '{tag: $tag, base_tag: $base_tag, variants: .}
+                 + (if ($unavailable | length) > 0 then {unavailable: $unavailable} else {} end)' || return 1
         done < <(list_versions "$container_dir") | jq -s '{has_variants: true, versions: .}'
     else
         # Single-version: {has_variants: true, variants: [...]}

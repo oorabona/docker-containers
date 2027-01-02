@@ -13728,9 +13728,10 @@ EOF
         return 0
     }
 
+    echo "FROM scratch" > "$TEST_TEMP_DIR/Dockerfile"
     parse_args postgres --no-cache
     [ "$NO_CACHE" = "true" ]
-    build_ext_image pgvector 0.8.2 https://github.com/pgvector/pgvector 18 Dockerfile .
+    build_ext_image pgvector 0.8.2 https://github.com/pgvector/pgvector 18 "$TEST_TEMP_DIR/Dockerfile" .
 
     local buildx_line
     buildx_line=$(grep 'buildx build' "$docker_calls")
@@ -13753,13 +13754,14 @@ EOF
         return 0
     }
 
+    echo "FROM scratch" > "$TEST_TEMP_DIR/Dockerfile"
     LOCAL_ONLY=true
     FORCE=false
-    build_ext_image pgvector 0.8.2 https://github.com/pgvector/pgvector 18 Dockerfile .
+    build_ext_image pgvector 0.8.2 https://github.com/pgvector/pgvector 18 "$TEST_TEMP_DIR/Dockerfile" .
 
     LOCAL_ONLY=false
     FORCE=true
-    build_ext_image pgvector 0.8.2 https://github.com/pgvector/pgvector 18 Dockerfile .
+    build_ext_image pgvector 0.8.2 https://github.com/pgvector/pgvector 18 "$TEST_TEMP_DIR/Dockerfile" .
 
     local -a buildx_lines
     mapfile -t buildx_lines < <(grep 'buildx build' "$docker_calls")

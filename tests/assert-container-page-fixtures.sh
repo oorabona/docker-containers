@@ -719,4 +719,32 @@ else
   classify_grep_status $? 'selected invalid-source provenance term has no explicit not-recorded value'
 fi
 
+# Variants a version does not have, and the version the latest tags follow.
+assert_text() {
+  python3 "${EXTRACTOR}" text "${PAGE}" | grep -F -- "$1" >/dev/null || fail "missing text: $1"
+}
+
+assert_class_count() {
+  local count
+  count=$(python3 "${EXTRACTOR}" count --class "$1" "${PAGE}") || fail "could not count class $1"
+  [[ ${count} -eq $2 ]] || fail "expected $2 element(s) of class $1; found ${count}"
+}
+
+PAGE="${SITE_DIR}/container/postgres/index.html"
+assert_class_count variants-unavailable 1
+assert_class_count version-latest 1
+assert_text '18 latest'
+assert_text 'Not available for 19:'
+assert_text 'timeseries, full: First reason.'
+assert_text 'distributed: Second reason.'
+assert_text 'full Not available. First reason.'
+assert_text 'distributed Not available. Second reason.'
+
+PAGE="${SITE_DIR}/index.html"
+assert_class_count variants-unavailable 1
+assert_class_count version-latest 1
+assert_text 'bogus-dashboard latest'
+assert_text 'Not available for newer-major:'
+assert_text 'timeseries, full: First reason.'
+
 echo 'PASS: container page fixture assertions'

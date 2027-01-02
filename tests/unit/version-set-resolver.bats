@@ -888,3 +888,39 @@ YAMLEOF
     count=$(echo "$output" | jq 'length')
     [[ "$count" -eq 12 ]]
 }
+
+@test "monitor refresh skips the PostgreSQL majors above max_pg_version" {
+    local work
+    work="$BATS_TEST_TMPDIR/refresh"
+    mkdir -p "$work/postgres/extensions" "$work/scripts/resolvers"
+    printf 'versions:\n  - tag: "18"\n  - tag: "19"\n  - tag: "17"\n  - tag: "16"\n' > "$work/postgres/variants.yaml"
+    printf 'extensions:\n  timescaledb:\n    version: "2.32.3"\n    max_pg_version: 17\n' \
+        > "$work/postgres/extensions/config.yaml"
+    printf 'echo "$PG_MAJOR" >> calls\necho "[\\"$CEILING_VERSION\\"]"\n' \
+        > "$work/scripts/resolvers/timescaledb-ha.sh"
+    yq -r '.jobs[].steps[] | select(.name == "Refresh timescaledb committed version-set") | .run' \
+        "$PROJECT_ROOT/.github/workflows/upstream-monitor.yaml" > "$work/step.sh"
+
+    run bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 0 ] || { echo "$output" >&2; return 1; }
+    run cat "$work/calls"
+    [ "$output" = $'17\n16' ]
+    run jq -c . "$work/postgres/extensions/timescaledb-version-set.json"
+    [ "$output" = '{"timescaledb":{"pg16":["2.32.3"],"pg17":["2.32.3"]}}' ]
+
+    # Without a cap, every major is refreshed.
+    yq -i 'del(.extensions.timescaledb.max_pg_version)' "$work/postgres/extensions/config.yaml"
+    rm "$work/calls"
+    run bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 0 ]
+    run cat "$work/calls"
+    [ "$output" = $'18\n19\n17\n16' ]
+
+    # With every major above the cap, the step stops and names the cause.
+    yq -i '.extensions.timescaledb.max_pg_version = 15' "$work/postgres/extensions/config.yaml"
+    rm "$work/calls"
+    run bash -c 'cd "$1" && bash step.sh' _ "$work"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"No PostgreSQL major is within max_pg_version (15)"* ]]
+    [ ! -e "$work/calls" ]
+}

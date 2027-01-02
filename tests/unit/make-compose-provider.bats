@@ -782,3 +782,22 @@ EOF
 
     [ "$status" -eq 0 ]
 }
+
+@test "make run postgres passes the requested tag, and the data stays in the volume" {
+    cat > "$COMPOSE_FREE_PATH/docker" <<'EOF'
+#!/bin/sh
+printf '%s' "$TAG" > "$TEST_TEMP_DIR/tag"
+EOF
+    chmod +x "$COMPOSE_FREE_PATH/docker"
+    run_make_with_controlled_path run postgres 17-alpine-vector
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TEST_TEMP_DIR/tag")" = "17-alpine-vector" ]
+
+    local compose="$PROJECT_ROOT/postgres/docker-compose.yml"
+    [ "$(yq -r '.services.postgres.image' "$compose")" = '${DOCKER_REGISTRY:-ghcr.io/oorabona/}postgres:${TAG:-18-alpine}' ]
+    local target
+    target=$(yq -r '.services.postgres.volumes[0] | split(":") | .[1]' "$compose")
+    # 16 and 17 keep their data there by default, so an existing volume is found.
+    [ "$target" = /var/lib/postgresql/data ]
+    [ "$(yq -r '.services.postgres.environment[] | select(test("^PGDATA="))' "$compose")" = "PGDATA=$target" ]
+}

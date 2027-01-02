@@ -767,3 +767,17 @@ EOF
     ROOT_DIR="$TEST_TEMP_DIR" CONTAINER="postgres" PATH="$test_path" run validate_prerequisites
     [ "$status" -eq 0 ]
 }
+
+@test "a run limited to one extension skips the majors it does not support" {
+    local mode
+    for mode in "" --pull-only --finalize-multiarch; do
+        # shellcheck disable=SC2086 # an empty mode must disappear
+        run bash -c '"$@" 2>&1' _ "$SCRIPTS_DIR/build-extensions.sh" postgres --major-version 19 --extension timescaledb --dry-run $mode
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"timescaledb supports PostgreSQL up to 18; nothing to do for 19"* ]]
+    done
+
+    # The list is a query about the major, not a build.
+    run bash -c '"$@" 2>&1' _ "$SCRIPTS_DIR/build-extensions.sh" postgres --major-version 19 --extension timescaledb --list
+    [[ "$output" != *"nothing to do for 19"* ]]
+}

@@ -1560,9 +1560,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Read PG versions from variants.yaml
-          pg_versions=$(yq -r '.versions[].tag' postgres/variants.yaml | tr '\n' ' ')
+          # Read PG versions from variants.yaml, without the majors this
+          # extension does not support: the resolver fails on those.
+          max_pg=$(yq -r '.extensions.timescaledb.max_pg_version // 999' postgres/extensions/config.yaml)
+          pg_versions=$(yq -r '.versions[].tag' postgres/variants.yaml | awk -v max="$max_pg" '$1 + 0 <= max + 0' | tr '\n' ' ')
           echo "PG versions: $pg_versions"
+          if [[ -z "$pg_versions" ]]; then
+            echo "::error::No PostgreSQL major is within max_pg_version ($max_pg) of timescaledb"
+            exit 1
+          fi
 
           # Read the NEW ceiling written by "Apply dependency updates"
           CEILING_VERSION=$(yq -r '.extensions.timescaledb.version' postgres/extensions/config.yaml)

@@ -1,12 +1,7 @@
 services:
   postgres:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        VERSION: ${VERSION:-14}
-        LOCALES: ${LOCALES:-"fr_FR en_US"}
-    image: ${DOCKER_REGISTRY:-}postgres:${TAG:-14}
+    # Another flavor or major: TAG=17-alpine-vector docker compose up -d
+    image: ${DOCKER_REGISTRY:-ghcr.io/oorabona/}postgres:${TAG:-18-alpine}
     container_name: postgres
     # Security hardening
     read_only: true
@@ -28,6 +23,9 @@ services:
       - POSTGRES_USER
       - POSTGRES_DB
       - PGHOST=127.0.0.1
+      # From PostgreSQL 18 on, the default path is elsewhere. This one works for
+      # every major, and keeps the data of a volume created by 16 or 17.
+      - PGDATA=/var/lib/postgresql/data
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:

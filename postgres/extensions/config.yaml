@@ -9,6 +9,7 @@
 
 # PostgreSQL versions to support
 pg_versions:
+  - "19"
   - "18"
   - "17"
   - "16"
@@ -129,6 +130,8 @@ extensions:
     initdb:
       mode: create
     priority: 3
+    # 2.32 refuses to compile against PG 19
+    max_pg_version: 18
     version_set:
       resolver: "scripts/resolvers/timescaledb-ha.sh"
       retain_count: 12

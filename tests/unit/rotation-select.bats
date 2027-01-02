@@ -11,12 +11,18 @@ setup() {
     export OWNER="test-owner"
     # The real config supplies the pair universe, but the tests below name one
     # pgvector pair and one postgis pair literally. Pin those versions in a private
-    # copy so a routine bump in postgres/extensions/config.yaml does not break them:
+    # copy, with the majors, so a routine bump in postgres/extensions/config.yaml does not break them:
     # they exercise the selector's ranking, not which version upstream ships today.
     export EXT_CONFIG="$TEST_TEMP_DIR/config.yaml"
     cp "$PROJECT_ROOT/postgres/extensions/config.yaml" "$EXT_CONFIG"
     yq -i '.extensions.pgvector.version = "0.8.6"' "$EXT_CONFIG"
     yq -i '.extensions.postgis.version = "3.6.4"' "$EXT_CONFIG"
+    yq -i '.pg_versions = ["18", "17", "16"]' "$EXT_CONFIG"
+    # Every configured major publishes a full image, except where a test says otherwise.
+    export POSTGRES_DIR="$TEST_TEMP_DIR/postgres"
+    mkdir -p "$POSTGRES_DIR"
+    yq '{"versions": [.pg_versions[] | {"tag": ., "variants": [{"name": "full"}]}]}' \
+        "$EXT_CONFIG" > "$POSTGRES_DIR/variants.yaml"
     export GH_FIXTURE_DIR="$TEST_TEMP_DIR/ghcr"
     export GH_ISSUES_JSON='[]'
     export GH_API_MODE="success"
@@ -33,7 +39,7 @@ setup() {
 
 teardown() {
     teardown_temp_dir
-    unset GH_TOKEN OWNER EXT_CONFIG GH_FIXTURE_DIR GH_ISSUES_JSON GH_API_MODE GH_ISSUE_MODE GH_REPO_MODE GH_CALLS_FILE GITHUB_OUTPUT GH_STUB_PROBE STALENESS_DAYS
+    unset GH_TOKEN OWNER EXT_CONFIG POSTGRES_DIR GH_FIXTURE_DIR GH_ISSUES_JSON GH_API_MODE GH_ISSUE_MODE GH_REPO_MODE GH_CALLS_FILE GITHUB_OUTPUT GH_STUB_PROBE STALENESS_DAYS
 }
 
 _write_fresh_registry() {
@@ -231,6 +237,37 @@ _output_value() {
     [[ -z "$(_output_value extension)" ]]
     [[ -z "$(_output_value major)" ]]
     [[ -z "$(_output_value version)" ]]
+}
+
+@test "a major without a full variant is left out, even when overdue" {
+    yq -i '(.versions[] | select(.tag == "17") | .variants) = [{"name": "vector"}]' "$POSTGRES_DIR/variants.yaml"
+    _set_pair_updated_at pgvector 17 0.8.6 "2020-01-01T00:00:00Z"
+
+    _run_selector
+
+    [[ "$status" -eq 0 ]]
+    [[ "$output" != *$'\t17\t'* ]]
+    [[ "$output" == *$'pgvector\t18\t0.8.6\t'* ]]
+    [[ "$(_output_value selected)" == "false" ]]
+}
+
+@test "a major missing from the variants file refuses instead of being left out" {
+    yq -i 'del(.versions[] | select(.tag == "18"))' "$POSTGRES_DIR/variants.yaml"
+
+    _run_selector
+
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"Could not read the variants of PostgreSQL 18"* ]]
+}
+
+@test "an unreadable variants file refuses instead of leaving majors out" {
+    printf 'versions: [\n' > "$POSTGRES_DIR/variants.yaml"
+
+    _run_selector
+
+    [[ "$status" -ne 0 ]]
+    [[ "$output" == *"Could not read the variants of PostgreSQL 18"* ]]
+    [[ "$(cat "$GITHUB_OUTPUT")" == $'selected=false\nextension=\nmajor=\nversion=' ]]
 }
 
 @test "a single overdue pair is selected" {

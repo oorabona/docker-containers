@@ -131,11 +131,27 @@ Fix the extension, or choose "Re-run failed jobs" for a passing problem: the lis
 - In a pull request whose extension plan failed, the e2e test can still build a PostgreSQL image on its runner.
 - `rebuild=sync` does not read these lists: it can still copy a PostgreSQL image of GHCR to Docker Hub.
 
-In a re-run, `build-and-push` and `create-manifest` read the branch or tag of the run once, when they start, and
-`bake-merge` before it publishes. They refuse, and ask for a new run, when it points to another commit or cannot be
-read. A branch that moves later does not stop them. Pull requests, dry runs and `rebuild=sync` are not checked.
-When `build-and-push` or `create-manifest` fails at its checkout in a re-run, as for a Git tag that moved or was
-deleted, its log says to start a new run in that case.
+The build gives each extension image a label that says which Dockerfile and source repository built it. A run on
+`master` that selects PostgreSQL reads the label of the published image of each extension, at its configured version,
+except with `skip_extensions`, `rebuild=sync` or in a dry run. The weekly run of system updates uses
+`skip_extensions`: it publishes PostgreSQL with the extension images that it finds.
+- Before the builds, in `plan-extension-legs`, for the extensions that the run does not already build again. With
+  `rebuild=force` or `rebuild=all`, none is read. An extension whose published image was built from something else, or
+  has no label, is built again, whatever the run changes. An image that cannot be read gives a warning.
+- After the merge, in `merge-extension-manifests`. When one of these images was built from something else, or cannot
+  be read, the job is red: no PostgreSQL image is published.
+
+A manual run limited by `scope_versions` or `scope_extensions` reads only what it is limited to. The older versions that
+an extension keeps are not read: PostgreSQL can take one that an earlier recipe built. See
+[PostgreSQL is held back](WORKFLOW_ARCHITECTURE.md#postgresql-is-held-back) for what to do then.
+
+In a re-run, `plan-extension-legs`, `build-and-push` and `create-manifest` read the branch or tag of the run once, when
+they start, and `bake-merge` before it publishes. They refuse, and ask for a new run, when it points to another commit
+or cannot be read. A branch that moves later does not stop them. Pull requests and dry runs are not checked, and with
+`rebuild=sync` only `plan-extension-legs` checks.
+When `detect-containers`, `plan-extension-legs`, `build-and-push` or `create-manifest` fails at its checkout in a
+re-run, as for a Git tag that moved or was deleted, its log says to start a new run in that case. Pull requests and dry
+runs do not have this message.
 
 **Features:**
 - Native multi-architecture builds (separate amd64/arm64 runners, no QEMU)

@@ -20,6 +20,11 @@ source "$HELPERS_DIR/gha.sh"
 # shellcheck source=helpers/validate-extensions-schema.sh
 source "$HELPERS_DIR/validate-extensions-schema.sh"
 
+if ! declare -F unavailable_variant_reason &>/dev/null; then
+    # shellcheck source=variant-utils.sh
+    source "$HELPERS_DIR/variant-utils.sh"
+fi
+
 # Source generic template utilities (provides expand_template, has_template_markers)
 if ! declare -F expand_template &>/dev/null; then
     source "$HELPERS_DIR/template-utils.sh"
@@ -227,6 +232,41 @@ image_exists_in_registry() {
     fi
 
     return 1
+}
+
+# The label of an extension image that says which recipe built it.
+EXT_RECIPE_LABEL="io.github.oorabona.extension.recipe"
+
+# ext_recipe <Dockerfile> <source repository>
+# Prints what identifies a recipe. Fails, and prints nothing, when a part cannot be read.
+ext_recipe() {
+    local hash
+    [[ -n "$2" ]] || return 1
+    hash=$(set -o pipefail; { cat "$1" && printf 'EXT_REPO=%s\n' "$2"; } | sha256sum) || return 1
+    printf '%s\n' "${hash:0:16}"
+}
+
+# ext_has_recipe <image index> <recipe>
+# 0: both architectures were built from it. 1: no image, or something else. Other: no
+# usable answer. The answer is one JSON document; what docker says beside it is only for
+# the log, or says that there is no image.
+ext_has_recipe() {
+    local answer said said_file rc=0
+    said_file=$(mktemp) || return 2
+    answer=$(timeout -k 5 8 docker buildx imagetools inspect --format '{{json .Image}}' "$1" 2> "$said_file") || rc=$?
+    said=$(< "$said_file")
+    rm -f "$said_file"
+    if [[ "$rc" -eq 0 ]]; then
+        if jq -es 'length == 1 and (.[0] | type == "object" and . != {})' <<< "$answer" >/dev/null 2>&1; then
+            jq -e --arg label "$EXT_RECIPE_LABEL" --arg recipe "$2" \
+                'all(."linux/amd64", ."linux/arm64"; .config.Labels[$label] == $recipe)' <<< "$answer" >/dev/null
+            return
+        fi
+    elif [[ "$said" == *"$1: not found" ]]; then
+        return 1
+    fi
+    log_warning "$1: no usable answer: $(_escape_gha_command "${said:0:500} ${answer:0:500}")"
+    return 2
 }
 
 # _image_registry_probe_3state <image>
@@ -1333,6 +1373,14 @@ generate_dockerfile() {
 
     if ! validate_extensions_schema "$config_file"; then
         log_error "generate_dockerfile: extensions schema validation failed for ${config_file}"
+        return 1
+    fi
+
+    # Without its main extension, the image would not be the flavor asked for.
+    local missing_reason
+    missing_reason=$(unavailable_variant_reason "$(dirname "$config_file")/.." "$flavor" "$pg_major") || return 1
+    if [[ -n "$missing_reason" ]]; then
+        log_error "PostgreSQL ${pg_major} has no ${flavor} variant: ${missing_reason}"
         return 1
     fi
 

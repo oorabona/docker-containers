@@ -57,6 +57,14 @@
               medium: 7
               low: 6
               info: 5
+    - tag: newer-major
+      unavailable:
+        - variants: [timeseries, full]
+          reason: "First reason."
+      variants:
+        - name: base
+          tag: newer-major-alpine
+
 # The current version is not published; older images are, a Windows one among them.
 - name: fixture-dashboard-unpublished
   current_version: "10.0"
