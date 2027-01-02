@@ -44,7 +44,7 @@ on:
         type: string
         default: ''
       scope_extensions:
-        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when another Dockerfile or source repository built the image of the configured version). Empty = all.'
+        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when the image of the configured version has no label of this Dockerfile and source repository). Empty = all.'
         required: false
         type: string
         default: ''
@@ -147,7 +147,7 @@ on:
         type: string
         default: ''
       scope_extensions:
-        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when another Dockerfile or source repository built the image of the configured version). Empty = all.'
+        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when the image of the configured version has no label of this Dockerfile and source repository). Empty = all.'
         required: false
         type: string
         default: ''
@@ -467,8 +467,8 @@ jobs:
     outputs:
       majors: ${{ steps.plan.outputs.majors }}
       container_scopes: ${{ steps.recipes.outputs.container_scopes || needs.detect-containers.outputs.container_scopes }}
-      # The extensions whose published image, at the configured version, has another
-      # recipe than this commit.
+      # The extensions whose published image, at the configured version, is absent or does
+      # not have the recipe of this commit on both architectures.
       stale_extensions: ${{ steps.recipes.outputs.stale_extensions }}
     steps:
       - name: Checkout repository

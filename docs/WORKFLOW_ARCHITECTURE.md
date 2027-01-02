@@ -180,9 +180,9 @@ For a passing problem, choose "Re-run failed jobs": the lists are computed again
 
 #### PostgreSQL is held back
 
-On `master`, `merge-extension-manifests` checks the published image of each extension that the run covers, at its
-configured version. It is red when one of them was not built from the Dockerfile and the source repository of the
-commit, or cannot be read. The older versions that an extension keeps are not read: PostgreSQL can take one that an
+On `master`, except with `rebuild=sync` or in a dry run, `merge-extension-manifests` checks the published image of each
+extension that the run covers, at its configured version. It is red when one of them was not built from the Dockerfile
+and the source repository of the commit, or cannot be read. With `skip_extensions`, the job does not run. The older versions that an extension keeps are not read: PostgreSQL can take one that an
 earlier recipe built. Its log has one or more of these messages:
 
 | Message | What to do |

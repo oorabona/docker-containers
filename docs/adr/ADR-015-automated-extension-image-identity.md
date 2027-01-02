@@ -65,14 +65,14 @@ Reuse: the identity-suffix **threading** through `ext_image_name` / `ext_ref_res
 An edited Dockerfile or source repository is now picked up on its own, without this plan. The image names keep their
 form. Since this change, the build gives each extension image the label `io.github.oorabona.extension.recipe`, a hash
 of the bytes of its Dockerfile and of its declared repository. An image published earlier has no label until it is
-built again. In a run on `master` that builds extensions, `scripts/extension-recipes.sh` compares the label with the
+built again. In a run on `master` that builds extensions, except a dry run or `rebuild=sync`, `scripts/extension-recipes.sh` compares the label with the
 commit twice, at the configured version of each extension: before the builds, for the extensions that the run does not
 already build again, and after the merge, for all of them, or for those that a manual run is limited to (#2597).
 
 The label covers less than the declared-input record of step 1. It leaves out the source commit behind a tag, the base
 image, the Alpine packages and `build_deps`. The older versions that an extension retains have the label too, but it is
-not read. As the name is shared, two runs can still write one over the other: when that happens to a configured version
-before the check after the merge, PostgreSQL is held back.
+not read. As the name is shared, two runs can still write one over the other: PostgreSQL is held back when the
+check after the merge finds another recipe on a configured version.
 
 ## Precondition: `build_deps` is not yet an authoritative input
 

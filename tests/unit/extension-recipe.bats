@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 
-# PostgreSQL is published with the recipe of its commit for the configured version of each
-# extension, or not at all. The runs are those of tests/extension_run.bash: the jobs of
+# A run on master that builds extensions publishes PostgreSQL with the recipe of its commit
+# for the configured version of each extension that it covers, or not at all. The other runs
+# read no recipe. The runs are those of tests/extension_run.bash: the jobs of
 # auto-build.yaml play against a registry that keeps labels and digests. Each test starts
 # after a green first push.
 
