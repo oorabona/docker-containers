@@ -154,7 +154,7 @@ extensions:
       mode: create
     priority: 1
   postgis:
-    version: "3.7.0"
+    version: "3.7.1"
     description: "Geospatial database extension (PostGIS)"
     repo: "postgis/postgis"
     build_deps:
