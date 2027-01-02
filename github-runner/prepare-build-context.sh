@@ -51,15 +51,15 @@ else
     fetch=(curl -fsSL "https://github.com/actions/runner/releases/download/v${VERSION}/${FILE}" -o "$DOWNLOAD_DIR/$FILE")
 fi
 
-# An attempt starts without what the one before it left.
+# An attempt starts without what the one before it left, and fails when it gives no
+# file or an empty one.
 fetch_once() {
     rm -f -- "$DOWNLOAD_DIR/$FILE" || return 1
-    timeout -k 5 "${RUNNER_FETCH_TIMEOUT:-180}" "${fetch[@]}"
+    timeout -k 5 "${RUNNER_FETCH_TIMEOUT:-180}" "${fetch[@]}" && [[ -s "$DOWNLOAD_DIR/$FILE" ]]
 }
 
 log_info "Downloading runner agent: $FILE"
-if ! retry_with_backoff "${RUNNER_FETCH_ATTEMPTS:-5}" "${RUNNER_FETCH_DELAY:-5}" fetch_once ||
-    [[ ! -s "$DOWNLOAD_DIR/$FILE" ]]; then
+if ! retry_with_backoff "${RUNNER_FETCH_ATTEMPTS:-5}" "${RUNNER_FETCH_DELAY:-5}" fetch_once; then
     log_error "Runner agent $VERSION was not downloaded: $FILE"
     exit 1
 fi

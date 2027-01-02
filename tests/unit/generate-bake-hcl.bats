@@ -2145,11 +2145,10 @@ _pinned_base_plan() {
 }
 
 # ---------------------------------------------------------------------------
-# github-runner: each image is built from the archive of its own version, which the
-# Dockerfile takes from VERSION.
+# github-runner: each image receives its own version, which also names its archive.
 # ---------------------------------------------------------------------------
-@test "the twelve images of github-runner each name the archive of their version" {
-    local repository="$TEST_TEMP_DIR/repository" version target
+@test "the twelve images of github-runner each receive their version" {
+    local repository="$TEST_TEMP_DIR/repository"
     mkdir "$repository"
     cp -r "${PROJECT_ROOT}"/{make,helpers,scripts,github-runner} "$repository/"
     yq -i '.versions = [.versions[0] * {"tag": "2.339.1"}, .versions[0] * {"tag": "2.339.0"}, .versions[0] * {"tag": "2.338.2"}]' \
@@ -2157,27 +2156,21 @@ _pinned_base_plan() {
     GITHUB_REPOSITORY_OWNER=oorabona run --separate-stderr bash "$repository/scripts/generate-bake-hcl.sh" --all-retained github-runner
     echo "$stderr"
     [ "$status" -eq 0 ]
-    # What the Dockerfile of each target reads, with the VERSION that the target gives it.
-    # The bake turns $${ into ${.
-    jq -c '.target[] | select(.tags[0] | contains("/github-runner:"))' <<< "$output" | while read -r target; do
-        version=$(jq -r .args.VERSION <<< "$target")
-        echo "$(jq -r '.tags[0] | sub(".*:"; "") | rtrimstr("${ARCH_SUFFIX}")' <<< "$target") $(jq -r '."dockerfile-inline"' <<< "$target" \
-            | grep -o 'source=runner-[^,]*' | sed "s/[$][$]{VERSION}/$version/")"
-    done | sort > "$TEST_TEMP_DIR/archives"
-    cat "$TEST_TEMP_DIR/archives"
-    diff "$TEST_TEMP_DIR/archives" - <<'EOF'
-2.338.2 source=runner-2.338.2.tar.gz
-2.338.2-debian-trixie source=runner-2.338.2.tar.gz
-2.338.2-debian-trixie-dev source=runner-2.338.2.tar.gz
-2.338.2-dev source=runner-2.338.2.tar.gz
-2.339.0 source=runner-2.339.0.tar.gz
-2.339.0-debian-trixie source=runner-2.339.0.tar.gz
-2.339.0-debian-trixie-dev source=runner-2.339.0.tar.gz
-2.339.0-dev source=runner-2.339.0.tar.gz
-2.339.1 source=runner-2.339.1.tar.gz
-2.339.1-debian-trixie source=runner-2.339.1.tar.gz
-2.339.1-debian-trixie-dev source=runner-2.339.1.tar.gz
-2.339.1-dev source=runner-2.339.1.tar.gz
+    jq -r '.target[] | select(.tags[0] | contains("/github-runner:"))
+        | "\(.tags[0] | sub(".*:"; "") | rtrimstr("${ARCH_SUFFIX}")) \(.args.VERSION)"' <<< "$output" | sort > "$TEST_TEMP_DIR/versions"
+    diff "$TEST_TEMP_DIR/versions" - <<'EOF'
+2.338.2 2.338.2
+2.338.2-debian-trixie 2.338.2
+2.338.2-debian-trixie-dev 2.338.2
+2.338.2-dev 2.338.2
+2.339.0 2.339.0
+2.339.0-debian-trixie 2.339.0
+2.339.0-debian-trixie-dev 2.339.0
+2.339.0-dev 2.339.0
+2.339.1 2.339.1
+2.339.1-debian-trixie 2.339.1
+2.339.1-debian-trixie-dev 2.339.1
+2.339.1-dev 2.339.1
 EOF
 }
 

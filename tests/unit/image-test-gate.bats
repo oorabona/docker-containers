@@ -172,17 +172,39 @@ WITH_TESTS="$PULL_REQUEST | .github.event.pull_request.head.repo.full_name = \"m
 }
 
 @test "with run_tests, a base image runs its bats after a green amd64 build, and none after a red one" {
-    local step flavor
+    local container flavor expected context given
     [ "$(runs bake-test '.inputs.run_tests = true')" = true ]
     # The build of the other architecture does not count.
     [ "$(runs bake-test '.inputs.run_tests = true | .needs."bake-build-arm64".result = "failure"')" = true ]
     [ "$(runs bake-test '.inputs.run_tests = true | .needs."bake-build-amd64".result = "failure"')" = false ]
     [ "$(runs bake-test .)" = false ]
-    step=$(jq -r '.jobs."bake-test".steps[] | select(.name == "Run bats tests (bake)") | .if' <<< "$WORKFLOW")
-    for flavor in base '' dev; do
-        [ "$(jq -cn --arg flavor "$flavor" '{status: "success", matrix: {build: {build_flavor: $flavor}}}' \
-            | python3 tests/gha_expression.py if "$step")" = "$([[ "$flavor" == dev ]] && echo false || echo true)" ]
-    done
+
+    # The job itself, with a stand-in for docker and one for bats, which logs its call.
+    mkdir -p "$TEST_TEMP_DIR/bin" "$TEST_TEMP_DIR/checkout/github-runner/tests" "$TEST_TEMP_DIR/checkout/sslh"
+    cp -r helpers "$TEST_TEMP_DIR/checkout/"
+    cp github-runner/tests/test-runner-linux.bats "$TEST_TEMP_DIR/checkout/github-runner/tests/"
+    printf '%s\n' '#!/bin/sh' 'cat > /dev/null' > "$TEST_TEMP_DIR/bin/docker"
+    printf '%s\n' '#!/bin/sh' 'echo "bats $*" >> "$BATS_CALLS"' > "$TEST_TEMP_DIR/bin/bats"
+    chmod +x "$TEST_TEMP_DIR/bin"/*
+    export BATS_CALLS="$TEST_TEMP_DIR/bats-calls"
+    cd "$TEST_TEMP_DIR/checkout"
+    while IFS='|' read -r container flavor expected; do
+        : > "$BATS_CALLS"
+        context=$(jq -cn --arg container "$container" --arg flavor "$flavor" '
+            {container: $container, tag: "1", build_flavor: $flavor} as $build
+            | {inputs: {run_tests: true}, secrets: {GITHUB_TOKEN: "token"}, matrix: {build: $build},
+               github: {event_name: "workflow_dispatch", repository_owner: "me", actor: "me"},
+               needs: {"detect-containers": {result: "success"}, "bake-build-amd64": {result: "success"},
+                   "select-builds": {result: "success", outputs: {bake_builds: ([$build] | tojson)}}}}')
+        given=$(PATH="$TEST_TEMP_DIR/bin:$PATH" play_job bake-test "$context")
+        [ "$(jq -r .result <<< "$given")" = success ]
+        [ "$(cat "$BATS_CALLS")" = "$expected" ]
+    done <<'EOF'
+github-runner|base|bats github-runner/tests/test-runner-linux.bats
+github-runner||bats github-runner/tests/test-runner-linux.bats
+github-runner|dev|
+sslh||
+EOF
 }
 
 @test "the merge waits for both image test jobs and reads the list of each" {

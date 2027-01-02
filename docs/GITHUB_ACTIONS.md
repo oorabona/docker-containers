@@ -110,11 +110,14 @@ Builds and pushes containers when triggered by upstream monitor or code changes.
 8. `update-dashboard` — Trigger dashboard regeneration
 
 Stages 5 and 6 are for the Windows images, and stage 5 builds every image of a pull request from a fork or with
-`run_tests`. In all other cases, the Linux images of every version are built by the bake jobs:
+`run_tests`. In the other runs, the bake jobs take the Linux images of every version. In a run that publishes:
 1. `bake-plan` — Describe the images to build and read their external base images
 2. `bake-build-amd64`, `bake-build-arm64` — Build and push `<tag>-<arch>` to GHCR
 3. `test-images-amd64`, `test-images-arm64` — Start and test each pushed image on its architecture
 4. `bake-merge` — Publish the final tags of the images that passed on both, then copy them to Docker Hub
+
+In the other pull requests, jobs 1 and 2 run, and job 2 pushes nothing. A dry run makes the plan and prints the tags
+that it would write: it builds no bake image. With `rebuild=sync`, none of these jobs runs.
 
 An image that does not build, or that fails its test, is not published, and the run is red. The other images
 are published when they pass their test on both architectures and the checks of the merge. See

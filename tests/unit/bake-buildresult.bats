@@ -1173,6 +1173,8 @@ _assert_build() {
         run_job "bake-build-$arch" '.github.event_name = "pull_request"'
         [ "$(color)" = success ]
         [[ "$(cat "$STAND_IN/docker-calls")" != *--jobs* ]]
+        [ "$(attempts_made)" -eq 1 ]
+        [ ! -e "$STAND_IN/writes" ]
         bake_attempts "$image=-" "$image=-" "$image=-"
         run_job "bake-build-$arch" '.github.event_name = "pull_request"'
         [ "$(color)" = failure ]
@@ -1183,7 +1185,7 @@ _assert_build() {
 
 # _build_runner <arch> <versions of github-runner in the run> <attempt>...: the archive of
 # a version that the file refused names cannot be prepared. The file prepared has the
-# calls of the script, one on each line.
+# calls of the script, one on each line. RUN_CHANGE changes the context of the run.
 _build_runner() {
     local arch="$1" builds
     builds=$(jq -c --arg versions "$2" '. + ($versions | split(" ") | map(select(. != "")
@@ -1191,7 +1193,7 @@ _build_runner() {
     rm -rf github-runner/runner*
     : > "$STAND_IN/prepared"
     bake_attempts "${@:3}"
-    BAKE_BUILDS="$builds" run_job "bake-build-$arch"
+    BAKE_BUILDS="$builds" run_job "bake-build-$arch" "${RUN_CHANGE:-.}"
 }
 
 @test "each architecture prepares the archive of each selected version of the runner, and builds without those it could not prepare" {
@@ -1208,7 +1210,7 @@ EOF
         # An older version and the latest one, whatever the plan calls latest.
         _build_runner "$arch" "2.339.1 2.339.0" "$all"
         [ "$(color)" = success ]
-        [ "$(cat "$STAND_IN/prepared")" = "2.339.0 $arch linux
+        [ "$(sort "$STAND_IN/prepared")" = "2.339.0 $arch linux
 2.339.1 $arch linux" ]
         [ "$(cat "$STAND_IN/context")" = "runner-2.339.0.tar.gz: 2.339.0 $arch linux
 runner-2.339.1.tar.gz: 2.339.1 $arch linux" ]
@@ -1219,6 +1221,12 @@ runner-2.339.1.tar.gz: 2.339.1 $arch linux" ]
         # Without an image of the runner, nothing is downloaded.
         _build_runner "$arch" '' "$all"
         [ "$(color)" = success ]
+        [ ! -s "$STAND_IN/prepared" ]
+
+        # Nor in a dry run, which builds no image.
+        RUN_CHANGE='.github.event_name = "workflow_dispatch" | .inputs.dry_run = true' _build_runner "$arch" "2.339.1 2.339.0" "$all"
+        [ "$(color)" = success ]
+        [ "$(attempts_made)" -eq 0 ]
         [ ! -s "$STAND_IN/prepared" ]
 
         # One version cannot be prepared, the first or the last: the other one is, and the build starts.
@@ -1306,7 +1314,8 @@ echo "${*: -3:1}" >> "$FLEET/downloads"
 echo "${*: -3:1}" > "${!#}"
 EOF
     # docker builds what it is asked for, and the targets on which these are based. It
-    # logs the images by name, without the suffix of the architecture.
+    # logs the images by name, without the suffix of the architecture, and the image of the
+    # run that each one is built on. Without one, BuildKit reads the FROM in the registry.
     cat > "$bin/docker" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
@@ -1323,7 +1332,8 @@ case "$*" in
             | def image: $targets[.].tags[0] | split("/")[-1] | rtrimstr("${ARCH_SUFFIX}");
             def bases: [$targets[.].contexts // {} | .[] | select(startswith("target:")) | ltrimstr("target:")];
             ($asked[] | "asked \($arch) \(image)"),
-            ([$asked[] | recurse(bases[])] | unique[] | "built \($arch) \(image)")' "$file" >> "$FLEET/log"
+            ([$asked[] | recurse(bases[])] | unique[] | "built \($arch) \(image)"),
+            ($asked[] | "base \($arch) \(image) on \([bases[] | image] | join(",") | if . == "" then "its FROM" else . end)")' "$file" >> "$FLEET/log"
         digest=$(printf "$([[ "$arch" == amd64 ]] && echo a || echo b)%.0s" {1..64})
         jq --arg digest "sha256:$digest" '.target | map_values({"containerimage.digest": $digest})' "$file" > "$metadata"
         ;;
@@ -1465,18 +1475,25 @@ RUNNER_TAGS="$RUNNER_IMAGES github-runner:latest github-runner:latest-ubuntu-240
     _assert_published wordpress:7.2.0-alpine 'wordpress:7.2.0-alpine wordpress:latest'
     [ "$(_logged 'built amd64')" = 'php:8.6.1-fpm-alpine wordpress:7.2.0-alpine' ]
     [ "$(_logged 'built arm64')" = 'php:8.6.1-fpm-alpine wordpress:7.2.0-alpine' ]
+    [ "$(_logged 'base amd64')" = 'wordpress:7.2.0-alpine on php:8.6.1-fpm-alpine' ]
+    [ "$(_logged 'base arm64')" = 'wordpress:7.2.0-alpine on php:8.6.1-fpm-alpine' ]
 }
 
 @test "run: a container and an older version of its base publish both, and not the latest base" {
     _setup_fleet
     _play_run '.inputs = {rebuild: "none", container_scopes: "{\"php\":{\"versions\":\"8.5.14-fpm-alpine\"},\"wordpress\":{}}"}'
     _assert_published 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine' 'php:8.5.14-fpm-alpine wordpress:7.2.0-alpine wordpress:latest'
+    # wordpress is built on php:latest, which is not the php of this run.
+    [ "$(_logged 'base amd64')" = 'php:8.5.14-fpm-alpine on its FROM wordpress:7.2.0-alpine on its FROM' ]
+    [ "$(_logged 'base arm64')" = 'php:8.5.14-fpm-alpine on its FROM wordpress:7.2.0-alpine on its FROM' ]
 }
 
 @test "run: one variant of one older version leaves out the other variant of its distribution" {
     _setup_fleet
     _play_run '.inputs = {rebuild: "none", container: "github-runner", scope_versions: "2.339.0", scope: "debian-trixie-base"}'
     _assert_published github-runner:2.339.0-debian-trixie github-runner:2.339.0-debian-trixie
+    [ "$(_logged 'built amd64')" = github-runner:2.339.0-debian-trixie ]
+    [ "$(_logged 'built arm64')" = github-runner:2.339.0-debian-trixie ]
 }
 
 # _refused_run <container and tag> <message>: the last run stopped at its plan, which
@@ -1503,7 +1520,7 @@ _refused_run() {
     DEBIAN_VERSION=1.2.3 _play_run '.inputs = {rebuild: "none", container: "debian"}'
     _refused_run debian:1.2.3 'matched no Linux build cells for requested container(s): debian'
 
-    # The latest version is the beginning of an older one.
+    # The latest version is the beginning of an older one, which the run did not select.
     versions='[{"tag": "18"}, {"tag": "18.1"}]' yq '.versions = env(versions)' "$declared" > debian/variants.yaml
     DEBIAN_VERSION=18 _play_run '.inputs = {rebuild: "none", container: "debian"}'
     _refused_run debian:18 'could not resolve authoritative full_version for bake cell debian version=18.1'

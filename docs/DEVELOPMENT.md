@@ -212,6 +212,9 @@ versions:
         flavor: full
 ```
 
+A container without variants has the same file, with its versions only. Each version is declared by its own tag:
+a run stops in its plan, and names the container, when a Linux container declares `tag: latest`, or has no `versions`.
+
 ### Output Tags
 
 ```

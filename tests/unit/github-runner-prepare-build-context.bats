@@ -127,6 +127,38 @@ STUB
     [ "$(cat "$CURL_COUNT_FILE")" -eq 0 ]
 }
 
+@test "prepare-build-context: without gh, curl downloads, and its failure names the version and hides the token" {
+    # A PATH with the tools of the script, and no gh.
+    local tool tools="$TEST_TEMP_DIR/tools"
+    mkdir "$tools"
+    cp "$TEST_TEMP_DIR/bin/curl" "$tools/"
+    for tool in bash cat date dirname env mktemp mv rm timeout; do
+        ln -s "$(command -v "$tool")" "$tools/$tool"
+    done
+    export GITHUB_TOKEN=not-a-real-token
+    RUNNER_FETCH_ATTEMPTS=1 run env PATH="$tools" CURL_FAILURES=99 \
+        bash "$TEST_TEMP_DIR/github-runner/prepare-build-context.sh" 2.339.0 amd64 linux
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Runner agent 2.339.0 was not downloaded"* ]]
+    [[ "$output" != *not-a-real-token* ]]
+    [ "$(cat "$CURL_COUNT_FILE")" -gt 0 ]
+    [ "$(_archives)" = '' ]
+}
+
+@test "prepare-build-context: an attempt that succeeds without a file, or with an empty one, is followed by another" {
+    local given
+    for given in 'exit 0' ': > "${!#}"; exit 0'; do
+        : > "$CURL_COUNT_FILE"
+        printf '%s\n' '#!/usr/bin/env bash' 'echo call >> "$CURL_COUNT_FILE"' \
+            "[[ \"\$(grep -c call \"\$CURL_COUNT_FILE\")\" != 1 ]] || { $given; }" \
+            'printf "the archive" > "${!#}"' > "$TEST_TEMP_DIR/bin/curl"
+        RUNNER_FETCH_ATTEMPTS=2 run bash "$TEST_TEMP_DIR/github-runner/prepare-build-context.sh" 2.339.0 amd64 linux
+        [ "$status" -eq 0 ]
+        [ "$(grep -c call "$CURL_COUNT_FILE")" -eq 2 ]
+        [ "$(_archives)" = "runner-2.339.0.tar.gz: the archive" ]
+    done
+}
+
 @test "prepare-build-context: the part left by one attempt is not the archive of the next" {
     # The first attempt stops after a part of the file, the second says that it
     # succeeded and gives nothing.

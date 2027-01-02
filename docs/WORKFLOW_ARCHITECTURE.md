@@ -89,8 +89,8 @@ This document describes the complete CI/CD architecture: version detection, mult
 ```
 
 `build-and-push` builds the Windows images, and every image of a pull request from a fork or with
-`run_tests`. In all other cases, the Linux images of every version are built by the bake jobs of the same
-workflow, which run beside it:
+`run_tests`. In the other runs, the bake jobs of the same workflow take the Linux images of every version,
+beside it. In a run that publishes:
 
 ```
 select-builds ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ test-images-amd64 ──┐
@@ -99,6 +99,9 @@ select-builds ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ 
                                 and <tag>-arm64         pushed image             tags of the images
                                 to GHCR                                          that passed on both
 ```
+
+In the other pull requests, `bake-plan` and the two builds run, and nothing is pushed. A dry run makes the plan
+and prints the tags that it would write: it builds no bake image. With `rebuild=sync`, none of these jobs runs.
 
 ## Workflows
 
@@ -117,7 +120,7 @@ select-builds ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ 
 | `build-and-push` | Multi-platform builds per container (amd64 + arm64 runners) + SBOM + attestation | select-builds, sync |
 | `create-manifest` | Create multi-arch manifest lists and push, except in a pull request or a dry run | build |
 | `bake-plan` | Describe the bake images of the run and read their external base images, for the build records | select-builds, sync |
-| `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and push `<tag>-<arch>` to GHCR, one job per architecture | bake-plan |
+| `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and, outside pull requests, push `<tag>-<arch>` to GHCR, one job per architecture. A dry run builds nothing | bake-plan |
 | `test-images-amd64`, `test-images-arm64` | Start every image just pushed on a machine of its architecture and run its `test.sh` | both bake builds, green or red |
 | `bake-merge` | Publish the final tags of the images that passed on both architectures, then copy them to Docker Hub | image tests |
 | `cache-lineage` | Cache the `.build-lineage/` records for the monitor of base images | manifest |

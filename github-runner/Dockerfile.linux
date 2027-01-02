@@ -71,7 +71,8 @@ ARG VERSION
 
 # Runner agent — pre-downloaded by prepare-build-context.sh into the build context
 # (avoids network issues inside BuildKit containers hitting GitHub CDN). It is
-# mounted, and the apt lists are deleted in the same step: no layer keeps them.
+# mounted, and the apt lists are deleted in the same step: this step adds neither to
+# the image.
 RUN --mount=type=bind,source=runner-${VERSION}.tar.gz,target=/tmp/runner.tar.gz \
     tar xzf /tmp/runner.tar.gz \
     && ./bin/installdependencies.sh \

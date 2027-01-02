@@ -545,7 +545,8 @@ _reconcile_checkout() {
     yq -o=json "$PROJECT_ROOT/.github/workflows/dockerhub-reconcile.yaml" > "${TEST_LOG_DIR}/reconcile.json"
 }
 
-# _reconcile <event> <inputs>: runs the job, and prints the tags that were copied.
+# _reconcile <event> <inputs>: runs the job, and prints the tags that were copied. Any
+# other write, such as a copy to another tag than its source, is printed whole.
 _reconcile() {
     : > "$DOCKER_LOG"
     jq -cn --arg event "$1" --argjson inputs "$2" --arg at "$TEST_LOG_DIR" '{context: {inputs: $inputs, needs: {},
@@ -553,7 +554,7 @@ _reconcile() {
         artifacts: $at, temp: "\($at)/temp"}' \
         | python3 "$TESTS_DIR/gha_job.py" "${TEST_LOG_DIR}/reconcile.json" reconcile 2> "${TEST_LOG_DIR}/run.log" \
         | jq -e '.result == "success"' > /dev/null || { cat "${TEST_LOG_DIR}/run.log"; return 1; }
-    sed -n 's|^buildx imagetools create -t docker.io/testuser/\([^ ]*\) ghcr.io/oorabona/\1$|\1|p' "$DOCKER_LOG" | sort
+    sed -n 's|^buildx imagetools create -t docker.io/testuser/\([^ ]*\) ghcr.io/oorabona/\1$|\1|p; t; /^buildx imagetools inspect /!p' "$DOCKER_LOG" | sort
 }
 
 RUNNER_LATEST='github-runner:2.339.1

@@ -2169,8 +2169,8 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$cells_json" > bake-plan.json
-          # An image that the run selected and that the plan leaves out would be lost
-          # without a trace.
+          # The generator refuses an image that the run did not select. One that the run
+          # selected and that the plan leaves out would be lost without a trace.
           left_out=$(jq -r --slurpfile plan bake-plan.json '
             def images: map("\(.container):\(.tag)");
             images - ($plan[0] | images) | join(" ")' <<< "$BAKE_BUILDS_JSON")
@@ -2312,7 +2312,7 @@ jobs:
           bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
       - name: Prepare the github-runner archives (amd64)
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
+        if: env.DRY_RUN != 'true' && contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
           BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
@@ -2868,7 +2868,7 @@ jobs:
           bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
       - name: Prepare the github-runner archives (arm64)
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
+        if: env.DRY_RUN != 'true' && contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
           BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |

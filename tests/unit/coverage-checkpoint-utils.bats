@@ -1285,6 +1285,25 @@ _setup_end() {
     git push -q origin "$TAG"
 }
 
+@test "the end of a run: a container that no file names stays to be built again after a bake job that stopped without its result" {
+    _setup_end
+    mkdir -p unheard-of debian
+    touch unheard-of/Dockerfile debian/Dockerfile
+    # amd64 gave its green result, and arm64 stopped.
+    _result unheard-of 1 amd64 success
+    _end_of_run '["unheard-of"]' '{"bake-plan":"success","bake-build-amd64":"success","bake-build-arm64":"failure"}' '[{"container":"unheard-of"}]'
+    [ "$(_left)" = '77 unheard-of' ]
+
+    # Both builds are green, and the merge stopped without its results.
+    _setup_end
+    mkdir -p unheard-of debian
+    touch unheard-of/Dockerfile debian/Dockerfile
+    _result unheard-of 1 amd64 success
+    _result unheard-of 1 arm64 success
+    _end_of_run '["unheard-of"]' '{"bake-plan":"success","bake-build-amd64":"success","bake-build-arm64":"success","bake-merge":"failure"}' '[{"container":"unheard-of"}]'
+    [ "$(_left)" = '77 unheard-of' ]
+}
+
 # _issue_of <container> <number>: its issue is open.
 _issue_of() {
     jq -c --arg name "$1" --argjson number "$2" '. + [{number: $number, title: "Build failed for \($name)", state: "open",
