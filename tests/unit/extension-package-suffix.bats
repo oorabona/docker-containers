@@ -67,11 +67,12 @@ teardown() {
     }
     export -f docker
 
-    run build_ext_image "pgvector" "0.8.2" "https://example.invalid/pgvector" "18" "/tmp/unused.Dockerfile" "/tmp"
+    echo "FROM scratch" > "$TEST_TEMP_DIR/Dockerfile"
+    run build_ext_image "pgvector" "0.8.2" "https://example.invalid/pgvector" "18" "$TEST_TEMP_DIR/Dockerfile" "/tmp"
     [ "$status" -eq 0 ]
 
     grep -Fxq \
-        "DOCKER buildx build --platform linux/amd64 -f /tmp/unused.Dockerfile -t ghcr.io/testowner/ext-pgvector-staging:pg18-0.8.2-amd64-rotation42 --load --cache-from type=registry,ref=ghcr.io/testowner/ext-pgvector-staging-buildcache:pg18-amd64 --cache-from type=registry,ref=ghcr.io/testowner/ext-pgvector-staging-buildcache:pg18-amd64-rotation42 --cache-to type=registry,ref=ghcr.io/testowner/ext-pgvector-staging-buildcache:pg18-amd64-rotation42,mode=max,ignore-error=true --build-arg REMOTE_CR=ghcr.io/oorabona --build-arg MAJOR_VERSION=18 --build-arg EXT_VERSION=0.8.2 --build-arg EXT_REPO=https://example.invalid/pgvector /tmp" \
+        "DOCKER buildx build --platform linux/amd64 -f $TEST_TEMP_DIR/Dockerfile -t ghcr.io/testowner/ext-pgvector-staging:pg18-0.8.2-amd64-rotation42 --load --cache-from type=registry,ref=ghcr.io/testowner/ext-pgvector-staging-buildcache:pg18-amd64 --cache-from type=registry,ref=ghcr.io/testowner/ext-pgvector-staging-buildcache:pg18-amd64-rotation42 --cache-to type=registry,ref=ghcr.io/testowner/ext-pgvector-staging-buildcache:pg18-amd64-rotation42,mode=max,ignore-error=true --build-arg REMOTE_CR=ghcr.io/oorabona --build-arg MAJOR_VERSION=18 --build-arg EXT_VERSION=0.8.2 --build-arg EXT_REPO=https://example.invalid/pgvector --label io.github.oorabona.extension.recipe=1f63d2392523d98f /tmp" \
         "$docker_calls"
     grep -Fxq "DOCKER push ghcr.io/testowner/ext-pgvector-staging:pg18-0.8.2-amd64-rotation42" "$docker_calls"
 

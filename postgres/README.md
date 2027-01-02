@@ -312,6 +312,15 @@ default_statistics_target = 100
 | pg_cron | 1.6.7 | Job scheduler | vector, analytics, timeseries, spatial, distributed, full | PostgreSQL |
 | pg_ivm | 1.13 | Incremental materialized views | vector, analytics, timeseries, spatial, distributed, full | PostgreSQL |
 
+The build gives each image `ghcr.io/<owner>/ext-<name>:pg<major>-<version>` the label
+`io.github.oorabona.extension.recipe`. An image published before this label existed has none until it is built again. The
+label identifies the Dockerfile of the extension and its `repo` in `extensions/config.yaml`. When one of them changes, the
+extension is built again at the same version. Until its configured version is built, a push to `master` does not publish
+PostgreSQL. The older versions that an extension keeps are built again too, but their label is not checked: PostgreSQL
+can take an earlier image of them. The weekly run of system updates builds no extension: it publishes PostgreSQL with
+the earlier image.
+A new base image or Alpine package does not change the label.
+
 ### Built-in Extensions
 
 All flavors include these PostgreSQL contrib extensions:

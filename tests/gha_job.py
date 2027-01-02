@@ -21,7 +21,7 @@ The scenario holds:
   prepared   the names of the steps taken as done. A step for another shell than bash
              is taken as done too.
 
-Prints the result of the job, "skipped" when its condition does not hold, its outputs,
+Prints the result of the job, "skipped" when its condition does not hold, its name, its outputs,
 the outcome of each step, what each action was given and the actions called, in order;
 the output of the steps goes to the standard error.
 """
@@ -64,6 +64,10 @@ def upload(options, artifacts):
 
 
 def download(options, artifacts):
+    if "pattern" in options:  # with merge-multiple: the files of each artifact, side by side
+        for source in artifacts.glob(options["pattern"]):
+            shutil.copytree(source, options["path"], dirs_exist_ok=True)
+        return True
     source = artifacts / options["name"]
     if not source.is_dir():
         print(f"artifact {options['name']} not found", file=sys.stderr)
@@ -164,7 +168,7 @@ def main():
     for level in (workflow, job):
         context["env"].update(environment(level.get("env"), context))
     outcomes, received = run_steps(job["steps"], context)
-    print(json.dumps({"job": job_name, "result": context["status"],
+    print(json.dumps({"job": job_name, "result": context["status"], "name": render(job.get("name", job_name), context),
                       "outputs": environment(job.get("outputs"), context), "steps": outcomes, "given": received, "calls": calls}))
 
 
