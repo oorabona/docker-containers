@@ -52,6 +52,11 @@ This document describes the complete CI/CD architecture: version detection, mult
 │         │                                      │              │
 │         ▼                                      ▼              │
 │  ┌────────────────────────────────────────────────────┐      │
+│  │ select-builds (without PostgreSQL if an extension  │      │
+│  │ job failed)                                        │      │
+│  └────────────────────┬───────────────────────────────┘      │
+│                       │                                       │
+│  ┌────────────────────▼───────────────────────────────┐      │
 │  │ build-and-push (matrix: per-container per-platform)│      │
 │  │  amd64 runner ─────┐                               │      │
 │  │  arm64 runner ─────┼──▶ push to GHCR + DockerHub   │      │
@@ -63,8 +68,7 @@ This document describes the complete CI/CD architecture: version detection, mult
 │  └────────────────────┬───────────────────────────────┘      │
 │                       │                                       │
 │  ┌────────────────────▼───────────────────────────────┐      │
-│  │ cache-lineage (.build-lineage/ + SBOM processing)   │      │
-│  │  compare SBOMs → changelog + build history          │      │
+│  │ cache-lineage (.build-lineage/ for the monitor)     │      │
 │  └────────────────────┬───────────────────────────────┘      │
 │                       │                                       │
 │  ┌────────────────────▼───────────────────────────────┐      │
@@ -84,6 +88,21 @@ This document describes the complete CI/CD architecture: version detection, mult
 └───────────────────────────────────────────────────────────────┘
 ```
 
+`build-and-push` builds the Windows images, and every image of a pull request from a fork or with
+`run_tests`. In the other runs, the bake jobs of the same workflow take the Linux images of every version,
+beside it. In a run that publishes:
+
+```
+select-builds ──▶ bake-plan ──▶ bake-build-amd64 ──┬──▶ test-images-amd64 ──┐
+                           └──▶ bake-build-arm64 ──┴──▶ test-images-arm64 ──┴──▶ bake-merge
+                                push <tag>-amd64        start and test each      publish the final
+                                and <tag>-arm64         pushed image             tags of the images
+                                to GHCR                                          that passed on both
+```
+
+In the other pull requests, `bake-plan` and the two builds run, and nothing is pushed. A dry run makes the plan
+and prints the tags that it would write: it builds no bake image. With `rebuild=sync`, none of these jobs runs.
+
 ## Workflows
 
 ### 1. auto-build.yaml (Main Pipeline)
@@ -97,9 +116,14 @@ This document describes the complete CI/CD architecture: version detection, mult
 | `detect-containers` | Smart change detection via git diff or force input | - |
 | `sync-base-images` | Mirror Docker Hub base images to GHCR (avoids rate limits during builds) | detect |
 | `build-extensions` | Build PostgreSQL extension images (pgvector, etc.) | sync |
-| `build-and-push` | Multi-platform builds per container (amd64 + arm64 runners) + SBOM + attestation | extensions |
-| `create-manifest` | Create multi-arch manifest lists and push | build |
-| `cache-lineage` | Cache `.build-lineage/` artifacts + process SBOMs (changelog, history) | manifest |
+| `select-builds` | Give the next jobs their lists of images: those detected, without PostgreSQL when an extension job failed | extensions, green or red |
+| `build-and-push` | Multi-platform builds per container (amd64 + arm64 runners) + SBOM + attestation | select-builds, sync |
+| `create-manifest` | Create multi-arch manifest lists and push, except in a pull request or a dry run | build |
+| `bake-plan` | Describe the bake images of the run and read their external base images, for the build records | select-builds, sync |
+| `bake-build-amd64`, `bake-build-arm64` | Build with `docker buildx bake` and, outside pull requests, push `<tag>-<arch>` to GHCR, one job per architecture. A dry run builds nothing | bake-plan |
+| `test-images-amd64`, `test-images-arm64` | Start every image just pushed on a machine of its architecture and run its `test.sh` | both bake builds, green or red |
+| `bake-merge` | Publish the final tags of the images that passed on both architectures, then copy them to Docker Hub | image tests |
+| `cache-lineage` | Cache the `.build-lineage/` records for the monitor of base images | manifest |
 | `update-dashboard` | Trigger dashboard regeneration | cache-lineage |
 
 **Key features:**
@@ -110,6 +134,79 @@ This document describes the complete CI/CD architecture: version detection, mult
 - `skip_extensions` input: skip extension compilation, reuse existing GHCR extension images
 - **Scoped builds**: `scope_versions`, `scope_flavors`, `scope_extensions` inputs filter the build matrix to only affected builds. Upstream-monitor computes the scope automatically (e.g., PG 18 base update → only PG 18 variants, citus update → only distributed+full flavors). Empty scope = build everything (backward compatible).
 - Docker Hub manifests created via cross-registry from GHCR sources
+
+#### An image that does not build (bake images)
+
+Each bake build makes up to three attempts, and an attempt goes on with the other images when one fails.
+In a pull request, an attempt stops at its first failure, and nothing is pushed.
+The job is red if its last attempt failed. Outside pull requests and dry runs, it is also red if an image
+has no valid digest. Its log then names the images that were not built and pushed. In those runs, once
+both build jobs have ended, green or red, the other images go on to the tests and the checks described
+below. An image built on one that failed does not build either.
+
+On amd64, a build record or a package list that cannot be made or sent gives a warning that names the image.
+It changes neither the colour of the job nor what is tested and published.
+
+An external base image that `bake-plan` cannot read gives a warning. The builds of its images are still
+tried, and the build record of one that builds is refused with a warning.
+
+When a run has bake images to build and its `bake-plan` or a bake build is not green, `build-gate` is red.
+After a push to master, such a run then does this:
+
+- every container of the run stays in the list to build again at the next push that builds images;
+- the general issue "Auto Build Failed" is opened or commented, and no issue of a container is closed.
+
+When its checkpoint sees that a newer run has overtaken it, the run changes neither the list nor the issues.
+
+A container has its own issue when a result of the run says that one of its images was not built or not
+published. The issue links to the run and does not say why: read the log. It is closed by the push to master that
+takes the container off the list.
+
+#### An extension job that fails
+
+After an extension job that failed or was cancelled, its plan included, `select-builds` leaves every PostgreSQL
+image out of the lists: the matrix jobs and the bake jobs build and publish none. The other images are built, tested
+and published under the same conditions as in any run. `build-gate` is red, and after a push to
+master the list and the general issue are handled as above. PostgreSQL has its own issue when the failed job left
+its result; a plan that failed leaves none.
+
+An older version of an extension can fail to build without failing its job: PostgreSQL is then built.
+
+Two jobs do not read these lists. The copy of `rebuild=sync` can copy a PostgreSQL image of GHCR to Docker Hub. In
+a pull request where only the plan failed, the extension builds are skipped, and the e2e test can still build a
+PostgreSQL image on its runner, without publishing it.
+
+For a passing problem, choose "Re-run failed jobs": the lists are computed again. Otherwise fix the extension.
+
+#### Tests before publication (bake images)
+
+`scripts/test-pushed-images.sh` pulls each image by the digest that the build pushed, and runs
+the test of its container. `scripts/bake-merge-manifests.sh` publishes the digests that passed, and nothing
+else. It refuses an image that did not pass on both architectures, or whose architecture tag names another
+digest when it reads it. A refused image does not hold back the others: the run is red, and the final tags
+of that image do not change. The images of `build-and-push` do not have this check.
+
+A pull request skips these test jobs and the merge of the bake images. A dry run tests no bake image and
+publishes no tag for it.
+
+What to do when an image is not published:
+
+| Message | Action |
+|---------|--------|
+| `<image> failed its test`, `could not pull` | Read the log of `Test images (<arch>)`. For a passing problem, choose "Re-run failed jobs": jobs that are green and depend on no failed job do not run again. Otherwise fix the image |
+| `<image> … was not built and pushed with a valid digest` | Read the log of the build step of `Bake build (<arch>)`. For a passing problem, choose "Re-run failed jobs". Otherwise fix the image |
+| `no usable entry in the list of tested images of <arch>` | Read the logs of `Bake build (<arch>)` and `Test images (<arch>)`. If both are green and name the image, start a new run |
+| `The bake plan of this run cannot be read` | Start a new run: the plan is kept for one day |
+| `The build gave no usable list`, `invalid entries` | Start a new run |
+| `a newer build replaced …`, `<branch> moved …` | Start a new run: this one would publish an older image |
+| `could not read the current digest` | Choose "Re-run failed jobs" |
+
+"Re-run failed jobs" also refuses to publish when the branch or tag of the run has moved, or cannot be
+read. The merge reads it once, before it publishes. Outside pull requests and dry runs, `build-and-push` and
+`create-manifest` read it once, when they start, and stop before they write to a registry.
+A branch that moves after it was read does not stop a job. The copy of `rebuild=sync` does not read it.
+When `build-and-push` or `create-manifest` fails at its checkout in a re-run, as for a Git tag that moved or was
+deleted, its log says to start a new run in that case.
 
 ### 2. upstream-monitor.yaml
 
@@ -145,6 +242,9 @@ Recreates multi-arch manifest lists without rebuilding containers. Useful when m
 1. `detect-containers` action lists all containers/variants (force_rebuild=true)
 2. `create-manifest` matrix creates manifest lists using `docker buildx imagetools create`
 3. Docker Hub manifests use GHCR images as cross-registry sources
+
+This workflow does not check that the images were tested. Do not use it to publish an image that
+`auto-build.yaml` refused: it would put the refused image under the final tags.
 
 **Usage:**
 ```bash
@@ -190,6 +290,8 @@ All located in `.github/actions/`:
 | `build-container.sh` | Orchestrates Docker Buildx builds, cache, build args, lineage |
 | `build-extensions.sh` | Builds PostgreSQL extension images |
 | `push-container.sh` | Pushes images to GHCR and Docker Hub |
+| `test-pushed-images.sh` | Starts and tests the images a bake build pushed, before their publication |
+| `bake-merge-manifests.sh` | Publishes the final tags of the bake images that passed their test |
 | `check-version.sh` | Detects upstream versions via version.sh |
 
 ### Shared Utilities (`helpers/`)
@@ -239,7 +341,7 @@ Each container directory may include:
 | `version.sh` | Upstream version detection script |
 | `config.yaml` | Build configuration (base_image, build_args, schedules) |
 | `variants.yaml` | Multi-variant definitions (e.g., postgres: base, vector, full) |
-| `test.sh` | Container smoke tests |
+| `test.sh` | Test of the running container, executable. A Linux image is published only after it passed on both architectures |
 
 ## Build Lineage
 
@@ -267,39 +369,14 @@ This enables:
 
 ### SBOM & Supply Chain Compliance
 
-Each build also generates an SBOM (Software Bill of Materials) using **syft** in SPDX JSON format. SBOMs are generated from the amd64 image only (packages are identical across architectures).
+The jobs that push an image make its SBOM (Software Bill of Materials) with **syft**, in SPDX JSON format, from the amd64 image that they pushed. `actions/attest-sbom` signs it for the digest of that image, and GitHub keeps it in the attestations of the repository. An SBOM that describes another image is never signed. The signature is advisory: when it fails, the image is published without one.
 
-**SBOM artifacts** (per variant):
+The repository stores no package list. The site reads what is published, each time it is generated:
 
-| File | Purpose |
-|------|---------|
-| `<container>-<tag>.sbom.json` | Full SPDX SBOM (~100-500KB) |
-| `<container>-<tag>.changelog.json` | Package diff vs previous build |
-| `<container>-<tag>.history.json` | Last 10 builds with package counts |
-
-**Changelog JSON schema:**
-```json
-{
-  "generated_at": "2026-02-22T14:30:00Z",
-  "summary": { "added": 2, "removed": 0, "updated": 5 },
-  "changes": [
-    { "type": "updated", "name": "musl", "pkg_type": "apk", "from": "1.2.4-r2", "to": "1.2.5-r0" },
-    { "type": "added", "name": "libfoo", "pkg_type": "apk", "version": "1.0.0-r0" }
-  ]
-}
+```
+tag → GHCR: index → image → its BuildKit record (base images, commit, build arguments)
+image digest → `gh attestation verify` → signed SBOM → packages
+previous images of the tag (image-history.json of the published site) → history and changes
 ```
 
-**GitHub Attestation:** Each amd64 build is attested via `actions/attest-sbom` (Sigstore-signed). Attestations are visible in the repository's attestation page and can be verified with `gh attestation verify`.
-
-**Data flow:**
-```
-build-and-push (amd64) → syft scan → SBOM artifact
-                                   → GitHub attestation (Sigstore)
-cache-lineage          → download SBOM artifacts
-                       → compare with cached SBOM → changelog
-                       → extract summary → append to history
-                       → cache all in .build-lineage/
-update-dashboard       → restore cache (read only, never saved back)
-                       → generate-dashboard.sh reads SBOM data
-                       → dashboard shows package summary, changelog, history
-```
+Details: `helpers/published-image.sh` and `helpers/attestation-utils.sh`. The files of `.build-lineage/` serve the monitor of base images; the pages do not read them.

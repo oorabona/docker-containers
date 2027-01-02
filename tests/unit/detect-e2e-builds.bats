@@ -8,7 +8,7 @@ setup() {
 }
 
 teardown() {
-    unset BUILDS VERIFICATION_BUILDS EVENT_NAME BUILD_ALL_RETAINED RUN_TESTS IS_FORK_PR GITHUB_ACTION_PATH GITHUB_OUTPUT SPLIT_BUILD_ENGINE_ROOT
+    unset BUILDS VERIFICATION_BUILDS EVENT_NAME RUN_TESTS IS_FORK_PR GITHUB_ACTION_PATH GITHUB_OUTPUT SPLIT_BUILD_ENGINE_ROOT
     teardown_temp_dir
 }
 
@@ -22,7 +22,6 @@ run_split_build_engine_step() {
     export BUILDS="$builds"
     export VERIFICATION_BUILDS="$verification_builds"
     export EVENT_NAME="pull_request"
-    export BUILD_ALL_RETAINED="false"
     export RUN_TESTS="false"
     export GITHUB_ACTION_PATH="$PROJECT_ROOT/.github/actions/detect-containers"
     export GITHUB_OUTPUT="$TEST_TEMP_DIR/github-output"
@@ -47,6 +46,15 @@ add_e2e_config_fixture() {
     export SPLIT_BUILD_ENGINE_ROOT="$TEST_TEMP_DIR/e2e-config-fixture"
 }
 
+# Every real container is e2e-enabled, so the opt-in check needs its own one.
+add_container_without_e2e_fixture() {
+    local container="$1"
+
+    mkdir -p "$TEST_TEMP_DIR/e2e-config-fixture/$container"
+    printf 'versions:\n  - tag: 1.0-alpine\n' > "$TEST_TEMP_DIR/e2e-config-fixture/$container/variants.yaml"
+    export SPLIT_BUILD_ENGINE_ROOT="$TEST_TEMP_DIR/e2e-config-fixture"
+}
+
 @test "deleting e2e filtering would stop an enabled changed container from running its latest Linux suite" {
     builds=$(jq -cn '
       [
@@ -65,9 +73,10 @@ add_e2e_config_fixture() {
 }
 
 @test "deleting the e2e opt-in check would run a non-enabled container's suite" {
+    add_container_without_e2e_fixture no-e2e
     builds=$(jq -cn '
       [
-        {"container":"tor","version":"0.4.9.18","tag":"0.4.9.18-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
+        {"container":"no-e2e","version":"1.0","tag":"1.0-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
       ]')
 
     run_split_build_engine_step "$builds"
@@ -106,9 +115,10 @@ add_e2e_config_fixture() {
 }
 
 @test "deleting the e2e opt-in check would run a verification-only non-enabled container" {
+    add_container_without_e2e_fixture no-e2e
     verification_builds=$(jq -cn '
       [
-        {"container":"tor","version":"0.4.9.18","tag":"0.4.9.18-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
+        {"container":"no-e2e","version":"1.0","tag":"1.0-alpine","is_default":true,"is_latest_version":true,"os":"linux","runner":"ubuntu-latest"}
       ]')
 
     run_split_build_engine_step "[]" "$verification_builds"
@@ -173,4 +183,47 @@ add_e2e_config_fixture() {
 
     [ "$status" -ne 0 ]
     [[ "$output" == *"declares tests.e2e.flavor=full"* ]]
+}
+
+# _lists <jq change to a push>: runs the step with the environment that the action gives
+# it, and prints the cells of the two lists, as <bake> / <matrix>.
+_lists() {
+    local action="$PROJECT_ROOT/.github/actions/detect-containers/action.yaml" at="$TEST_TEMP_DIR"
+    yq -r '.runs.steps[] | select(.id == "split-build-engine") | .run' "$action" > "$at/split"
+    yq -o=json '.runs.steps[] | select(.id == "split-build-engine") | .env' "$action" \
+        | jq -c --arg builds "$PUBLISHED_BUILDS" --argjson context "$(jq -cn '{github: {event_name: "push", repository: "me/repo", event: {}},
+            inputs: {run_tests: "false", build_all_retained: "false"}}' | jq -c "$1")" '
+            {text: (to_entries | map("\(.key)=\(.value)\u0000") | add),
+             context: ($context + {steps: {"expand-variants": {outputs: {builds: $builds}}, "expand-verification-variants": {outputs: {}}}})}' \
+        | python3 "$TESTS_DIR/gha_expression.py" render | sed -z '/^\n$/d' > "$at/env"
+    : > "$at/output"
+    (
+        local -a given
+        mapfile -d '' -t given < "$at/env"
+        cd "$PROJECT_ROOT" && env "${given[@]}" GITHUB_OUTPUT="$at/output" \
+            GITHUB_ACTION_PATH="$PROJECT_ROOT/.github/actions/detect-containers" bash "$at/split" > /dev/null
+    ) || return 1
+    for list in bake_builds matrix_builds; do
+        sed -n "s/^$list=//p" "$at/output" | jq -r 'map(.tag) | join(" ")'
+    done | paste -sd/
+}
+
+# The latest and an older version of two containers, and a Windows image.
+PUBLISHED_BUILDS='[{"container":"php","tag":"8","os":"linux","is_latest_version":true},{"container":"php","tag":"7","os":"linux","is_latest_version":false},
+    {"container":"github-runner","tag":"2","os":"linux","is_latest_version":true},{"container":"github-runner","tag":"1","os":"linux","is_latest_version":false},
+    {"container":"github-runner","tag":"1-windows","os":"windows","is_latest_version":false}]'
+
+@test "in a push, the weekly rebuild and a manual run, the matrix has no Linux image" {
+    local change
+    for change in . '.github.event_name = "workflow_dispatch" | .inputs.build_all_retained = "true"' \
+        '.github.event_name = "workflow_dispatch"' '.github.event_name = "workflow_dispatch" | .inputs.run_tests = "true"'; do
+        [ "$(_lists "$change")" = '8 7 2 1/1-windows' ]
+    done
+    # A pull request from the repository, too.
+    [ "$(_lists '.github |= (.event_name = "pull_request" | .event.pull_request.head.repo.full_name = "me/repo")')" = '8 7 2 1/1-windows' ]
+}
+
+@test "in a pull request from a fork, and in one with run_tests, every image is in the matrix" {
+    [ "$(_lists '.github |= (.event_name = "pull_request" | .event.pull_request.head.repo.full_name = "other/repo")')" = '/8 7 2 1 1-windows' ]
+    [ "$(_lists '.github |= (.event_name = "pull_request" | .event.pull_request.head.repo.full_name = "me/repo") | .inputs.run_tests = "true"')" = '/8 7 2 1 1-windows' ]
 }

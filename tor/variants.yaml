@@ -2,36 +2,18 @@
 # Defines default and monitoring image variants.
 #
 # Tags:
-#   ghcr.io/oorabona/tor:0.4.9.11-alpine
-#   ghcr.io/oorabona/tor:0.4.9.11-alpine-monitoring
+#   ghcr.io/oorabona/tor:<version>-alpine
+#   ghcr.io/oorabona/tor:<version>-alpine-monitoring
 
 build:
   requires_extensions: false
-  version_retention: 3
+  # Alpine carries one tor version at a time, so an older one cannot be rebuilt.
+  version_retention: 1
+tests:
+  e2e:
+    enabled: true
 versions:
   - tag: 0.4.9.18-alpine
-    variants:
-      - name: default
-        suffix: ""
-        flavor: default
-        description: "Tor + Lyrebird SOCKS proxy, relay, bridge, and hidden-service support"
-        default: true
-      - name: monitoring
-        suffix: "-monitoring"
-        flavor: monitoring
-        description: "Default Tor image plus Nyx and py3-stem for in-container monitoring"
-  - tag: 0.4.9.17-alpine
-    variants:
-      - name: default
-        suffix: ""
-        flavor: default
-        description: "Tor + Lyrebird SOCKS proxy, relay, bridge, and hidden-service support"
-        default: true
-      - name: monitoring
-        suffix: "-monitoring"
-        flavor: monitoring
-        description: "Default Tor image plus Nyx and py3-stem for in-container monitoring"
-  - tag: 0.4.9.16-alpine
     variants:
       - name: default
         suffix: ""

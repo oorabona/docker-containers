@@ -3,13 +3,16 @@
 #
 # tests/e2e-test.sh starts the container as `runner` with the host's Docker socket
 # mounted, and `sleep` instead of the entrypoint, which needs a GitHub token. These
-# checks cover the Docker client and the tool cache, not the start of a runner.
+# checks cover the Docker client, the version of the agent and the tool cache, not
+# the start of a runner.
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../test-harness/test-harness.sh
 source "${SCRIPT_DIR}/../test-harness/test-harness.sh"
+# shellcheck source=../test-harness/image-identity.sh
+source "${SCRIPT_DIR}/../test-harness/image-identity.sh"
 
 CONTAINER_NAME="${CONTAINER_NAME:-e2e-github-runner}"
 
@@ -34,6 +37,10 @@ th_assert_cmd_contains "docker buildx has the declared version" \
     docker exec "$CONTAINER_NAME" docker buildx version
 
 th_group "Runner"
+
+th_capture "the agent reports its version" \
+    docker exec "$CONTAINER_NAME" /home/runner/actions-runner/bin/Runner.Listener --version &&
+    e2e_assert_reported_component_version "$TH_OUTPUT"
 
 # Every job starts by creating this directory.
 th_capture "runner can write to the default tool cache" \

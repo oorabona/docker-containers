@@ -119,6 +119,7 @@ MOCK_EOF
 }
 
 teardown() {
+    cd "$PROJECT_ROOT"
     rm -rf "$TEST_LOG_DIR"
     unset DOCKERHUB_USERNAME REMOTE_CR DRY_RUN BAKE_GENERATE_ALL_RETAINED MIRROR_STRICT _MDH_GENERATOR_OVERRIDE BAKE_MERGE_PUBLISHED_TAGS_FILE || true
 }
@@ -140,6 +141,21 @@ EOF
 
     [ "$status" -eq 0 ]
     grep -Fq -- '-t docker.io/testuser/postgres:16.13-alpine-vector ghcr.io/oorabona/postgres:16.13-alpine-vector' "$DOCKER_LOG"
+}
+
+@test "after a merge that refused a cell, the copy handles only the recorded ones" {
+    local generator="${TEST_LOG_DIR}/two-cells-generator.sh"
+    export BAKE_MERGE_PUBLISHED_TAGS_FILE="${TEST_LOG_DIR}/published-tags.jsonl"
+    printf '%s\n' '#!/bin/sh' "echo '[{\"container\":\"sslh\",\"tag\":\"v2\",\"is_default\":true},{\"container\":\"vector\",\"tag\":\"0.59\",\"is_default\":true}]'" > "$generator"
+    chmod +x "$generator"
+    echo '{"container":"vector","tag":"0.59","published_tags":["0.59","latest"]}' > "$BAKE_MERGE_PUBLISHED_TAGS_FILE"
+    export _MDH_GENERATOR_OVERRIDE="$generator"
+
+    run _run_mirror sslh vector
+
+    [ "$status" -eq 0 ]
+    [ "$(grep -o 'imagetools create .*' "$DOCKER_LOG")" = "imagetools create -t docker.io/testuser/vector:0.59 ghcr.io/oorabona/vector:0.59
+imagetools create -t docker.io/testuser/vector:latest ghcr.io/oorabona/vector:latest" ]
 }
 
 @test "mirror treats duplicate identical merge verdict records as one" {
@@ -477,8 +493,7 @@ GEN_EOF
 # Catches: MD6 — mirrored tag set diverges from GHCR when retained versions omitted
 # ---------------------------------------------------------------------------
 @test "BAKE_GENERATE_ALL_RETAINED=true mirrors retained cells for terraform" {
-    # terraform has version_retention=3 and no bake_latest_only — retained versions
-    # are present with --all-retained.
+    # terraform has older versions: they are present with --all-retained.
     export BAKE_GENERATE_ALL_RETAINED=true
 
     run _run_mirror "terraform"
@@ -514,28 +529,74 @@ GEN_EOF
         (cat "${TEST_LOG_DIR}/run.log" >&2 && false)
 }
 
-@test "BAKE_GENERATE_ALL_RETAINED=true github-runner remains latest-only (bake_latest_only)" {
-    # github-runner has bake_latest_only=true — even with BAKE_GENERATE_ALL_RETAINED=true
-    # the generator must force latest-only, so the mirror call count must equal
-    # the BAKE_GENERATE_ALL_RETAINED=false call count.
-    export BAKE_GENERATE_ALL_RETAINED=true
+# ---------------------------------------------------------------------------
+# The steps of the daily reconcile, in a checkout that has the runner in two versions
+# and a container that no file names.
+# ---------------------------------------------------------------------------
+_reconcile_checkout() {
+    local repository="${TEST_LOG_DIR}/repository"
+    mkdir -p "$repository/unheard-of" "${TEST_LOG_DIR}/temp"
+    cp -r "$PROJECT_ROOT"/{make,helpers,scripts,github-runner} "$repository/"
+    cd "$repository" || return 1
+    yq -i '.versions = [.versions[0] * {"tag": "2.339.1"}, .versions[0] * {"tag": "2.339.0"}]' github-runner/variants.yaml
+    printf '%s\n' 'versions:' '  - tag: "3.1"' '  - tag: "3.0"' > unheard-of/variants.yaml
+    echo 'base_image: "docker.io/library/alpine:3"' > unheard-of/config.yaml
+    printf '%s\n' 'ARG BASE' 'FROM ${BASE}' > unheard-of/Dockerfile
+    yq -o=json "$PROJECT_ROOT/.github/workflows/dockerhub-reconcile.yaml" > "${TEST_LOG_DIR}/reconcile.json"
+}
 
-    run _run_mirror "github-runner"
-    [ "$status" -eq 0 ]
-    local retained_calls
-    retained_calls=$(wc -l < "$DOCKER_LOG" || echo 0)
+# _reconcile <event> <inputs>: runs the job, and prints the tags that were copied. Any
+# other write, such as a copy to another tag than its source, is printed whole.
+_reconcile() {
+    : > "$DOCKER_LOG"
+    jq -cn --arg event "$1" --argjson inputs "$2" --arg at "$TEST_LOG_DIR" '{context: {inputs: $inputs, needs: {},
+            github: {event_name: $event, ref: "refs/heads/master", repository_owner: "oorabona"}, secrets: {DOCKERHUB_USERNAME: "testuser"}},
+        artifacts: $at, temp: "\($at)/temp"}' \
+        | python3 "$TESTS_DIR/gha_job.py" "${TEST_LOG_DIR}/reconcile.json" reconcile 2> "${TEST_LOG_DIR}/run.log" \
+        | jq -e '.result == "success"' > /dev/null || { cat "${TEST_LOG_DIR}/run.log"; return 1; }
+    sed -n 's|^buildx imagetools create -t docker.io/testuser/\([^ ]*\) ghcr.io/oorabona/\1$|\1|p; t; /^buildx imagetools inspect /!p' "$DOCKER_LOG" | sort
+}
 
-    rm -f "$DOCKER_LOG"
-    export BAKE_GENERATE_ALL_RETAINED=false
-    run _run_mirror "github-runner"
-    [ "$status" -eq 0 ]
-    local latest_only_calls
-    latest_only_calls=$(wc -l < "$DOCKER_LOG" || echo 0)
+RUNNER_LATEST='github-runner:2.339.1
+github-runner:2.339.1-debian-trixie
+github-runner:2.339.1-debian-trixie-dev
+github-runner:2.339.1-dev
+github-runner:latest
+github-runner:latest-debian-trixie-base
+github-runner:latest-debian-trixie-dev
+github-runner:latest-ubuntu-2404-dev'
 
-    # github-runner is always latest-only: both counts must be equal
-    [ "$retained_calls" -eq "$latest_only_calls" ] || \
-        (printf 'github-runner: retained=%d latest_only=%d — expected equal (bake_latest_only)\n' \
-            "$retained_calls" "$latest_only_calls" >&2; false)
+@test "the daily reconcile takes every Linux version of the runner, and a container that no file names" {
+    _reconcile_checkout
+    [ "$(_reconcile schedule '{}')" = "github-runner:2.339.0
+github-runner:2.339.0-debian-trixie
+github-runner:2.339.0-debian-trixie-dev
+github-runner:2.339.0-dev
+$RUNNER_LATEST
+unheard-of:3.0
+unheard-of:3.1
+unheard-of:latest" ]
+}
+
+@test "a reconcile without the older versions takes the latest one" {
+    _reconcile_checkout
+    [ "$(_reconcile workflow_dispatch '{"all_retained": false, "dry_run": false, "containers": ""}')" = "$RUNNER_LATEST
+unheard-of:3.1
+unheard-of:latest" ]
+}
+
+@test "a reconcile by hand takes the chosen containers, and copies no identical tag" {
+    _reconcile_checkout
+    [ "$(_reconcile workflow_dispatch '{"all_retained": true, "dry_run": false, "containers": "unheard-of"}')" = "unheard-of:3.0
+unheard-of:3.1
+unheard-of:latest" ]
+    printf '%s\n' "ghcr.io/oorabona/unheard-of:3.0 200 $DIGEST_A" "registry-1.docker.io/testuser/unheard-of:3.0 200 $DIGEST_A" > "$MOCK_DIGESTS"
+    [ "$(_reconcile workflow_dispatch '{"all_retained": true, "dry_run": false, "containers": "unheard-of"}')" = "unheard-of:3.1
+unheard-of:latest" ]
+    # Names made of spaces are not every container.
+    run _reconcile workflow_dispatch '{"all_retained": true, "dry_run": false, "containers": "  "}'
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"empty container set"* ]]
 }
 
 # ---------------------------------------------------------------------------

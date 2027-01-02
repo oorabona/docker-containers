@@ -2,7 +2,7 @@
 # lineage-utils.sh — Shared predicates and helpers for .build-lineage/*.json files.
 #
 # Single source of truth for identifying lineage sidecar files so that all
-# consumers (enrich-lineage.sh, detect-base-digest-drift.sh, etc.) agree on
+# consumers (detect-base-digest-drift.sh, etc.) agree on
 # which files to skip.
 #
 # Usage (source this file):

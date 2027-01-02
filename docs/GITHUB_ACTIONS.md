@@ -10,7 +10,7 @@ This guide covers the automated workflows and actions used for container managem
 - **7 Actions**: All used across workflows
 - **Core Scripts**: Fully integrated with automation
 - **Make Script**: All functions utilized by workflows
-- **Recent**: SBOM generation (syft) + GitHub attestation, package changelog & build history, recreate-manifests workflow
+- **Recent**: SBOM generation (syft) + GitHub attestation, recreate-manifests workflow
 
 ## Architecture Overview
 
@@ -103,10 +103,39 @@ Builds and pushes containers when triggered by upstream monitor or code changes.
 1. `detect-containers` — Smart change detection via git diff or force input
 2. `sync-base-images` — Mirror Docker Hub base images to GHCR (avoids rate limits during builds)
 3. `build-extensions` — Build PostgreSQL extension images (if postgres detected)
-4. `build-and-push` — Multi-platform builds (native amd64 + arm64 runners) + SBOM generation + GitHub attestation
-5. `create-manifest` — Multi-arch manifest lists (GHCR primary, Docker Hub via cross-registry from GHCR sources)
-6. `cache-lineage` — Cache `.build-lineage/` JSON artifacts + process SBOMs (changelog, build history)
-7. `update-dashboard` — Trigger dashboard regeneration
+4. `select-builds` — Lists of images for the next stages: those detected, without PostgreSQL when an extension job failed
+5. `build-and-push` — Multi-platform builds (native amd64 + arm64 runners) + SBOM generation + GitHub attestation
+6. `create-manifest` — Multi-arch manifest lists (GHCR primary, Docker Hub via cross-registry from GHCR sources), not in a dry run
+7. `cache-lineage` — Cache the `.build-lineage/` records, for the monitor of base images
+8. `update-dashboard` — Trigger dashboard regeneration
+
+Stages 5 and 6 are for the Windows images, and stage 5 builds every image of a pull request from a fork or with
+`run_tests`. In the other runs, the bake jobs take the Linux images of every version. In a run that publishes:
+1. `bake-plan` — Describe the images to build and read their external base images
+2. `bake-build-amd64`, `bake-build-arm64` — Build and push `<tag>-<arch>` to GHCR
+3. `test-images-amd64`, `test-images-arm64` — Start and test each pushed image on its architecture
+4. `bake-merge` — Publish the final tags of the images that passed on both, then copy them to Docker Hub
+
+In the other pull requests, jobs 1 and 2 run, and job 2 pushes nothing. A dry run makes the plan and prints the tags
+that it would write: it builds no bake image. With `rebuild=sync`, none of these jobs runs.
+
+An image that does not build, or that fails its test, is not published, and the run is red. The other images
+are published when they pass their test on both architectures and the checks of the merge. See
+[An image that does not build](WORKFLOW_ARCHITECTURE.md#an-image-that-does-not-build-bake-images)
+and [Tests before publication](WORKFLOW_ARCHITECTURE.md#tests-before-publication-bake-images) for what to do then.
+
+When an extension job fails or is cancelled, its plan included, the stages above and the bake jobs build and publish no
+PostgreSQL image. The other images are built and published under the same conditions as in any run, and the run is red.
+Fix the extension, or choose "Re-run failed jobs" for a passing problem: the lists of images are computed again.
+- An older version of an extension can fail to build without failing its job: PostgreSQL is then built.
+- In a pull request whose extension plan failed, the e2e test can still build a PostgreSQL image on its runner.
+- `rebuild=sync` does not read these lists: it can still copy a PostgreSQL image of GHCR to Docker Hub.
+
+In a re-run, `build-and-push` and `create-manifest` read the branch or tag of the run once, when they start, and
+`bake-merge` before it publishes. They refuse, and ask for a new run, when it points to another commit or cannot be
+read. A branch that moves later does not stop them. Pull requests, dry runs and `rebuild=sync` are not checked.
+When `build-and-push` or `create-manifest` fails at its checkout in a re-run, as for a Git tag that moved or was
+deleted, its log says to start a new run in that case.
 
 **Features:**
 - Native multi-architecture builds (separate amd64/arm64 runners, no QEMU)
@@ -116,8 +145,7 @@ Builds and pushes containers when triggered by upstream monitor or code changes.
 - Build lineage tracking (base image digest, build args, timestamps)
 - **SBOM generation** via syft (SPDX JSON format, amd64 only — packages identical across arches)
 - **GitHub attestation** via `actions/attest-sbom` (Sigstore-signed supply chain compliance)
-- **Package changelog** — inter-version package diffs (added/removed/updated)
-- **Build history** — last 10 builds per variant with package counts
+- **Package changes and history** — read by the site generation from the signed SBOMs of the images that each tag served
 
 **Scoped Build Inputs (optional):**
 - `scope_versions`: Comma-separated major versions (e.g., `"18"`). Empty = all.
@@ -159,7 +187,7 @@ gh workflow run auto-build.yaml \
 
 ### 2b. Recreate Manifests (`recreate-manifests.yaml`) - Manifest-Only
 
-Recreates multi-arch manifest lists without rebuilding containers. Use when manifests need to be regenerated (e.g., after a manifest fix, or to sync Docker Hub with GHCR).
+Recreates multi-arch manifest lists without rebuilding containers. Use when manifests need to be regenerated (e.g., after a manifest fix, or to sync Docker Hub with GHCR). It does not check that the images were tested: do not use it to publish an image that `auto-build.yaml` refused.
 
 **Triggers:**
 - **Manual only**: `gh workflow run recreate-manifests.yaml`
@@ -655,9 +683,9 @@ The guard is deliberate: running a fork's code with this workflow's `DOCKERHUB_T
 `GITHUB_TOKEN` in scope is the escalation class `pull_request_target` is known for, and it
 is not worth trading for a green mark on a check that blocks nothing.
 
-Every container shipping a `test.sh` is e2e-enabled — ansible, debian, jekyll, openresty,
-openvpn, php, postgres, sslh, terraform, opentofu, vector, web-shell, wordpress — so a pull request
-touching any of the thirteen reaches this.
+This concerns every container whose `variants.yaml` sets `tests.e2e.enabled: true`, when the pull
+request builds its image, changes its `test.sh` or `tests/`, or changes the shared harness
+(`test-harness/`, `tests/e2e-test.sh`).
 
 ### Workflow Architecture Issues
 

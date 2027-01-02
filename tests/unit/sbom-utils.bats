@@ -516,6 +516,32 @@ JSON
         ([.changes[].type] | sort) == ["added", "removed"]' "$changelog" >/dev/null
 }
 
+@test "compare_sboms compares by name a package that gains or loses its version" {
+    local old_sbom="$TEST_TEMP_DIR/old.sbom.json"
+    local new_sbom="$TEST_TEMP_DIR/new.sbom.json"
+    local changelog="$TEST_TEMP_DIR/result.changelog.json"
+    local versioned='{"name":"a","versionInfo":"1","externalRefs":[{"referenceCategory":"PACKAGE-MANAGER","referenceType":"purl","referenceLocator":"pkg:npm/a@1"}]}'
+    local other='{"name":"a","versionInfo":"1","externalRefs":[{"referenceCategory":"PACKAGE-MANAGER","referenceType":"purl","referenceLocator":"pkg:pypi/a@1"}]}'
+    local unversioned='{"name":"a"}'
+
+    write_packages_sbom "$old_sbom" "[$versioned]"
+    write_packages_sbom "$new_sbom" "[$unversioned]"
+    run bash -c 'source "$1"; compare_sboms "$2" "$3" "$4"' _ "$SBOM_UTILS" "$new_sbom" "$old_sbom" "$changelog"
+    [ "$status" -eq 0 ] || return 1
+    "$SYSTEM_JQ" -e '.summary == {added: 0, removed: 0, updated: 1} and
+        .changes == [{type: "updated", name: "a", pkg_type: "npm", from: "1", to: ""}]' "$changelog" >/dev/null || return 1
+
+    run bash -c 'source "$1"; compare_sboms "$2" "$3" "$4"' _ "$SBOM_UTILS" "$old_sbom" "$new_sbom" "$changelog"
+    [ "$status" -eq 0 ] || return 1
+    "$SYSTEM_JQ" -e '.changes == [{type: "updated", name: "a", pkg_type: "npm", from: "", to: "1"}]' "$changelog" >/dev/null || return 1
+
+    # The name does not say which of the two packages lost its version.
+    write_packages_sbom "$old_sbom" "[$versioned, $other]"
+    run bash -c 'source "$1"; compare_sboms "$2" "$3" "$4"' _ "$SBOM_UTILS" "$new_sbom" "$old_sbom" "$changelog"
+    [ "$status" -eq 0 ] || return 1
+    "$SYSTEM_JQ" -e '.summary == {added: 1, removed: 2, updated: 0}' "$changelog" >/dev/null
+}
+
 @test "compare_sboms returns 3 only for malformed old SBOMs" {
     local new_sbom="$TEST_TEMP_DIR/new.sbom.json"
     local old_sbom="$TEST_TEMP_DIR/old.sbom.json"
@@ -737,6 +763,25 @@ JSON
     [[ "$output" == *"or-failure-observed"* ]] || return 1
 }
 
+@test "enrich_changelog marks a list of changes that is longer than one argument can be" {
+    local changelog_file="$TEST_TEMP_DIR/example.changelog.json"
+    # 130 npm packages with a newer version, as many of Alpine, as many over the
+    # limit of questions: each list of results is over 128 KiB.
+    export _DEPENDENCY_FRESHNESS_FIXTURE="$TEST_TEMP_DIR/newer.json" DEPENDENCY_FRESHNESS_MAX_QUERIES=260
+    jq -n --arg long "$(printf 'n%.0s' {1..1100})" '[range(100; 490) | "\($long)\(.)"] as $names
+        | {latest: {npm: ($names[:130] | map({(.): {latest: "2.0.0"}}) | add),
+                    apk: ($names[130:260] | map({(.): {latest: "3.0.0"}}) | add)},
+           changes: [$names | to_entries[] | {type: "updated", name: .value, from: "1.0.0", to: "1.0.1",
+                     pkg_type: (if .key >= 130 and .key < 260 then "apk" else "npm" end)}]}' > "$TEST_TEMP_DIR/all.json"
+    jq '{latest}' "$TEST_TEMP_DIR/all.json" > "$_DEPENDENCY_FRESHNESS_FIXTURE"
+    jq '{summary: {added: 0, removed: 0, updated: 390}, changes}' "$TEST_TEMP_DIR/all.json" > "$changelog_file"
+
+    run bash -c 'source "$1"; enrich_changelog "$2"' _ "$SBOM_UTILS" "$changelog_file"
+    [ "$status" -eq 0 ] || { echo "${output:0:2000}"; return 1; }
+    [ "$(jq -c '.changes | group_by([.freshness, .latest]) | map([.[0].freshness, .[0].latest, length])' "$changelog_file")" \
+        = '[["not-computed",null,130],["update-available","2.0.0",130],["update-available","3.0.0",130]]' ]
+}
+
 @test "enrich_changelog preserves the original changelog when final mv fails" {
     write_failing_mv_stub
     local changelog_file="$TEST_TEMP_DIR/example.changelog.json"
@@ -748,115 +793,4 @@ JSON
 
     [ "$status" -ne 0 ] || return 1
     cmp -s -- "$original_file" "$changelog_file" || return 1
-}
-
-@test "append_build_history rejects malformed changelog counters without publishing" {
-    local lineage_file="$TEST_TEMP_DIR/lineage.json"
-    local summary='{"total":1,"apk":1}'
-    local field invalid_value changelog_file history_if history_or case_index=0
-    write_lineage "$lineage_file"
-
-    for field in added removed updated; do
-        for invalid_value in '"bad"' '-1' '1.5'; do
-            case_index=$((case_index + 1))
-            changelog_file="$TEST_TEMP_DIR/malformed-${case_index}.changelog.json"
-            history_if="$TEST_TEMP_DIR/malformed-${case_index}-if.history.json"
-            history_or="$TEST_TEMP_DIR/malformed-${case_index}-or.history.json"
-            printf '{"summary":{"added":1,"removed":2,"updated":3}}\n' \
-                | "$SYSTEM_JQ" --arg field "$field" --argjson value "$invalid_value" \
-                    '.summary[$field] = $value' > "$changelog_file"
-
-            run bash -c '
-                source "$1"
-                if append_build_history "$2" "$3" "$4" 10 "$5"; then
-                    printf "unexpected-if-success\\n"
-                    exit 1
-                fi
-                printf "if-failure-observed\\n"
-                append_build_history "$2" "$3" "$6" 10 "$5" || printf "or-failure-observed\\n"
-            ' _ "$SBOM_UTILS" "$lineage_file" "$summary" "$history_if" "$changelog_file" "$history_or"
-
-            [ "$status" -eq 0 ] || return 1
-            [[ "$output" == *"if-failure-observed"* ]] || return 1
-            [[ "$output" == *"or-failure-observed"* ]] || return 1
-            [ ! -e "$history_if" ] || return 1
-            [ ! -e "$history_or" ] || return 1
-        done
-    done
-}
-
-@test "append_build_history returns failure to if and || when its jq writer fails" {
-    write_generation_failing_jq_stub
-    local lineage_file="$TEST_TEMP_DIR/lineage.json"
-    local summary='{"total":1,"apk":1}'
-    write_lineage "$lineage_file"
-
-    run bash -c '
-        source "$1"
-        if append_build_history "$2" "$3" "$4"; then
-            printf "unexpected-if-success\\n"
-            exit 1
-        fi
-        printf "if-failure-observed\\n"
-        append_build_history "$2" "$3" "$5" || printf "or-failure-observed\\n"
-    ' _ "$SBOM_UTILS" "$lineage_file" "$summary" "$TEST_TEMP_DIR/result-if.history.json" "$TEST_TEMP_DIR/result-or.history.json"
-
-    [ "$status" -eq 0 ] || return 1
-    [[ "$output" == *"if-failure-observed"* ]] || return 1
-    [[ "$output" == *"or-failure-observed"* ]] || return 1
-}
-
-@test "append_build_history preserves prior history when jq writes a fragment then fails" {
-    local lineage_file="$TEST_TEMP_DIR/lineage.json"
-    local history_file="$TEST_TEMP_DIR/prior.history.json"
-    local original_file="$TEST_TEMP_DIR/prior.history.original.json"
-    local summary='{"total":1,"apk":1}'
-    write_lineage "$lineage_file"
-    printf '[{"built_at":"prior"}]\n' > "$history_file"
-    cp -- "$history_file" "$original_file"
-    cat > "$TEST_TEMP_DIR/bin/jq" <<'STUB'
-#!/usr/bin/env bash
-for argument in "$@"; do
-    if [[ "$argument" == "-n" ]]; then
-        printf '[{"incomplete":'
-        exit 1
-    fi
-done
-exec "$SYSTEM_JQ" "$@"
-STUB
-    chmod +x "$TEST_TEMP_DIR/bin/jq"
-
-    run bash -c 'source "$1"; append_build_history "$2" "$3" "$4"' _ "$SBOM_UTILS" "$lineage_file" "$summary" "$history_file"
-
-    [ "$status" -ne 0 ] || return 1
-    cmp -s -- "$original_file" "$history_file" || return 1
-    [ -z "$(find "$TEST_TEMP_DIR" -maxdepth 1 -name '.history-stage.*' -print -quit)" ] || return 1
-}
-
-@test "append_build_history publishes valid non-negative integer counters" {
-    local lineage_file="$TEST_TEMP_DIR/lineage.json"
-    local changelog_file="$TEST_TEMP_DIR/result.changelog.json"
-    local history_file="$TEST_TEMP_DIR/result.history.json"
-    local summary='{"total":1,"apk":1}'
-    write_lineage "$lineage_file"
-    printf '{"summary":{"added":1,"removed":2,"updated":3}}\n' > "$changelog_file"
-
-    run bash -c 'source "$1"; append_build_history "$2" "$3" "$4" 10 "$5"' \
-        _ "$SBOM_UTILS" "$lineage_file" "$summary" "$history_file" "$changelog_file"
-
-    [ "$status" -eq 0 ] || return 1
-    [ "$(jq -r '.[0].changes_summary' "$history_file")" = '+1 -2 ~3' ] || return 1
-}
-
-@test "append_build_history stages and publishes a relative destination under -dir" {
-    local lineage_file="$TEST_TEMP_DIR/lineage.json"
-    local history_file="-dir/result.history.json"
-    local summary='{"total":1,"apk":1}'
-    write_lineage "$lineage_file"
-
-    run bash -c 'cd "$1" && source "$2" && append_build_history "$3" "$4" "$5"' \
-        _ "$TEST_TEMP_DIR" "$SBOM_UTILS" "$lineage_file" "$summary" "$history_file"
-
-    [ "$status" -eq 0 ] || return 1
-    [ -f "$TEST_TEMP_DIR/$history_file" ] || return 1
 }

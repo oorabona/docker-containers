@@ -7,7 +7,6 @@ base_image_cache:
     tags: ["latest"]
 build_args:
   OS_IMAGE_TAG: "latest"
-  TOR_VERSION: "0.4.9.11"
   LYREBIRD_VERSION: "0.8.1"
   NYX_VERSION: "2.1.0"
 dependency_sources:
@@ -15,10 +14,6 @@ dependency_sources:
     monitor: false
     lifecycle: untracked
     reason: "Base image tag fallback, not a version to track"
-  TOR_VERSION:
-    monitor: false
-    lifecycle: untracked
-    reason: "Discovery-anchor default only, not automatically kept current. Primary image version discovery is resolved by tor/version.sh, but the discovered, actually installed Alpine tor package in /usr/local/share/tor/package-versions.env and the image SBOM is the ground truth for what runs."
   LYREBIRD_VERSION:
     monitor: true
     lifecycle: tracked

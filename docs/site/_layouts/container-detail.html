@@ -161,10 +161,10 @@
                  href="{{ default_variant.attestation_url }}"
                  title="View Sigstore attestation for this image's SBOM"
                {% else %}
-                 title="SBOM attestation not yet generated. Will populate on next successful build with cosign attestation."
+                 title="No usable signed SBOM for this image. The next build tries again."
                {% endif %}
                rel="noopener noreferrer"
-               >{% if default_variant.attestation_url and default_variant.attestation_id %}📋 SBOM ATTESTED{% else %}📋 SBOM PENDING{% endif %}</a>
+               >{% if default_variant.attestation_url and default_variant.attestation_id %}📋 SBOM ATTESTED{% else %}📋 NO SIGNED SBOM{% endif %}</a>
 
             {%- assign trivy_source = default_variant.trivy_summary.display_source -%}
             {%- assign trivy_visible = false -%}
@@ -225,7 +225,7 @@
                  data-trust="multi-arch"
                  href="https://github.com/{{ site.github_username | default: site.github.owner_name }}/{{ site.repository | default: site.github.repository_name }}/pkgs/container/{{ page.name }}"
                  rel="noopener noreferrer"
-                 title="View this image's multi-arch manifest on GHCR">🏗 {{ default_variant.multi_arch_platforms | join: " + " | upcase }}</a>
+                 title="View this image's {% if default_variant.multi_arch_platforms.size > 1 %}multi-arch manifest{% else %}platforms{% endif %} on GHCR">🏗 {{ default_variant.multi_arch_platforms | join: " + " | upcase }}</a>
             {%- else -%}
               <!-- aria-hidden hides the anchor from the AT tree while it carries display:none (WCAG 4.1.2). trust-strip.js removes the attribute on the show path. href matches the visible-branch destination so a future variant change reveals a working link. -->
               <a class="trust-badge trust-badge--multi-arch" data-trust="multi-arch" style="display: none" aria-hidden="true" href="https://github.com/{{ site.github_username | default: site.github.owner_name }}/{{ site.repository | default: site.github.repository_name }}/pkgs/container/{{ page.name }}" rel="noopener noreferrer"></a>
@@ -321,14 +321,8 @@
             No-variant containers fall through to the single-render branch
             below.
 
-            Two truthfulness guards live inside each branch:
-            - "Base image" row: skip raw output when value still contains
-              "${...}" — the build pipeline can emit unexpanded shell
-              placeholders into the lineage record. Render "not available".
-            - "awaiting next build" rows: only append a date suffix when
-              last_build_iso is present. Never assert "Never built" — many
-              variants carry a real build_digest while last_build_iso is
-              still absent from containers.yml.
+            The rows come from components/image-evidence.html. An image that is not
+            published and has no scan evidence has no section.
           {%- endcomment -%}
           {%- if page.versions -%}
             {%- comment -%}
@@ -343,131 +337,9 @@
             </header>
             {%- for _prov_version in page.versions -%}
               {%- for _prov_var in _prov_version.variants -%}
-                {%- assign prov_empty_count = 0 -%}
-                {%- unless _prov_var.attestation_url -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-                {%- comment -%} unavailable is recorded absence and counts toward an empty section, while an unrecognized source is something to disclose and must not suppress the section that discloses it. {%- endcomment -%}
-                {%- if _prov_var.trivy_summary and _prov_var.trivy_summary.display_source == "unavailable" -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endif -%}
-                {%- unless _prov_var.build_digest -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-                {%- unless _prov_var.multi_arch_index_digest -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-                {%- unless _prov_var.manifest_digest_amd64 -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-                {%- unless _prov_var.manifest_digest_arm64 -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-                {%- if prov_empty_count < 6 -%}
-                  {%- assign _prov_hidden = true -%}
-                  {%- if _prov_var.tag == selected_variant_tag -%}{%- assign _prov_hidden = false -%}{%- endif -%}
-          <section class="provenance" data-variant-tag="{{ _prov_var.tag }}"{% if _prov_hidden %} style="display:none"{% endif %} aria-labelledby="provenance-heading">
-            <dl class="evidence-list">
-              {%- if page.last_commit_short or site.github.build_revision -%}
-              <div class="evidence-row">
-                <dt>Build commit</dt>
-                <dd><code class="hash">{{ page.last_commit_short | default: site.github.build_revision | slice: 0, 7 }}</code></dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.build_digest != blank and _prov_var.build_digest != "unknown" -%}
-              {%- assign _prov_bd = _prov_var.build_digest | strip -%}
-              <div class="evidence-row">
-                <dt>Build digest</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _prov_bd }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy build digest" aria-label="Copy build digest" data-copy="{{ _prov_bd }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.multi_arch_index_digest != blank -%}
-              {%- assign _prov_idx = _prov_var.multi_arch_index_digest | strip -%}
-              <div class="evidence-row">
-                <dt>Index digest</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _prov_idx | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy index digest" aria-label="Copy index digest" data-copy="{{ _prov_idx | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.manifest_digest_amd64 != blank -%}
-              {%- assign _prov_amd = _prov_var.manifest_digest_amd64 | strip -%}
-              <div class="evidence-row">
-                <dt>Manifest digest (amd64)</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _prov_amd | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy amd64 manifest digest" aria-label="Copy amd64 manifest digest" data-copy="{{ _prov_amd | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.manifest_digest_arm64 != blank -%}
-              {%- assign _prov_arm = _prov_var.manifest_digest_arm64 | strip -%}
-              <div class="evidence-row">
-                <dt>Manifest digest (arm64)</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _prov_arm | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy arm64 manifest digest" aria-label="Copy arm64 manifest digest" data-copy="{{ _prov_arm | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.attestation_url -%}
-              <div class="evidence-row">
-                <dt>SBOM attestation</dt>
-                <dd>
-                  <a href="{{ _prov_var.attestation_url }}" rel="noopener noreferrer" target="_blank">
-                    {%- if _prov_var.attestation_id -%}<code class="hash">{{ _prov_var.attestation_id | slice: 0, 12 }}…</code>{%- else -%}View on Sigstore{%- endif -%}
-                  </a>
-                </dd>
-              </div>
-              {%- else -%}
-              <div class="evidence-row">
-                <dt>SBOM attestation</dt>
-
-                <dd class="evidence-empty">awaiting next build{%- if _prov_var.last_build_iso %} — last attempted {{ _prov_var.last_build_iso | date: "%Y-%m-%d" }}{%- endif -%}</dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.trivy_summary and _prov_var.trivy_summary.display_source -%}
-              <div class="evidence-row">
-                <dt>Trivy evidence</dt>
-                {%- if _prov_var.trivy_summary.display_source == "code-scanning" -%}
-                <dd>Code Scanning fetched {{ _prov_var.trivy_summary.as_of | date: "%Y-%m-%d %H:%M UTC" }}</dd>
-                {%- elsif _prov_var.trivy_summary.display_source == "scan-record" -%}
-                <dd>Recorded scan {{ _prov_var.trivy_summary.as_of | date: "%Y-%m-%d %H:%M UTC" }}</dd>
-                {%- elsif _prov_var.trivy_summary.display_source == "unavailable" -%}
-                <dd class="evidence-empty">evidence unavailable</dd>
-                {%- else -%}
-                <dd class="evidence-empty">evidence not recorded</dd>
-                {%- endif -%}
-              </div>
-              {%- else -%}
-              <div class="evidence-row">
-                <dt>Trivy evidence</dt>
-
-                <dd class="evidence-empty">awaiting next build{%- if _prov_var.last_build_iso %} — last attempted {{ _prov_var.last_build_iso | date: "%Y-%m-%d" }}{%- endif -%}</dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.base_image and _prov_var.base_image != "unknown" -%}
-                {%- if _prov_var.base_image contains "${" -%}
-              <div class="evidence-row">
-                <dt>Base image</dt>
-                <dd class="evidence-empty">not available</dd>
-              </div>
-                {%- else -%}
-              <div class="evidence-row">
-                <dt>Base image</dt>
-                <dd><code class="hash">{{ _prov_var.base_image }}</code></dd>
-              </div>
-                {%- endif -%}
-              {%- endif -%}
-              <div class="evidence-row">
-                <dt>Verify</dt>
-                <dd class="provenance-verify-cmd">
-                  {%- assign _verify_cmd = 'gh attestation verify oci://ghcr.io/' | append: page.github_username | append: '/' | append: page.name | append: ':' | append: _prov_var.tag | append: ' --owner ' | append: page.github_username -%}
-                  <code class="hash provenance-cmd">{{ _verify_cmd }}</code>
-                  <button type="button" class="provenance-copy-btn" data-copy="{{ _verify_cmd }}" data-aria-label="Copy verify command" aria-label="Copy verify command">⧉</button>
-                  <a href="{{ '/verify-images/' | relative_url }}" class="provenance-verify-link"
-                     title="Verification guide — step-by-step commands to reproduce SBOM, Trivy, and cosign checks">guide →</a>
-                </dd>
-              </div>
-            </dl>
-            <footer class="provenance-footer">
-              <a href="{{ '/verify-images/' | relative_url }}" class="trust-badge trust-badge--verify"
-                 title="Reproduce these checks yourself — verification guide">
-                🔍 REPRODUCE THESE CHECKS LOCALLY
-              </a>
-            </footer>
+                {%- if _prov_var.published or _prov_var.trivy_summary.display_source and _prov_var.trivy_summary.display_source != "unavailable" -%}
+          <section class="provenance" data-variant-tag="{{ _prov_var.tag | escape }}"{% if _prov_var.tag != selected_variant_tag %} style="display:none"{% endif %} aria-labelledby="provenance-heading">
+            {% include components/image-evidence.html image=_prov_var %}
           </section>
                 {%- endif -%}
               {%- endfor -%}
@@ -479,263 +351,21 @@
               <h3 id="provenance-heading">Provenance</h3>
             </header>
             {%- for _prov_var in page.variants -%}
-              {%- assign prov_empty_count = 0 -%}
-              {%- unless _prov_var.attestation_url -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-              {%- if _prov_var.trivy_summary and _prov_var.trivy_summary.display_source == "unavailable" -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endif -%}
-              {%- unless _prov_var.build_digest -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-              {%- unless _prov_var.multi_arch_index_digest -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-              {%- unless _prov_var.manifest_digest_amd64 -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-              {%- unless _prov_var.manifest_digest_arm64 -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-              {%- if prov_empty_count < 6 -%}
-                {%- assign _prov_hidden = true -%}
-                {%- if _prov_var.tag == selected_variant_tag -%}{%- assign _prov_hidden = false -%}{%- endif -%}
-          <section class="provenance" data-variant-tag="{{ _prov_var.tag }}"{% if _prov_hidden %} style="display:none"{% endif %} aria-labelledby="provenance-heading">
-            <dl class="evidence-list">
-              {%- if page.last_commit_short or site.github.build_revision -%}
-              <div class="evidence-row">
-                <dt>Build commit</dt>
-                <dd><code class="hash">{{ page.last_commit_short | default: site.github.build_revision | slice: 0, 7 }}</code></dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.build_digest != blank and _prov_var.build_digest != "unknown" -%}
-              {%- assign _prov_bd = _prov_var.build_digest | strip -%}
-              <div class="evidence-row">
-                <dt>Build digest</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _prov_bd }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy build digest" aria-label="Copy build digest" data-copy="{{ _prov_bd }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.multi_arch_index_digest != blank -%}
-              {%- assign _prov_idx = _prov_var.multi_arch_index_digest | strip -%}
-              <div class="evidence-row">
-                <dt>Index digest</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _prov_idx | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy index digest" aria-label="Copy index digest" data-copy="{{ _prov_idx | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.manifest_digest_amd64 != blank -%}
-              {%- assign _prov_amd = _prov_var.manifest_digest_amd64 | strip -%}
-              <div class="evidence-row">
-                <dt>Manifest digest (amd64)</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _prov_amd | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy amd64 manifest digest" aria-label="Copy amd64 manifest digest" data-copy="{{ _prov_amd | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.manifest_digest_arm64 != blank -%}
-              {%- assign _prov_arm = _prov_var.manifest_digest_arm64 | strip -%}
-              <div class="evidence-row">
-                <dt>Manifest digest (arm64)</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _prov_arm | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy arm64 manifest digest" aria-label="Copy arm64 manifest digest" data-copy="{{ _prov_arm | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.attestation_url -%}
-              <div class="evidence-row">
-                <dt>SBOM attestation</dt>
-                <dd>
-                  <a href="{{ _prov_var.attestation_url }}" rel="noopener noreferrer" target="_blank">
-                    {%- if _prov_var.attestation_id -%}<code class="hash">{{ _prov_var.attestation_id | slice: 0, 12 }}…</code>{%- else -%}View on Sigstore{%- endif -%}
-                  </a>
-                </dd>
-              </div>
-              {%- else -%}
-              <div class="evidence-row">
-                <dt>SBOM attestation</dt>
-
-                <dd class="evidence-empty">awaiting next build{%- if _prov_var.last_build_iso %} — last attempted {{ _prov_var.last_build_iso | date: "%Y-%m-%d" }}{%- endif -%}</dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.trivy_summary and _prov_var.trivy_summary.display_source -%}
-              <div class="evidence-row">
-                <dt>Trivy evidence</dt>
-                {%- if _prov_var.trivy_summary.display_source == "code-scanning" -%}
-                <dd>Code Scanning fetched {{ _prov_var.trivy_summary.as_of | date: "%Y-%m-%d %H:%M UTC" }}</dd>
-                {%- elsif _prov_var.trivy_summary.display_source == "scan-record" -%}
-                <dd>Recorded scan {{ _prov_var.trivy_summary.as_of | date: "%Y-%m-%d %H:%M UTC" }}</dd>
-                {%- elsif _prov_var.trivy_summary.display_source == "unavailable" -%}
-                <dd class="evidence-empty">evidence unavailable</dd>
-                {%- else -%}
-                <dd class="evidence-empty">evidence not recorded</dd>
-                {%- endif -%}
-              </div>
-              {%- else -%}
-              <div class="evidence-row">
-                <dt>Trivy evidence</dt>
-
-                <dd class="evidence-empty">awaiting next build{%- if _prov_var.last_build_iso %} — last attempted {{ _prov_var.last_build_iso | date: "%Y-%m-%d" }}{%- endif -%}</dd>
-              </div>
-              {%- endif -%}
-              {%- if _prov_var.base_image and _prov_var.base_image != "unknown" -%}
-                {%- if _prov_var.base_image contains "${" -%}
-              <div class="evidence-row">
-                <dt>Base image</dt>
-                <dd class="evidence-empty">not available</dd>
-              </div>
-                {%- else -%}
-              <div class="evidence-row">
-                <dt>Base image</dt>
-                <dd><code class="hash">{{ _prov_var.base_image }}</code></dd>
-              </div>
-                {%- endif -%}
-              {%- endif -%}
-              <div class="evidence-row">
-                <dt>Verify</dt>
-                <dd class="provenance-verify-cmd">
-                  {%- assign _verify_cmd = 'gh attestation verify oci://ghcr.io/' | append: page.github_username | append: '/' | append: page.name | append: ':' | append: _prov_var.tag | append: ' --owner ' | append: page.github_username -%}
-                  <code class="hash provenance-cmd">{{ _verify_cmd }}</code>
-                  <button type="button" class="provenance-copy-btn" data-copy="{{ _verify_cmd }}" data-aria-label="Copy verify command" aria-label="Copy verify command">⧉</button>
-                  <a href="{{ '/verify-images/' | relative_url }}" class="provenance-verify-link"
-                     title="Verification guide — step-by-step commands to reproduce SBOM, Trivy, and cosign checks">guide →</a>
-                </dd>
-              </div>
-            </dl>
-            <footer class="provenance-footer">
-              <a href="{{ '/verify-images/' | relative_url }}" class="trust-badge trust-badge--verify"
-                 title="Reproduce these checks yourself — verification guide">
-                🔍 REPRODUCE THESE CHECKS LOCALLY
-              </a>
-            </footer>
+              {%- if _prov_var.published or _prov_var.trivy_summary.display_source and _prov_var.trivy_summary.display_source != "unavailable" -%}
+          <section class="provenance" data-variant-tag="{{ _prov_var.tag | escape }}"{% if _prov_var.tag != selected_variant_tag %} style="display:none"{% endif %} aria-labelledby="provenance-heading">
+            {% include components/image-evidence.html image=_prov_var %}
           </section>
               {%- endif -%}
             {%- endfor -%}
           {%- else -%}
             {%- comment -%} No-variant container: single Provenance block (no variant switching) {%- endcomment -%}
-            {%- assign prov_variant = page -%}
-            {%- assign prov_empty_count = 0 -%}
-            {%- unless prov_variant.attestation_url -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-            {%- if prov_variant.trivy_summary and prov_variant.trivy_summary.display_source == "unavailable" -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endif -%}
-            {%- unless prov_variant.build_digest -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-            {%- unless prov_variant.multi_arch_index_digest -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-            {%- unless prov_variant.manifest_digest_amd64 -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-            {%- unless prov_variant.manifest_digest_arm64 -%}{%- assign prov_empty_count = prov_empty_count | plus: 1 -%}{%- endunless -%}
-            {%- if prov_empty_count < 6 -%}
+            {%- if page.published or page.trivy_summary.display_source and page.trivy_summary.display_source != "unavailable" -%}
           <section class="provenance" aria-labelledby="provenance-heading">
-            <header class="provenance-header">
+            <header id="provenance" class="provenance-header">
               <p class="eyebrow">VERIFIABLE TRUST ARTIFACTS</p>
               <h3 id="provenance-heading">Provenance</h3>
             </header>
-            <dl class="evidence-list">
-              {%- if page.last_commit_short or site.github.build_revision -%}
-              <div class="evidence-row">
-                <dt>Build commit</dt>
-                <dd><code class="hash">{{ page.last_commit_short | default: site.github.build_revision | slice: 0, 7 }}</code></dd>
-              </div>
-              {%- endif -%}
-              {%- if prov_variant.build_digest != blank and prov_variant.build_digest != "unknown" -%}
-              {%- assign _pv_bd = prov_variant.build_digest | strip -%}
-              <div class="evidence-row">
-                <dt>Build digest</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _pv_bd }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy build digest" aria-label="Copy build digest" data-copy="{{ _pv_bd }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if prov_variant.multi_arch_index_digest != blank -%}
-              {%- assign _pv_idx = prov_variant.multi_arch_index_digest | strip -%}
-              <div class="evidence-row">
-                <dt>Index digest</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _pv_idx | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy index digest" aria-label="Copy index digest" data-copy="{{ _pv_idx | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if prov_variant.manifest_digest_amd64 != blank -%}
-              {%- assign _pv_amd = prov_variant.manifest_digest_amd64 | strip -%}
-              <div class="evidence-row">
-                <dt>Manifest digest (amd64)</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _pv_amd | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy amd64 manifest digest" aria-label="Copy amd64 manifest digest" data-copy="{{ _pv_amd | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if prov_variant.manifest_digest_arm64 != blank -%}
-              {%- assign _pv_arm = prov_variant.manifest_digest_arm64 | strip -%}
-              <div class="evidence-row">
-                <dt>Manifest digest (arm64)</dt>
-                <dd>
-                  <code class="hash hash-long">{{ _pv_arm | escape }}</code>
-                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy arm64 manifest digest" aria-label="Copy arm64 manifest digest" data-copy="{{ _pv_arm | escape }}">⧉</button>
-                </dd>
-              </div>
-              {%- endif -%}
-              {%- if prov_variant.attestation_url -%}
-              <div class="evidence-row">
-                <dt>SBOM attestation</dt>
-                <dd>
-                  <a href="{{ prov_variant.attestation_url }}" rel="noopener noreferrer" target="_blank">
-                    {%- if prov_variant.attestation_id -%}<code class="hash">{{ prov_variant.attestation_id | slice: 0, 12 }}…</code>{%- else -%}View on Sigstore{%- endif -%}
-                  </a>
-                </dd>
-              </div>
-              {%- else -%}
-              <div class="evidence-row">
-                <dt>SBOM attestation</dt>
-
-                <dd class="evidence-empty">awaiting next build{%- if prov_variant.last_build_iso %} — last attempted {{ prov_variant.last_build_iso | date: "%Y-%m-%d" }}{%- endif -%}</dd>
-              </div>
-              {%- endif -%}
-              {%- if prov_variant.trivy_summary and prov_variant.trivy_summary.display_source -%}
-              <div class="evidence-row">
-                <dt>Trivy evidence</dt>
-                {%- if prov_variant.trivy_summary.display_source == "code-scanning" -%}
-                <dd>Code Scanning fetched {{ prov_variant.trivy_summary.as_of | date: "%Y-%m-%d %H:%M UTC" }}</dd>
-                {%- elsif prov_variant.trivy_summary.display_source == "scan-record" -%}
-                <dd>Recorded scan {{ prov_variant.trivy_summary.as_of | date: "%Y-%m-%d %H:%M UTC" }}</dd>
-                {%- elsif prov_variant.trivy_summary.display_source == "unavailable" -%}
-                <dd class="evidence-empty">evidence unavailable</dd>
-                {%- else -%}
-                <dd class="evidence-empty">evidence not recorded</dd>
-                {%- endif -%}
-              </div>
-              {%- else -%}
-              <div class="evidence-row">
-                <dt>Trivy evidence</dt>
-
-                <dd class="evidence-empty">awaiting next build{%- if prov_variant.last_build_iso %} — last attempted {{ prov_variant.last_build_iso | date: "%Y-%m-%d" }}{%- endif -%}</dd>
-              </div>
-              {%- endif -%}
-              {%- if prov_variant.base_image and prov_variant.base_image != "unknown" -%}
-                {%- if prov_variant.base_image contains "${" -%}
-              <div class="evidence-row">
-                <dt>Base image</dt>
-                <dd class="evidence-empty">not available</dd>
-              </div>
-                {%- else -%}
-              <div class="evidence-row">
-                <dt>Base image</dt>
-                <dd><code class="hash">{{ prov_variant.base_image }}</code></dd>
-              </div>
-                {%- endif -%}
-              {%- endif -%}
-              <div class="evidence-row">
-                <dt>Verify</dt>
-                <dd class="provenance-verify-cmd">
-                  {%- assign _prov_tag = prov_variant.tag | default: page.current_version -%}
-                  {%- assign _verify_cmd = 'gh attestation verify oci://ghcr.io/' | append: page.github_username | append: '/' | append: page.name | append: ':' | append: _prov_tag | append: ' --owner ' | append: page.github_username -%}
-                  <code class="hash provenance-cmd">{{ _verify_cmd }}</code>
-                  <button type="button" class="provenance-copy-btn" data-copy="{{ _verify_cmd }}" data-aria-label="Copy verify command" aria-label="Copy verify command">⧉</button>
-                  <a href="{{ '/verify-images/' | relative_url }}" class="provenance-verify-link"
-                     title="Verification guide — step-by-step commands to reproduce SBOM, Trivy, and cosign checks">guide →</a>
-                </dd>
-              </div>
-            </dl>
-            <footer class="provenance-footer">
-              <a href="{{ '/verify-images/' | relative_url }}" class="trust-badge trust-badge--verify"
-                 title="Reproduce these checks yourself — verification guide">
-                🔍 REPRODUCE THESE CHECKS LOCALLY
-              </a>
-            </footer>
+            {% include components/image-evidence.html image=page %}
           </section>
             {%- endif -%}
           {%- endif -%}
@@ -881,10 +511,10 @@
                     {%- endif -%}
                     <td>{{ _avt_var.size_amd64 | default: "—" | escape }}</td>
                     <td>
-                      {%- if _avt_var.build_digest and _avt_var.build_digest != "unknown" -%}
+                      {%- if _avt_var.published -%}
                         <span class="avt-status avt-status--ok">OK</span>
                       {%- else -%}
-                        <span class="avt-status avt-status--pending">PENDING</span>
+                        <span class="avt-status avt-status--pending">NOT PUBLISHED</span>
                       {%- endif -%}
                     </td>
                     {%- if page.versions.size > 1 -%}<td>{{ _avt_ver.base_tag | default: _avt_ver.tag | escape }}{% if _avt_ver.tag == page.versions[0].tag %} <span class="version-latest">latest</span>{% endif %}</td>{%- endif -%}
@@ -897,10 +527,10 @@
                     <td><code>{{ _avt_var.tag | escape }}</code>{% if _avt_var.is_default %} <span class="version-tab-default-badge">default</span>{% endif %}</td>
                     <td>{{ _avt_var.size_amd64 | default: "—" | escape }}</td>
                     <td>
-                      {%- if _avt_var.build_digest and _avt_var.build_digest != "unknown" -%}
+                      {%- if _avt_var.published -%}
                         <span class="avt-status avt-status--ok">OK</span>
                       {%- else -%}
-                        <span class="avt-status avt-status--pending">PENDING</span>
+                        <span class="avt-status avt-status--pending">NOT PUBLISHED</span>
                       {%- endif -%}
                     </td>
                   </tr>
@@ -956,21 +586,8 @@
                   {%- if _svv.name == "" or _svv.name == nil -%}
                   <button type="button"
                           class="variant-tag{% if _svv.tag == selected_variant_tag %} selected{% endif %}"
-                          data-tag="{{ _svv.tag }}"
-                          data-size-amd64="{{ _svv.size_amd64 | default: '' }}"
-                          data-size-arm64="{{ _svv.size_arm64 | default: '' }}"
-                          data-build-digest="{{ _svv.build_digest | default: '' }}"
-                          data-base-image="{{ _svv.base_image | default: '' }}"
-                          {%- if _svv.build_args %} data-build-args="{{ _svv.build_args | jsonify | escape }}"{% endif -%}
-                          {%- if _svv.sbom_summary %} data-sbom-summary='{{ _svv.sbom_summary | jsonify }}'{% endif -%}
-                          {%- if _svv.sbom_packages %} data-sbom-packages='{{ _svv.sbom_packages | jsonify }}'{% endif -%}
-                          {%- if _svv.changelog %} data-changelog='{{ _svv.changelog | jsonify | escape }}'{% endif -%}
-                          {%- if _svv.build_history %} data-build-history='{{ _svv.build_history | jsonify }}'{% endif -%}
-                          {%- if _svv.attestation_url %} data-attestation-url="{{ _svv.attestation_url }}"{% endif -%}
-                          {%- if _svv.attestation_id %} data-attestation-id="{{ _svv.attestation_id }}"{% endif -%}
-                          {%- if _svv.trivy_summary %} data-trivy-summary='{{ _svv.trivy_summary | jsonify | escape }}'{% endif -%}
-                          {%- if _svv.multi_arch_platforms %} data-multi-arch-platforms='{{ _svv.multi_arch_platforms | jsonify | escape }}'{% endif -%}
-                          {%- if _svv.variant_deps %} data-variant-deps='{{ _svv.variant_deps | jsonify | escape }}'{% endif -%}
+                          data-tag="{{ _svv.tag | escape }}"
+                          {% include components/image-data-attributes.html image=_svv %}
                           aria-selected="{% if _svv.tag == selected_variant_tag %}true{% else %}false{% endif %}"
                           aria-hidden="true"
                           tabindex="-1"></button>
@@ -1012,24 +629,11 @@
                           <button type="button"
                                   class="version-tab{% if variant.tag == selected_variant_tag %} version-tab--selected{% endif %} variant-tag{% if variant.tag == selected_variant_tag %} selected{% endif %}"
                                   role="tab"
-                                  data-tag="{{ variant.tag }}"
-                                  data-size-amd64="{{ variant.size_amd64 | default: '' }}"
-                                  data-size-arm64="{{ variant.size_arm64 | default: '' }}"
-                                  data-build-digest="{{ variant.build_digest | default: '' }}"
-                                  data-base-image="{{ variant.base_image | default: '' }}"
-                                  {%- if variant.build_args %} data-build-args="{{ variant.build_args | jsonify | escape }}"{% endif -%}
-                                  {%- if variant.sbom_summary %} data-sbom-summary='{{ variant.sbom_summary | jsonify }}'{% endif -%}
-                                  {%- if variant.sbom_packages %} data-sbom-packages='{{ variant.sbom_packages | jsonify }}'{% endif -%}
-                                  {%- if variant.changelog %} data-changelog='{{ variant.changelog | jsonify | escape }}'{% endif -%}
-                                  {%- if variant.build_history %} data-build-history='{{ variant.build_history | jsonify }}'{% endif -%}
-                                  {%- if variant.attestation_url %} data-attestation-url="{{ variant.attestation_url }}"{% endif -%}
-                                  {%- if variant.attestation_id %} data-attestation-id="{{ variant.attestation_id }}"{% endif -%}
-                                  {%- if variant.trivy_summary %} data-trivy-summary='{{ variant.trivy_summary | jsonify | escape }}'{% endif -%}
-                                  {%- if variant.multi_arch_platforms %} data-multi-arch-platforms='{{ variant.multi_arch_platforms | jsonify | escape }}'{% endif -%}
-                                  {%- if variant.variant_deps %} data-variant-deps='{{ variant.variant_deps | jsonify | escape }}'{% endif -%}
+                                  data-tag="{{ variant.tag | escape }}"
+                                  {% include components/image-data-attributes.html image=variant %}
                                   aria-selected="{% if variant.tag == selected_variant_tag %}true{% else %}false{% endif %}"
                                   title="{{ variant.when_to_use | default: variant.description | escape }}">
-                            {{ variant.name }}{% if variant.is_default %} <span class="version-tab-default-badge">default</span>{% endif %}{% if variant.build_digest == "unknown" %} <i class="ti ti-alert-triangle" style="color: var(--accent-yellow); font-size: 0.7rem;" title="Build not yet available" aria-label="Warning: build not yet available"></i>{% endif %}
+                            {{ variant.name }}{% if variant.is_default %} <span class="version-tab-default-badge">default</span>{% endif %}{% unless variant.published %} <i class="ti ti-alert-triangle" style="color: var(--accent-yellow); font-size: 0.7rem;" title="Not published" aria-label="Warning: not published"></i>{% endunless %}
                           </button>
                         {%- endfor -%}
                       </div>
@@ -1044,16 +648,11 @@
                           <button type="button"
                                   class="version-tab{% if variant.tag == selected_variant_tag %} version-tab--selected{% endif %} variant-tag{% if variant.tag == selected_variant_tag %} selected{% endif %}"
                                   role="tab"
-                                  data-tag="{{ variant.tag }}"
-                                  data-size-amd64="{{ variant.size_amd64 | default: '' }}"
-                                  data-size-arm64="{{ variant.size_arm64 | default: '' }}"
-                                  {%- if variant.attestation_url %} data-attestation-url="{{ variant.attestation_url }}"{% endif -%}
-                                  {%- if variant.attestation_id %} data-attestation-id="{{ variant.attestation_id }}"{% endif -%}
-                                  {%- if variant.trivy_summary %} data-trivy-summary='{{ variant.trivy_summary | jsonify | escape }}'{% endif -%}
-                                  {%- if variant.multi_arch_platforms %} data-multi-arch-platforms='{{ variant.multi_arch_platforms | jsonify | escape }}'{% endif -%}
+                                  data-tag="{{ variant.tag | escape }}"
+                                  {% include components/image-data-attributes.html image=variant %}
                                   aria-selected="{% if variant.tag == selected_variant_tag %}true{% else %}false{% endif %}"
                                   title="{{ variant.when_to_use | default: variant.description | escape }}">
-                            {{ variant.tag }}{% if variant.is_default %} <span class="version-tab-default-badge">default</span>{% endif %}{% if variant.build_digest == "unknown" %} <i class="ti ti-alert-triangle" style="color: var(--accent-yellow); font-size: 0.7rem;" title="Build not yet available" aria-label="Warning: build not yet available"></i>{% endif %}
+                            {{ variant.tag }}{% if variant.is_default %} <span class="version-tab-default-badge">default</span>{% endif %}{% unless variant.published %} <i class="ti ti-alert-triangle" style="color: var(--accent-yellow); font-size: 0.7rem;" title="Not published" aria-label="Warning: not published"></i>{% endunless %}
                           </button>
                         {% endfor %}
                       </div>
@@ -1113,103 +712,83 @@
           </details>
           {%- endif -%}
 
-          <!-- Build Lineage -->
-          {% if page.build_digest and page.build_digest != "unknown" %}
-          <details class="disclosure">
+          <!-- Build arguments, from the build record of the image. The script shows those of the chosen variant. -->
+          <details id="build-arguments" class="disclosure"{% unless default_variant.build_args.size > 0 %} hidden{% endunless %}>
             <summary>
-              <span class="disclosure__title">Build lineage</span>
-              {%- comment -%}
-                page.build_digest may be "per-variant" (sentinel set by generate-dashboard.sh for
-                multi-variant containers where digest varies per variant). In that case we fall back
-                to the default variant's digest for the initial static render. JS selectVariant()
-                will update the lineage-value field on variant switch; this <summary> metric is
-                Liquid-only and intentionally stays fixed at the default variant's value.
-              {%- endcomment -%}
-              {%- if page.build_digest != "per-variant" and page.build_digest != blank and page.build_digest != "unknown" -%}
-                {%- assign _initial_digest = page.build_digest | remove_first: "sha256:" | slice: 0, 12 -%}
-                {%- assign _body_digest = page.build_digest -%}
-              {%- elsif default_variant.build_digest and default_variant.build_digest != blank and default_variant.build_digest != "unknown" -%}
-                {%- assign _initial_digest = default_variant.build_digest | remove_first: "sha256:" | slice: 0, 12 -%}
-                {%- assign _body_digest = default_variant.build_digest -%}
-              {%- endif -%}
-              {%- if _initial_digest and _initial_digest != blank -%}
-              <span class="disclosure__metric">{{ _initial_digest }}</span>
-              {%- endif -%}
+              <span class="disclosure__title">Build arguments</span>
               <i class="ti ti-chevron-right disclosure__chevron" aria-hidden="true"></i>
             </summary>
             <div class="disclosure__body">
-              <section class="lineage-section glass" aria-label="Build lineage information">
+              <section class="lineage-section glass" aria-label="Build arguments of the image">
                 <div class="lineage-header">
-                  <i class="ti ti-git-branch" aria-hidden="true"></i> Build Lineage
+                  <i class="ti ti-git-branch" aria-hidden="true"></i> Recorded by the build of this image
                 </div>
                 <div class="lineage-grid">
-                  <div class="lineage-item" data-lineage="build-digest">
-                    <span class="lineage-label">Build Digest</span>
-                    <span class="lineage-value">{{ _body_digest | default: 'n/a' }}</span>
+                  {%- for arg in default_variant.build_args -%}
+                  <div class="lineage-item" data-build-arg="{{ arg.name | escape }}">
+                    <span class="lineage-label">{{ arg.name | escape }}</span>
+                    <span class="lineage-value">{{ arg.value | escape }}</span>
                   </div>
-                  {% if page.base_image and page.base_image != "unknown" %}
-                  <div class="lineage-item" data-lineage="base-image">
-                    <span class="lineage-label">Base Image</span>
-                    <span class="lineage-value">{{ page.base_image }}</span>
-                  </div>
-                  {% endif %}
-                  {% if page.build_args %}
-                  {% for arg in page.build_args %}
-                  <div class="lineage-item" data-build-arg="{{ arg.name }}" style="animation-delay: {{ forloop.index0 | times: 0.06 }}s">
-                    <span class="lineage-label">{{ arg.name }}</span>
-                    <span class="lineage-value">{{ arg.value }}</span>
-                  </div>
-                  {% endfor %}
-                  {% endif %}
-                  {% if page.builtin_extensions %}
-                  {% for ext in page.builtin_extensions %}
-                  <div class="lineage-item lineage-builtin" data-builtin-ext="{{ ext }}" style="animation-delay: {{ forloop.index0 | times: 0.06 }}s">
-                    <span class="lineage-label">{{ ext }}</span>
-                    <span class="lineage-value builtin-badge">built-in</span>
-                  </div>
-                  {% endfor %}
-                  {% endif %}
+                  {%- endfor -%}
                 </div>
               </section>
             </div>
           </details>
-          {% endif %}
 
-          <!-- SBOM data carrier for non-variant containers (hidden, read by JS) -->
-          {% unless page.has_variants %}
-          {% if page.sbom_summary or page.changelog or page.build_history %}
-          <div id="sbom-data-carrier" style="display:none;"
-               {% if page.sbom_summary %}data-sbom-summary='{{ page.sbom_summary | jsonify }}'{% endif %}
-               {% if page.sbom_packages %}data-sbom-packages='{{ page.sbom_packages | jsonify }}'{% endif %}
-               {% if page.changelog %}data-changelog='{{ page.changelog | jsonify | escape }}'{% endif %}
-               {% if page.build_history %}data-build-history='{{ page.build_history | jsonify }}'{% endif %}>
-          </div>
-          {% endif %}
-          {% endunless %}
+          {%- if page.builtin_extensions.size > 0 -%}
+          <details id="builtin-extensions" class="disclosure">
+            <summary>
+              <span class="disclosure__title">Built-in extensions</span>
+              <span class="disclosure__metric">repository configuration</span>
+              <i class="ti ti-chevron-right disclosure__chevron" aria-hidden="true"></i>
+            </summary>
+            <div class="disclosure__body">
+              <section class="lineage-section glass" aria-label="Built-in extensions declared in the configuration of the repository">
+                <div class="lineage-header">
+                  <i class="ti ti-settings" aria-hidden="true"></i> Declared in the configuration of the repository
+                </div>
+                <div class="lineage-grid">
+                  {%- for ext in page.builtin_extensions -%}
+                  <div class="lineage-item lineage-builtin" data-builtin-ext="{{ ext | escape }}">
+                    <span class="lineage-label">{{ ext | escape }}</span>
+                    <span class="lineage-value builtin-badge">built-in</span>
+                  </div>
+                  {%- endfor -%}
+                </div>
+              </section>
+            </div>
+          </details>
+          {%- endif -%}
+
+          <!-- The image of a container without variants (hidden, read by the script) -->
+          {%- unless page.has_variants -%}
+          <div id="image-data-carrier" hidden{% include components/image-data-attributes.html image=page %}></div>
+          {%- endunless -%}
 
           <!-- Package Summary (from SBOM) -->
-          {%- comment -%} Invariant: when page.has_variants is true, page-level summary data is absent or equals the selected variant's. {%- endcomment -%}
-          {%- assign _summary_sbom = page.sbom_summary -%}
-          {%- if _summary_sbom == nil or _summary_sbom == empty -%}
-            {%- assign _summary_sbom = default_variant.sbom_summary -%}
-          {%- endif -%}
-          {%- assign _summary_sbom_unit = "packages" -%}
-          {%- if _summary_sbom and _summary_sbom != empty and _summary_sbom.total == 1 -%}
-            {%- assign _summary_sbom_unit = "package" -%}
+          {%- assign _summary_sbom = default_variant.sbom_summary -%}
+          {%- if _summary_sbom -%}
+            {%- assign _sbom_metric = _summary_sbom.total | append: " packages" -%}
+            {%- if _summary_sbom.total == 1 -%}{%- assign _sbom_metric = "1 package" -%}{%- endif -%}
+            {%- assign _sbom_metric = _sbom_metric | append: " · " | append: default_variant.image_platform -%}
+          {%- else -%}
+            {%- assign _sbom_metric = "unknown" -%}
           {%- endif -%}
           <details id="dep-health" class="disclosure">
             <summary>
               <span class="disclosure__title">Package summary</span>
-              <span class="disclosure__metric" id="sbom-summary-metric"{% unless _summary_sbom and _summary_sbom != empty and _summary_sbom.total > 0 %} hidden{% endunless %}>{% if _summary_sbom and _summary_sbom != empty and _summary_sbom.total > 0 %}{{ _summary_sbom.total }} {{ _summary_sbom_unit }}{% endif %}</span>
+              <span class="disclosure__metric" id="sbom-summary-metric">{{ _sbom_metric | escape }}</span>
               <i class="ti ti-chevron-right disclosure__chevron" aria-hidden="true"></i>
             </summary>
             <div class="disclosure__body">
+              <p class="evidence-empty" id="sbom-unknown"{% if _summary_sbom %} hidden{% endif %}>No usable signed package list for this image.</p>
               <section class="sbom-section glass" aria-label="Package summary" style="display:none;" id="sbom-section">
                 <div class="sbom-header">
                   <i class="ti ti-package" aria-hidden="true"></i>
                   <h3>Package Summary</h3>
                   <span class="sbom-total-badge" id="sbom-total-badge"></span>
                 </div>
+                <p id="sbom-source">Signed package list of the <span id="sbom-platform">{{ default_variant.image_platform | escape }}</span> image served by GHCR.</p>
                 <div class="sbom-breakdown" id="sbom-breakdown"></div>
                 <div class="sbom-package-panel" id="sbom-package-panel" style="display:none;"></div>
               </section>
@@ -1217,21 +796,15 @@
           </details>
 
           <!-- Recent Changes (from SBOM changelog) -->
-          {%- assign _summary_changelog = page.changelog -%}
-          {%- if _summary_changelog == nil or _summary_changelog == empty -%}
-            {%- assign _summary_changelog = default_variant.changelog -%}
-          {%- endif -%}
+          {%- assign _summary_changelog = default_variant.changelog -%}
           <details class="disclosure">
             <summary>
               <span class="disclosure__title">Recent changes</span>
-              <span class="disclosure__metric" id="changelog-summary-metric"{% unless _summary_changelog.changes and _summary_changelog.changes != empty %} hidden{% endunless %}>{% if _summary_changelog.changes and _summary_changelog.changes != empty %}
-                {%- assign _changes_added = _summary_changelog.summary.added | default: 0 -%}
-                {%- assign _changes_removed = _summary_changelog.summary.removed | default: 0 -%}
-                {%- assign _changes_updated = _summary_changelog.summary.updated | default: 0 -%}
-              +{{ _changes_added }} −{{ _changes_removed }} ~{{ _changes_updated }}{% endif %}</span>
+              <span class="disclosure__metric" id="changelog-summary-metric">{% if _summary_changelog %}+{{ _summary_changelog.summary.added }} −{{ _summary_changelog.summary.removed }} ~{{ _summary_changelog.summary.updated }}{% else %}unknown{% endif %}</span>
               <i class="ti ti-chevron-right disclosure__chevron" aria-hidden="true"></i>
             </summary>
             <div class="disclosure__body">
+              <p class="evidence-empty" id="changelog-empty">{% if _summary_changelog %}{% if _summary_changelog.changes.size == 0 %}No package changed.{% endif %}{% else %}The changes since the previous image of this tag are unknown.{% endif %}</p>
               <section class="changelog-section glass" aria-label="Recent package changes" style="display:none;" id="changelog-section">
                 <div class="changelog-header">
                   <i class="ti ti-git-compare" aria-hidden="true"></i>
@@ -1244,19 +817,16 @@
           </details>
 
           <!-- Build History (from SBOM history) -->
-          {%- assign _summary_build_history = page.build_history -%}
-          {%- if _summary_build_history == nil or _summary_build_history == empty -%}
-            {%- assign _summary_build_history = default_variant.build_history -%}
-          {%- endif -%}
+          {%- assign _summary_build_history = default_variant.build_history -%}
           {%- assign _summary_build_count = _summary_build_history | size -%}
-          {%- assign _summary_build_unit = "builds" -%}
+          {%- assign _summary_build_unit = "images" -%}
           {%- if _summary_build_count == 1 -%}
-            {%- assign _summary_build_unit = "build" -%}
+            {%- assign _summary_build_unit = "image" -%}
           {%- endif -%}
           <details id="build-history" class="disclosure">
             <summary>
               <span class="disclosure__title">Build history</span>
-              <span class="disclosure__metric" id="history-summary-metric"{% unless _summary_build_history and _summary_build_history != empty %} hidden{% endunless %}>{% if _summary_build_history and _summary_build_history != empty %}{{ _summary_build_count }} {{ _summary_build_unit }}{% endif %}</span>
+              <span class="disclosure__metric" id="history-summary-metric">{% if _summary_build_count > 0 %}{{ _summary_build_count }} {{ _summary_build_unit }}{% else %}unknown{% endif %}</span>
               <i class="ti ti-chevron-right disclosure__chevron" aria-hidden="true"></i>
             </summary>
             <div class="disclosure__body">
@@ -1265,6 +835,7 @@
                   <i class="ti ti-history" aria-hidden="true"></i>
                   <h3>Build History</h3>
                 </div>
+                <p>The images that this site saw the tag serve, newest first.</p>
                 <div class="history-chart-wrap" id="history-chart-wrap" style="display:none;">
                   <canvas id="history-trend-chart" height="200"></canvas>
                 </div>
@@ -1311,6 +882,7 @@
                 <div class="dep-health-header">
                   <i class="ti ti-heartbeat" aria-hidden="true"></i>
                   <h3>Dependency Health</h3>
+                  <span class="dep-summary-badge dep-badge-neutral" data-dep-source>from the repository configuration</span>
                   {% if container_updates and container_updates.update_count > 0 %}
                     <span class="dep-summary-badge dep-badge-warning">{{ container_updates.update_count }} update{% if container_updates.update_count != 1 %}s{% endif %} available</span>
                   {% elsif _dep_checked %}

@@ -37,13 +37,11 @@ Five atomic fixes address base_image_ref leaking `${...}` placeholders into line
 
 | Consumer | Fields read | Handles schema v2? |
 |----------|-------------|-------------------|
-| `generate-dashboard.sh` | all fields incl. `base_image_ref`, `lineage_schema_version` | Yes — primary consumer; sanitize-at-read keyed on placeholder presence, not version field |
-| `scripts/enrich-lineage.sh` | `.container`, `.tag`, `.multi_arch_index_digest` | Yes — uses `// empty` guards; ignores unknown fields |
 | `helpers/extension-duration-utils.sh` | `.duration_seconds` | Yes — uses `// 0` guard; ignores unknown fields |
 | `.github/actions/build-container/action.yaml` | file existence check only (no jq field reads) | Yes — additive fields are transparent |
 | `scripts/detect-base-digest-drift.sh` | `base_image_ref`, `base_image_digest` | Yes — semantic reader; its workflow validation consumes its status result |
 
-The dashboard and drift detector are semantic consumers of the new fields. Future
+The drift detector is the semantic consumer of the new fields; the site reads GHCR instead (see `docs/WORKFLOW_ARCHITECTURE.md`). Future
 tools that read `base_image_ref` or `lineage_schema_version` must handle the
 field with a `// default` guard for backward compatibility with v1 files still
 present in the GHA cache.
@@ -74,7 +72,7 @@ Daily cron (via `upstream-monitor.yaml`) compares each container/variant's `base
 
 **Per-container grouping**: output is `[{container, variants[]}]` rather than one record per variant. This enables one PR per container (not one per variant), reducing PR noise.
 
-**`is_lineage_sidecar()` helper** (`helpers/lineage-utils.sh`): what the whole-directory readers — `detect-base-digest-drift.sh` and `enrich-lineage.sh` — use to skip `.sbom.json`, `.changelog.json`, `.history.json`, `ext-*.json` and `.bake-attest-entries.json`. Read the predicate for the current list rather than copying it here. It does not cover every non-lineage file in the directory: `build-result-*.json` is kept away from those readers by the artifact upload's exclusion list, not by this helper, and the lineage-count diagnostic in `auto-build.yaml` still hand-writes its own filter.
+**`is_lineage_sidecar()` helper** (`helpers/lineage-utils.sh`): what the whole-directory reader, `detect-base-digest-drift.sh`, uses to skip `.sbom.json`, `.changelog.json`, `.history.json`, `ext-*.json` and `.bake-attest-entries.json`. Read the predicate for the current list rather than copying it here. It does not cover every non-lineage file in the directory: `build-result-*.json` is kept away from those readers by the artifact upload's exclusion list, not by this helper, and the lineage-count diagnostic in `auto-build.yaml` still hand-writes its own filter.
 
 **`LAST_REBUILD.md` reuse**: the existing `<container>/LAST_REBUILD.md` pattern (written by upstream-monitor for version updates, watched by auto-build path filter) is reused with a distinct `## base-digest-drift (YYYY-MM-DD)` section header. No new marker file needed.
 
@@ -105,7 +103,7 @@ five base identities: external, `sibling_target`, `no_external_base`,
 `unresolved_external_base`, or `not_evaluated`. The plan may emit only the
 first three: a cell with no usable declaration, an unresolved declaration, or
 an external reference outside the writer's grammar fails planning rather than
-becoming a monitoring exclusion. A newly bake-managed container must declare
+becoming a monitoring exclusion. A new container must declare
 `base_image` (or a flavour-specific base) or `scratch`.
 
 The identity is the base the container declares in `config.yaml`, not a selected
@@ -115,11 +113,12 @@ cell's build arguments. Consequently `sslh` and `terraform` are watched
 against their declared source stage rather than their runtime image (#1655).
 
 For an external identity, the plan snapshots the OCI image-index or manifest-list
-descriptor before either architecture builds. A BAKE LINEAGE record is written
-from the successful amd64 build using that descriptor's digest and the published
-image's build metadata; it is admitted to the durable cache only when the
-`bake-merge` job succeeds. Admission follows that job's overall result, so a
-merge where some cells publish and others fail admits nothing (#1829). The digest
+descriptor before either architecture builds. A base that cannot be read is left
+out with a warning, and the records of its images are refused. A BAKE LINEAGE
+record is written for each image that the amd64 job pushed, using that
+descriptor's digest and the image's build metadata. It is admitted to the durable
+cache when the `bake-merge` job succeeds. When that job fails, only the images
+that it published, each with a receipt, have their record admitted. The digest
 is a run snapshot, not a pin for either build (#1823) or dependency-closure target
 (#1824).
 
@@ -240,7 +239,8 @@ runtime in `examples/` instead.
 On 2026-11-19 a retained `ubuntu-2404-dev` amd64 build hit the 60-minute job
 limit because `archive.ubuntu.com` was slow. Two larger changes were considered
 and not adopted (#2345): publishing the OS packages as a `github-runner-deps`
-image, and building the retained versions through Bake.
+image, and building the retained versions through Bake. The second has been done
+since, for another reason: an image is tested before its final tag is written.
 
 - **The slowness did not come back.** From 2026-11-20 to 2026-12-21, 13 master runs
   built 208 Linux github-runner legs. The longest took 17 minutes and none failed.

@@ -340,11 +340,125 @@ generate_sbom() (
     return 0
 )
 
-# Extract sorted package list from SBOM (for diffing)
-# Usage: extract_package_list <sbom_file>
-# Output: one "type:name=version" per line, sorted
+# jq filter: the one package that an SPDX document says it describes, or nothing
+# when the document names none, several, or one that it does not hold.
+# shellcheck disable=SC2034,SC2016 # read by the scripts that source this file
+SPDX_DESCRIBED_PACKAGE_JQ='
+def spdx_described_id:
+    .SPDXID as $document
+    | [ (.documentDescribes // [])[],
+        ((.relationships // [])[]
+         | if .relationshipType == "DESCRIBES" and .spdxElementId == $document then .relatedSpdxElement
+           elif .relationshipType == "DESCRIBED_BY" and .relatedSpdxElement == $document then .spdxElementId
+           else empty end) ]
+    | map(strings) | unique
+    | if length == 1 then .[0] else empty end;
+def spdx_described_package:
+    spdx_described_id as $id
+    | [ .packages[]? | select(.SPDXID == $id) ]
+    | if length == 1 then .[0] else empty end;
+def spdx_described_digest:
+    spdx_described_package
+    | [ (.checksums // [])[] | select(.algorithm == "SHA256") | .checksumValue | strings ] | unique
+    | if length == 1 and (.[0] | test("^[a-f0-9]{64}$")) then "sha256:" + .[0] else empty end;
+'
 
-# Extract SBOM summary (package counts by type)
+# Succeed only when the package that the SPDX document describes is the image of
+# this digest. A package inside the document that has the digest does not count.
+# Usage: sbom_describes_image <sbom_file> <sha256:digest>
+sbom_describes_image() {
+    local described
+    described=$(jq -r "$SPDX_DESCRIBED_PACKAGE_JQ"' spdx_described_digest' "$1") || return 1
+    [[ -n "$described" && "$described" == "$2" ]]
+}
+
+# Write the raw manifest of a reference to a file, emptying it at each attempt.
+_raw_manifest_to_file() {
+    docker buildx imagetools inspect "$1" --raw > "$2"
+}
+
+# Print the digest of the amd64 image that a registry reference holds: that of
+# the image itself, or that of the one image for <os>/amd64 in an index.
+# Usage: registry_image_digest <reference> <os>
+registry_image_digest() {
+    local ref="$1" os="$2" raw content_digest digest
+    raw=$(mktemp) || return 1
+    if ! retry_with_backoff 3 10 _raw_manifest_to_file "$ref" "$raw"; then
+        rm -f -- "$raw"
+        log_error "Could not read the manifest of $ref"
+        return 1
+    fi
+    content_digest="sha256:$(sha256sum < "$raw" | cut -d' ' -f1)"
+    if [[ "$ref" == *@* && "${ref##*@}" != "$content_digest" ]]; then
+        rm -f -- "$raw"
+        log_error "The registry answered $ref with the content of $content_digest"
+        return 1
+    fi
+    digest=$(jq -r --arg os "$os" --arg self "$content_digest" '
+        if (.manifests | type) == "array" then
+            [ .manifests[] | select(.platform.os == $os and .platform.architecture == "amd64") | .digest ]
+            | if length == 1 then .[0] else empty end
+        elif (.config.digest | type) == "string" then $self
+        else empty end' "$raw") || digest=""
+    rm -f -- "$raw"
+    if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+        log_error "$ref holds no single ${os}/amd64 image"
+        return 1
+    fi
+    printf '%s\n' "$digest"
+}
+
+# Make the SBOM of the amd64 image that a reference holds, read by the digest of
+# the image, and give the signing step its subject. Fails, and gives nothing to
+# sign, when the SBOM is missing or describes another image.
+# Usage: generate_signable_sbom <reference> <os> <output_file>
+# Outputs (GITHUB_OUTPUT): digest, sbom_file
+generate_signable_sbom() {
+    local ref="$1" os="$2" sbom_file="$3" repository digest
+    repository="${ref%%@*}"
+    [[ "${repository##*/}" == *:* ]] && repository="${repository%:*}"
+    digest=$(registry_image_digest "$ref" "$os") || return 1
+    generate_sbom "${repository}@${digest}" "$sbom_file" || return 1
+    if ! sbom_describes_image "$sbom_file" "$digest"; then
+        echo "::warning::The SBOM made for ${repository}@${digest} describes another image; it is not signed"
+        return 1
+    fi
+    {
+        echo "digest=$digest"
+        echo "sbom_file=$sbom_file"
+    } >> "$GITHUB_OUTPUT"
+}
+
+# jq filter: the packages that an SPDX document lists, without the one that
+# stands for the image, each with its type ("other" when it declares none).
+# shellcheck disable=SC2016 # jq variables
+SPDX_LISTED_PACKAGES_JQ="$SPDX_DESCRIBED_PACKAGE_JQ"'
+def package_url:
+    [ .externalRefs[]?
+      | select(.referenceType == "purl")
+      | .referenceLocator | strings | select(startswith("pkg:")) ] | .[0];
+def package_type:
+    (package_url // "" | ltrimstr("pkg:") | split("/")[0]) as $type
+    | if ($type // "") == "" then "other" else $type end;
+def listed_packages:
+    [spdx_described_package.SPDXID] as $image
+    | [ .packages[]? | select(.SPDXID as $id | any($image[]; . == $id) | not) ];
+'
+
+# Print the packages of an SBOM as the site shows them: their number, in all and
+# by type, and the list by type. Both count the same packages.
+# Usage: sbom_package_view <sbom_file>
+# Output: {"summary": {"total": N, "apk": N}, "packages": {"apk": [{"n", "v"}]}}
+sbom_package_view() {
+    jq -c "$SPDX_LISTED_PACKAGES_JQ"'
+        listed_packages | map({type: package_type, n: .name, v: (.versionInfo // "")})
+        | length as $total
+        | group_by(.type)
+        | {summary: ((map({key: .[0].type, value: length}) | from_entries) + {total: $total}),
+           packages: (map({key: .[0].type, value: map({n, v})}) | from_entries)}' "$1"
+}
+
+# Extract SBOM summary (package counts by type), the image itself excluded
 # Usage: extract_sbom_summary <sbom_file>
 # Output: JSON {"total": N, "apk": N, "pip": N, ...}
 extract_sbom_summary() (
@@ -362,17 +476,11 @@ extract_sbom_summary() (
         return 0
     fi
 
-    if ! jq '
-        .packages // [] |
-        length as $total |
-        [.[] |
-            (.externalRefs // [] | map(select(.referenceCategory == "PACKAGE-MANAGER")) | first // null) as $ref |
-            (if $ref then ($ref.referenceLocator // "" | ltrimstr("pkg:") | split("/")[0] // "other" | if . == "" then "other" else . end) else "other" end)
-        ] |
-        group_by(.) |
-        map({key: .[0], value: length}) |
-        from_entries |
-        . + {total: $total}
+    if ! jq "$SPDX_LISTED_PACKAGES_JQ"'
+        listed_packages | length as $total
+        | group_by(package_type)
+        | map({key: (.[0] | package_type), value: length})
+        | from_entries + {total: $total}
     ' "$sbom_file" 2>/dev/null; then
         log_error "Failed to extract SBOM summary: $sbom_file"
         return 1
@@ -473,16 +581,16 @@ compare_sboms() (
         --slurpfile new_sboms "$new_sbom" \
         --slurpfile old_sboms "$old_sbom" \
         --arg generated_at "$generated_at" \
-    '
+    "$SPDX_LISTED_PACKAGES_JQ"'
         def purl_without_version:
             . as $purl |
             (try ($purl | capture("^(?<base>[^@]+)@[^?#]*(?<suffix>[?#].*)?$")) catch null) as $parts |
             if $parts == null then $purl else $parts.base + ($parts.suffix // "") end;
 
         def packages:
-            .packages |
+            listed_packages |
             map(
-                select(.name != null and .versionInfo != null) |
+                select(.name != null) |
                 ([.externalRefs // [] | .[] |
                     select(
                         .referenceCategory == "PACKAGE-MANAGER" and
@@ -490,11 +598,12 @@ compare_sboms() (
                         (.referenceLocator | type == "string") and
                         (.referenceLocator | startswith("pkg:"))
                     ) | .referenceLocator] | first // null) as $purl |
+                (.versionInfo // "") as $version |
                 {
                     name: .name,
-                    version: .versionInfo,
+                    version: $version,
                     pkg_type: (if $purl then ($purl | ltrimstr("pkg:") | split("/")[0]) else "other" end),
-                    identity: (if $purl then ($purl | purl_without_version) else "nopurl:" + .name end),
+                    identity: (if $purl and $version != "" then ($purl | purl_without_version) else "nopurl:" + .name end),
                     has_purl: ($purl != null)
                 }
             );
@@ -539,6 +648,24 @@ compare_sboms() (
                     .added += ($new_surplus | map({type: "added", name, pkg_type, version}))
                 end
             ) |
+        # A package that gains or loses its version has another identity on each
+        # side: it is compared by its name, when the name says which one it is.
+        reduce ((.removed + .added) | group_by(.name)[]) as $named (.;
+            [$named[] | select(.type == "removed")] as $old |
+            [$named[] | select(.type == "added")] as $new |
+            if ($old | length) == 1 and ($new | length) == 1 and
+               (($old[0].version == "") != ($new[0].version == "")) and
+               ($old[0].pkg_type == $new[0].pkg_type or any($old[0], $new[0]; .pkg_type == "other")) then
+                .removed -= $old | .added -= $new |
+                .updated += [{
+                    type: "updated",
+                    name: $named[0].name,
+                    pkg_type: (if $new[0].pkg_type == "other" then $old[0].pkg_type else $new[0].pkg_type end),
+                    from: $old[0].version,
+                    to: $new[0].version
+                }]
+            else . end
+        ) |
         .added as $added |
         .removed as $removed |
         .updated as $updated |
@@ -605,11 +732,12 @@ _enrich_changelog_latest_results() {
         fi
     fi
 
-    # apk must run in the current shell so all package lookups share the same
-    # APKINDEX map; worker-per-package would accidentally download per package.
+    # The repositories are read in the image and their indexes loaded once, before
+    # the lookups: each lookup runs in a subshell, which keeps nothing it loads.
     apk_encoded=$(jq -r '.[] | select(.pkg_type == "apk") | @base64' <<< "$queries_json")
     if [[ -n "$apk_encoded" ]]; then
         apk_results=$(
+            _freshness_load_apk_indexes || true
             while IFS= read -r encoded; do
                 [[ -n "$encoded" ]] || continue
                 _freshness_latest_worker "$encoded"
@@ -617,50 +745,46 @@ _enrich_changelog_latest_results() {
         )
     fi
 
-    jq -cn --argjson non_apk "$non_apk_results" --argjson apk "$apk_results" '$non_apk + $apk'
+    # One argument of a command holds 128 KiB: a list goes through a pipe or a file.
+    printf '%s\n%s\n' "$non_apk_results" "$apk_results" | jq -cs 'add'
 }
 
-_enrich_changelog_add_enrichment() {
-    local enrichments_json="$1"
-    local pkg_type="$2"
-    local name="$3"
-    local installed="$4"
-    local latest="$5"
-    local freshness="$6"
+_enrich_changelog_enrichment() {
+    local pkg_type="$1"
+    local name="$2"
+    local installed="$3"
+    local latest="$4"
+    local freshness="$5"
     local latest_is_null=false
 
     [[ -z "$latest" || "$latest" == "null" ]] && latest_is_null=true
 
     jq -cn \
-        --argjson enrichments "$enrichments_json" \
         --arg pkg_type "$pkg_type" \
         --arg name "$name" \
         --arg installed "$installed" \
         --arg latest "$latest" \
         --arg freshness "$freshness" \
         --argjson latest_is_null "$latest_is_null" \
-        '$enrichments + [{
+        '{
             pkg_type: $pkg_type,
             name: $name,
             installed: $installed,
             latest: (if $latest_is_null then null else $latest end),
             freshness: $freshness
-        }]'
+        }'
 }
 
 # Enrich compare_sboms output with latest-version and freshness metadata.
-# Usage: enrich_changelog <changelog_file> [current_sbom_file]
+# Usage: enrich_changelog <changelog_file> [image_ref] [platform]
+# image_ref and platform say which image's package repositories are asked.
 enrich_changelog() (
     set -uo pipefail
-    if [[ "$#" -lt 1 || "$#" -gt 2 || -z "$1" ]]; then
+    if [[ "$#" -lt 1 || "$#" -gt 3 || -z "$1" ]]; then
         log_error "enrich_changelog requires a changelog path"
         return 2
     fi
-    local changelog_file="$1"
-    # This optional argument is retained for the public call signature. The
-    # resolver derives image metadata from the adjacent lineage record instead.
-    local current_sbom_file="${2:-}"
-    : "$current_sbom_file"
+    local changelog_file="$1" image_ref="${2:-}" platform="${3:-}"
 
     if [[ ! -f "$changelog_file" ]]; then
         log_warning "Changelog not found for freshness enrichment: $changelog_file"
@@ -694,25 +818,11 @@ enrich_changelog() (
     fi
     unset DEPENDENCY_FRESHNESS_IMAGE_REF DEPENDENCY_FRESHNESS_PLATFORM
 
-    local lineage_file lineage_image_ref lineage_platform
-    lineage_file="${changelog_file%.changelog.json}.json"
-    if [[ -f "$lineage_file" ]]; then
-        if ! lineage_image_ref=$(jq -r '.images.ghcr // .images.dockerhub // empty' "$lineage_file" 2>/dev/null); then
-            log_error "Failed to read lineage image reference: $lineage_file"
-            return 1
-        fi
-        if [[ -n "$lineage_image_ref" ]]; then
-            DEPENDENCY_FRESHNESS_IMAGE_REF="$lineage_image_ref"
-            export DEPENDENCY_FRESHNESS_IMAGE_REF
-        fi
-        if ! lineage_platform=$(jq -r '.platform // empty' "$lineage_file" 2>/dev/null); then
-            log_error "Failed to read lineage platform: $lineage_file"
-            return 1
-        fi
-        if [[ -n "$lineage_platform" ]]; then
-            DEPENDENCY_FRESHNESS_PLATFORM="$lineage_platform"
-            export DEPENDENCY_FRESHNESS_PLATFORM
-        fi
+    if [[ -n "$image_ref" ]]; then
+        export DEPENDENCY_FRESHNESS_IMAGE_REF="$image_ref"
+    fi
+    if [[ -n "$platform" ]]; then
+        export DEPENDENCY_FRESHNESS_PLATFORM="$platform"
     fi
 
     local eligible_json eligible_count queries_json latest_results
@@ -723,7 +833,7 @@ enrich_changelog() (
             | select(.type == "updated" or .type == "added")
             | select(.pkg_type != null and .name != null)
             | {pkg_type, name, installed: (.to // .version // null)}
-            | select(.installed != null)
+            | select((.installed // "") != "")
         ]
     ' "$changelog_file"); then
         log_error "Failed to read changelog changes: $changelog_file"
@@ -784,13 +894,12 @@ enrich_changelog() (
         log_warning "Dependency freshness latest-version batch returned malformed JSON; marking affected checks as query-failed"
         latest_results="[]"
     fi
-    if ! latest_results=$(jq -cn --argjson latest "$latest_results" --argjson skipped "$skipped_results_json" '$latest + $skipped'); then
+    if ! latest_results=$(printf '%s\n%s\n' "$latest_results" "$skipped_results_json" | jq -cs 'add'); then
         log_error "Failed to combine dependency freshness results: $changelog_file"
         return 1
     fi
 
-    local enrichments row pkg_type name installed resolver latest_record latest query_failed skipped freshness version_gt_status
-    enrichments="[]"
+    local enrichments="" enrichment row pkg_type name installed resolver latest_record latest query_failed skipped freshness version_gt_status
     local eligible_rows
     if ! eligible_rows=$(jq -c '.[]' <<< "$eligible_json"); then
         log_error "Failed to enumerate eligible changelog changes: $changelog_file"
@@ -848,11 +957,12 @@ enrich_changelog() (
             freshness="query-failed"
         fi
 
-        if ! enrichments=$(_enrich_changelog_add_enrichment \
-            "$enrichments" "$pkg_type" "$name" "$installed" "$latest" "$freshness"); then
+        if ! enrichment=$(_enrich_changelog_enrichment \
+            "$pkg_type" "$name" "$installed" "$latest" "$freshness"); then
             log_error "Failed to construct dependency freshness enrichment: $changelog_file"
             return 1
         fi
+        enrichments+="$enrichment"$'\n'
     done <<< "$eligible_rows"
 
     local tmp_file
@@ -860,7 +970,7 @@ enrich_changelog() (
         log_error "Failed to create temporary enriched changelog: $changelog_file"
         return 1
     fi
-    if ! jq --argjson enrichments "$enrichments" '
+    if ! jq --slurpfile enrichments <(printf '%s' "$enrichments") '
         def installed_version: .to // .version;
         ($enrichments
             | map({
@@ -893,181 +1003,5 @@ enrich_changelog() (
         return 1
     fi
     log_info "Dependency freshness enriched: $changelog_file"
-    return 0
-)
-
-# Append build metadata to history file (keeps last N entries)
-# Usage: append_build_history <lineage_file> <sbom_summary_json> <history_file> [max_entries] [changelog_file]
-# lineage_file: build lineage JSON with built_at, version, build_digest
-# sbom_summary_json: output of extract_sbom_summary (JSON string)
-# history_file: path to the history JSON file (created if missing)
-# max_entries: max entries to keep (default: 10)
-# changelog_file: path to changelog JSON (default: derived from history_file)
-append_build_history() (
-    set -uo pipefail
-    if [[ "$#" -lt 3 || "$#" -gt 5 || -z "$1" || -z "$2" || -z "$3" ]]; then
-        log_error "append_build_history requires lineage, summary, and history paths"
-        return 2
-    fi
-    local lineage_file="$1"
-    local sbom_summary="$2"
-    local history_file="$3"
-    local max_entries="${4:-10}"
-
-    if [[ -L "$history_file" ]]; then
-        log_error "Build history output path must not be a symlink: $history_file"
-        return 1
-    fi
-    if [[ -d "$history_file" ]]; then
-        log_error "Build history output path is a directory: $history_file"
-        return 1
-    fi
-    if [[ ! "$max_entries" =~ ^[0-9]+$ ]]; then
-        log_error "Build history max_entries must be a non-negative integer: $max_entries"
-        return 2
-    fi
-
-    local output_dir staged_history=""
-    cleanup_staged_history() {
-        if [[ -n "$staged_history" && -e "$staged_history" ]] && ! rm -f -- "$staged_history"; then
-            log_error "Could not remove staged build history temporary file; retained: $staged_history"
-            return 1
-        fi
-    }
-    if ! output_dir=$(dirname -- "$history_file"); then
-        log_error "Failed to determine build history output directory: $history_file"
-        return 1
-    fi
-    if ! mkdir -p -- "$output_dir"; then
-        log_error "Failed to create build history output directory: $output_dir"
-        return 1
-    fi
-
-    # Extract metadata from lineage file
-    local built_at version build_digest duration_seconds extensions_build_seconds extensions_present
-    extensions_present="false"
-    if [[ -f "$lineage_file" ]]; then
-        if ! built_at=$(jq -r '.built_at // empty' -- "$lineage_file" 2>/dev/null) \
-            || ! version=$(jq -r '.version // empty' -- "$lineage_file" 2>/dev/null) \
-            || ! build_digest=$(jq -r '.build_digest // empty' -- "$lineage_file" 2>/dev/null) \
-            || ! duration_seconds=$(jq -c '.duration_seconds // null' -- "$lineage_file" 2>/dev/null) \
-            || ! extensions_present=$(jq -r 'has("extensions_build_seconds")' -- "$lineage_file" 2>/dev/null) \
-            || ! extensions_build_seconds=$(jq -c '.extensions_build_seconds // null' -- "$lineage_file" 2>/dev/null); then
-            log_error "Failed to read build lineage: $lineage_file"
-            return 1
-        fi
-        if [[ "$extensions_present" != "true" && "$extensions_present" != "false" ]]; then
-            log_error "Build lineage has invalid extensions metadata: $lineage_file"
-            return 1
-        fi
-        # Only emit extensions_build_seconds when the source lineage actually
-        # carries it. Containers without `extensions/config.yaml` (terraform,
-        # ansible, …) don't write the field, and we must not synthesise a
-        # null entry — the dashboard frontend keys "container has extensions
-        # concept" off field presence (Object.hasOwnProperty), not value.
-    fi
-
-    # Fallback for missing fields
-    if [[ -z "${built_at:-}" ]]; then
-        if ! built_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ"); then
-            log_error "Failed to determine build history timestamp"
-            return 1
-        fi
-    fi
-    [[ -z "${version:-}" ]] && version="unknown"
-    [[ -z "${build_digest:-}" ]] && build_digest="unknown"
-    [[ -z "${duration_seconds:-}" ]] && duration_seconds="null"
-    [[ -z "${extensions_build_seconds:-}" ]] && extensions_build_seconds="null"
-
-    # Extract totals from summary
-    local packages_total
-    if ! packages_total=$(jq -er '(.total // 0) | select(type == "number")' <<< "$sbom_summary" 2>/dev/null); then
-        log_error "Failed to read SBOM summary total"
-        return 1
-    fi
-    local packages_by_type
-    if ! packages_by_type=$(jq -ce 'del(.total)' <<< "$sbom_summary" 2>/dev/null); then
-        log_error "Failed to read SBOM summary package types"
-        return 1
-    fi
-
-    # Load existing history or start fresh
-    local existing_history="[]"
-    if [[ -f "$history_file" ]]; then
-        if ! existing_history=$(jq -ce 'select(type == "array")' -- "$history_file" 2>/dev/null); then
-            log_error "Failed to read build history: $history_file"
-            return 1
-        fi
-    fi
-
-    # Build changes_summary from changelog if it exists
-    local changes_summary=""
-    local changelog_file="${5:-${history_file%.history.json}.changelog.json}"
-    if [[ -f "$changelog_file" ]]; then
-        local added_count removed_count updated_count
-        if ! added_count=$(jq -er '.summary.added | select(type == "number" and . >= 0 and floor == .)' -- "$changelog_file" 2>/dev/null) \
-            || ! removed_count=$(jq -er '.summary.removed | select(type == "number" and . >= 0 and floor == .)' -- "$changelog_file" 2>/dev/null) \
-            || ! updated_count=$(jq -er '.summary.updated | select(type == "number" and . >= 0 and floor == .)' -- "$changelog_file" 2>/dev/null); then
-            log_error "Failed to read build changelog summary: $changelog_file"
-            return 1
-        fi
-        changes_summary="+$added_count -$removed_count ~$updated_count"
-    fi
-
-    if ! staged_history=$(mktemp -- "$output_dir/.history-stage.XXXXXX"); then
-        log_error "Failed to create staged build history file in: $output_dir"
-        return 1
-    fi
-    trap cleanup_staged_history EXIT
-    trap 'exit 128' INT TERM
-
-    # Create new entry and prepend to history, keeping max_entries.
-    # extensions_build_seconds is conditionally added only when the source
-    # lineage carried it — preserves the "container has no extensions concept"
-    # signal for non-postgres containers.
-    local entry_count
-    if ! jq -n \
-        --argjson history "$existing_history" \
-        --arg built_at "$built_at" \
-        --arg version "$version" \
-        --arg build_digest "$build_digest" \
-        --argjson packages_total "$packages_total" \
-        --argjson packages_by_type "$packages_by_type" \
-        --arg changes_summary "$changes_summary" \
-        --argjson duration "$duration_seconds" \
-        --argjson ext_present "$extensions_present" \
-        --argjson ext_duration "$extensions_build_seconds" \
-        --argjson max "$max_entries" \
-    '
-        [({
-            built_at: $built_at,
-            version: $version,
-            build_digest: $build_digest,
-            packages_total: $packages_total,
-            packages_by_type: $packages_by_type,
-            changes_summary: $changes_summary,
-            duration_seconds: $duration
-        } + (if $ext_present then {extensions_build_seconds: $ext_duration} else {} end))] + $history |
-        .[:$max]
-    ' > "$staged_history"; then
-        log_error "Failed to generate build history: $history_file"
-        return 1
-    fi
-    if [[ ! -f "$staged_history" || ! -r "$staged_history" ]] \
-        || ! _is_single_json_type array "$staged_history"; then
-        log_error "Generated build history is not readable valid JSON: $history_file"
-        return 1
-    fi
-    if ! entry_count=$(jq -er 'length | select(type == "number" and . >= 0 and floor == .)' -- "$staged_history"); then
-        log_error "Generated build history has an invalid entry count: $history_file"
-        return 1
-    fi
-    if ! mv -fT -- "$staged_history" "$history_file"; then
-        log_error "Failed to publish build history: $history_file"
-        return 1
-    fi
-    staged_history=""
-
-    log_info "Build history updated: $history_file (${entry_count} entries)"
     return 0
 )

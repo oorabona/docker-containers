@@ -30,7 +30,7 @@
       "name": "What does the SBOM badge state mean?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "The badge has two states. ATTESTED means both attestation_url and attestation_id are present in the published lineage record — the SBOM has been signed via Sigstore and is verifiable with cosign. PENDING covers all other cases (no attestation yet, or partial data) and indicates the image will be re-attested on the next successful build."
+        "text": "SBOM ATTESTED means that gh attestation verify accepted a signed SBOM for the digest of this image when the site was generated. NO SIGNED SBOM means that no usable one was found for it. On a card, the badge is a link only when there is one."
       }
     },
     {
@@ -38,15 +38,15 @@
       "name": "How is the SBOM signed?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Each successful build runs anchore/sbom-action to generate an SPDX JSON SBOM, then actions/attest-sbom signs it via Sigstore (keyless, OIDC-based) and uploads the attestation to GHCR. You can verify with: gh attestation verify oci://ghcr.io/oorabona/<image>:<tag> --owner oorabona"
+        "text": "The build makes an SPDX JSON SBOM from the image that it pushed, then actions/attest-sbom signs it via Sigstore (keyless, OIDC-based) for the digest of that image. GitHub keeps the result in the attestations of the repository. When the signature is there, the page of the image gives the command that checks it."
       }
     },
     {
       "@type": "Question",
-      "name": "Can I trust a container that shows SBOM PENDING?",
+      "name": "Can I trust an image that shows NO SIGNED SBOM?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "It is not a security flag. PENDING means the build pipeline has not yet re-run since the image was published, or the attestation pipeline encountered a transient failure that will be retried. Pull by digest from a previous attested build if you need verifiable SBOM provenance immediately."
+        "text": "It is not a security flag. The signature is advisory: when it fails, the image is published without one. The next build of the image tries again. To require a signature, check the image by its digest before you use it."
       }
     },
     {

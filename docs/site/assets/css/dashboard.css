@@ -561,6 +561,8 @@
       gap: 0.5rem;
     }
 
+    .pull-input-group[hidden] { display: none; }
+
     .pull-input {
       flex: 1;
       background: var(--color-surface-overlay);

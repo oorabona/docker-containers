@@ -210,7 +210,7 @@
         card.appendChild(row1);
       }
 
-      // Row 2 — commands (docker pull + cosign verify)
+      // Row 2 — commands (docker pull, and the command that checks the image when it is signed)
       var row2 = document.createElement('div');
       row2.className = 'vab-row vab-row--commands';
       row2.appendChild(this._makeCommandBlock('pull'));
@@ -308,7 +308,7 @@
     // Build one command block (eyebrow + code + copy button)
     _makeCommandBlock(type) {
       var labelText = type === 'pull' ? 'PULL' : 'VERIFY';
-      var ariaLabel = type === 'pull' ? 'Docker pull command' : 'Cosign verify command';
+      var ariaLabel = type === 'pull' ? 'Docker pull command' : 'Signature verification command';
 
       var wrap = document.createElement('div');
       wrap.className = 'vab-command-block';
@@ -535,12 +535,14 @@
       var v = this._currentVariant;
       var tag = (v && v.tag) ? v.tag : this._defaultTag;
       var ghcrBase = this._imageBase;
-      var owner = this._extractOwner(ghcrBase);
       var hasPublicationObservation = this._hasPublicationObservation(v, tag);
 
       var commandBlocks = this.querySelectorAll('.vab-command-block');
+      // Only an image with a signed SBOM has a command to check it
+      var verifyCmd = (v && v.verify_command) || '';
       for (var i = 0; i < commandBlocks.length; i++) {
-        commandBlocks[i].hidden = !hasPublicationObservation;
+        var isVerify = commandBlocks[i].querySelector('[data-vab-cmd="verify"]') !== null;
+        commandBlocks[i].hidden = !hasPublicationObservation || (isVerify && !verifyCmd);
       }
       var evidenceMessage = this.querySelector('[data-vab-publication-evidence]');
       if (evidenceMessage) evidenceMessage.hidden = hasPublicationObservation;
@@ -557,15 +559,11 @@
         return;
       }
 
-      // Pull command uses selected registry; verify always uses GHCR (Sigstore lives there)
+      // The pull command uses the selected registry; the signature is for the image of GHCR
       var pullBase = (this._selectedRegistry === 'dockerhub')
         ? this._imageBaseDockerHub
         : ghcrBase;
       var pullCmd = 'docker pull ' + pullBase + ':' + tag;
-      var verifyCmd = 'cosign verify ' + ghcrBase + ':' + tag
-        + ' --certificate-identity-regexp=https://github.com/' + owner
-        + ' --certificate-oidc-issuer=https://token.actions.githubusercontent.com';
-
       if (pullEl) { pullEl.textContent = pullCmd; }
       if (verifyEl) { verifyEl.textContent = verifyCmd; }
 
@@ -579,7 +577,7 @@
             note.className = 'vab-verify-note';
             note.setAttribute('role', 'status');
             note.setAttribute('aria-live', 'polite');
-            note.textContent = 'Verified via GHCR · attestation source';
+            note.textContent = 'Checks the image of GHCR';
             verifyBlock.appendChild(note);
           }
         } else {
@@ -617,23 +615,17 @@
         && /^sha256:[a-f0-9]{64}$/.test(observation.index_digest);
     }
 
-    _extractOwner(base) {
-      // ghcr.io/owner/container -> owner
-      var parts = (base || '').split('/');
-      return parts.length >= 2 ? parts[1] : '';
-    }
-
     _updateSignals() {
       var v = this._currentVariant;
       var statusText = v
-        ? (v.build_digest && v.build_digest !== 'unknown' ? 'OK' : 'PENDING')
+        ? (v.published ? 'OK' : 'NOT PUBLISHED')
         : '—'; // —
 
       var statusSig = this.querySelector('[data-vab-signal="status"]');
       if (statusSig) {
         statusSig.textContent = statusText;
         var statusWrap = statusSig.closest('.vab-signal--status');
-        if (statusWrap) { statusWrap.setAttribute('data-status', statusText.toLowerCase()); }
+        if (statusWrap) { statusWrap.setAttribute('data-status', v && v.published ? 'ok' : 'pending'); }
       }
 
       var amdEl = this.querySelector('[data-vab-signal="size-amd64"]');

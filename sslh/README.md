@@ -14,17 +14,11 @@
 - **Multi-arch** — amd64 / arm64 / arm/v7
 - **3 flavors** — `sslh-ev` (default, libev), `sslh-select`, `sslh-fork`
 - **Auto-updated** — CI tracks [yrutschle/sslh](https://github.com/yrutschle/sslh) releases
-- **SBOM + attestation** — every image ships with a Sigstore-signed SPDX
+- **SBOM + attestation** — an SPDX list of the packages, signed via Sigstore, for the images that have one
 
 ## Verify this image
 
-Every build ships a Sigstore-signed SBOM and a full Trivy scan — verify them yourself, no login required:
-
-```bash
-gh attestation verify oci://ghcr.io/oorabona/sslh:latest --owner oorabona
-```
-
-Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, upstream dependency tracking) → <https://oorabona.github.io/docker-containers/verify-images/>
+The page of this image on the [dashboard](https://oorabona.github.io/docker-containers/container/sslh/) shows its packages and scan results. When the image has a signed SBOM, the page also gives the command that checks it. How to run these checks → <https://oorabona.github.io/docker-containers/verify-images/>
 
 ## Platforms
 - **amd64** - x86_64 systems

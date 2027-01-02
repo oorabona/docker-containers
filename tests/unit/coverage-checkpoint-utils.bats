@@ -2,7 +2,10 @@
 
 # Unit tests for helpers/coverage-checkpoint-utils.sh
 # Tests the state-machine functions used by the publish-coverage-checkpoint job
-# and the detect-containers action.
+# and the detect-containers action, then the end of a run: that job and the summary.
+
+load "../test_helper"
+load "../gh_issues"
 
 setup() {
     ORIG_DIR="$PWD"
@@ -989,6 +992,21 @@ make_results_json() {
     [ "$(echo "$output" | jq 'index("web-shell") != null')" = "true" ]
 }
 
+@test "aggregate_build_results: a container that no file names stays to be built again after a bake build that stopped without its result" {
+    local repository="$BATS_TEST_TMPDIR/repository" matrix='["unheard-of"]'
+    mkdir -p "$repository/unheard-of" "$repository/debian"
+    cp -r "$PROJECT_ROOT/helpers" "$repository/"
+    touch "$repository/unheard-of/Dockerfile" "$repository/debian/Dockerfile"
+    source "$repository/helpers/coverage-checkpoint-utils.sh"
+    # amd64 gave its green result, and arm64 stopped.
+    run aggregate_build_results "$(make_results_json "unheard-of:success")" "$matrix" '{"jobs":[
+        {"name":"Bake build (amd64)","conclusion":"success"}, {"name":"Bake build (arm64)","conclusion":"failure"}]}'
+    [ "$status" -eq 0 ]
+    [ "$(jq -c . <<< "$output")" = '{"failed_this_run":[],"recovered_candidates":["unheard-of"],"unmapped_failure":true}' ]
+    run merge_failed_set '[]' '[]' '["unheard-of"]' "$matrix" "$(jq .unmapped_failure <<< "$output")"
+    [ "$output" = '["unheard-of"]' ]
+}
+
 @test "aggregate_build_results: bake build amd64 job name triggers anchored alias" {
     # "Bake build (amd64)" starts with "Bake build" → matched by "^Bake build" anchor.
     # Mutation locked: if the alias were removed or the anchor changed to not match this
@@ -1172,163 +1190,6 @@ make_results_json() {
 }
 
 # ---------------------------------------------------------------------------
-# failure_cause_note — root cause for issues of containers a bake aborted
-# ---------------------------------------------------------------------------
-
-@test "failure_cause_note: a cancelled sibling names the container that failed" {
-    results='[{"container":"vector","result":"failure","cause":"aborted","culprits":["openvpn"],"failed_targets":["openvpn_v2_7_8_alpine"]}]'
-    run failure_cause_note "$results" vector
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"No image digest was recorded"* ]]
-    [[ "$output" == *"openvpn failed"* ]]
-    [[ "$output" == *"openvpn_v2_7_8_alpine"* ]]
-    [[ "$output" == *"did not fail"* ]]
-}
-
-@test "failure_cause_note: the failing container says its own target failed" {
-    results='[{"container":"openvpn","result":"failure","cause":"failed","culprits":["openvpn"],"failed_targets":["openvpn_v2_7_8_alpine"]}]'
-    run failure_cause_note "$results" openvpn
-    [[ "$output" == *"A bake target of this container failed"* ]]
-    [[ "$output" == *"openvpn_v2_7_8_alpine"* ]]
-}
-
-@test "failure_cause_note: any own failed record wins over a aborted one" {
-    results='[{"container":"x","result":"failure","cause":"aborted","culprits":["y"],"failed_targets":["y_1"]},{"container":"x","result":"failure","cause":"failed","culprits":["x"],"failed_targets":["x_1"]}]'
-    run failure_cause_note "$results" x
-    [[ "$output" == *"A bake target of this container failed"* ]]
-}
-
-@test "failure_cause_note: empty without attribution, for other containers, success records and bad input" {
-    plain='[{"container":"vector","result":"failure"}]'
-    [ -z "$(failure_cause_note "$plain" vector)" ]
-    attributed='[{"container":"vector","result":"failure","cause":"aborted","culprits":["openvpn"],"failed_targets":["t"]}]'
-    [ -z "$(failure_cause_note "$attributed" ansible)" ]
-    ok='[{"container":"vector","result":"success"}]'
-    [ -z "$(failure_cause_note "$ok" vector)" ]
-    [ -z "$(failure_cause_note 'not json' vector)" ]
-    [ -z "$(failure_cause_note '{"a":1}' vector)" ]
-    [ -z "$(failure_cause_note "$attributed" '')" ]
-}
-
-# ---------------------------------------------------------------------------
-# cause=aborted records: alerts are routed to the culprit, retry state is not
-# (#2057). A multi-target bake aborted by one failing target marks every sibling
-# a failure; siblings must stay in the failed set (retried next run) but must not
-# each get their own "Build failed" issue.
-#
-# Mutation guards:
-#   dropping aborted siblings from failed_this_run   -> retry coverage lost
-#   treating a record without attribution as aborted -> alert lost when the buildx log format changes
-#   skipping when the culprit has no failed record   -> sibling mentioned nowhere
-# ---------------------------------------------------------------------------
-
-_abort_records() {
-    ABORT_RESULTS='[
-      {"container":"openvpn","variant":"","tag":"v2.7.8-alpine","arch":"amd64","result":"failure","cause":"failed","culprits":["openvpn"],"failed_targets":["openvpn_v2_7_8_alpine"]},
-      {"container":"vector","variant":"","tag":"0.59.0-alpine","arch":"amd64","result":"failure","cause":"aborted","culprits":["openvpn"],"failed_targets":["openvpn_v2_7_8_alpine"]},
-      {"container":"ansible","variant":"","tag":"14.5.0-ubuntu","arch":"amd64","result":"failure","cause":"aborted","culprits":["openvpn"],"failed_targets":["openvpn_v2_7_8_alpine"]}
-    ]'
-    ABORT_MATRIX='["ansible","openvpn","vector"]'
-}
-
-@test "aggregate_build_results: aborted siblings are still failed_this_run" {
-    _abort_records
-    run aggregate_build_results "$ABORT_RESULTS" "$ABORT_MATRIX"
-    [ "$status" -eq 0 ]
-    json_eq "$(echo "$output" | jq -c .failed_this_run)" '["ansible","openvpn","vector"]'
-    json_eq "$(echo "$output" | jq -c .recovered_candidates)" '[]'
-    [ "$(echo "$output" | jq -r .unmapped_failure)" = "false" ]
-}
-
-@test "merge_failed_set: aborted siblings stay in the failed set for the retry" {
-    _abort_records
-    er=$(aggregate_build_results "$ABORT_RESULTS" "$ABORT_MATRIX")
-    ftr=$(echo "$er" | jq -c .failed_this_run)
-    run merge_failed_set '[]' "$ftr" '[]' "$ABORT_MATRIX" "false"
-    [ "$status" -eq 0 ]
-    json_eq "$output" '["ansible","openvpn","vector"]'
-}
-
-@test "merge_failed_set: an aborted sibling is not recovered by another arch's success" {
-    _abort_records
-    results=$(echo "$ABORT_RESULTS" | jq -c '. + [{"container":"vector","variant":"","tag":"0.59.0-alpine","arch":"arm64","result":"success"}]')
-    er=$(aggregate_build_results "$results" "$ABORT_MATRIX")
-    run merge_failed_set '["vector"]' "$(echo "$er" | jq -c .failed_this_run)" "$(echo "$er" | jq -c .recovered_candidates)" "$ABORT_MATRIX" "false"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e 'index("vector") != null'
-}
-
-@test "split_aborted_failures: aborted siblings go to the culprit, culprit keeps its issue" {
-    _abort_records
-    run split_aborted_failures "$ABORT_RESULTS" '["ansible","openvpn","vector"]'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '["openvpn"]' ]
-    [ "$(echo "$output" | jq -c .aborted)" = '{"openvpn":["ansible","vector"]}' ]
-}
-
-@test "split_aborted_failures: records without attribution keep one issue per container" {
-    results='[{"container":"openvpn","result":"failure"},{"container":"vector","result":"failure"}]'
-    run split_aborted_failures "$results" '["openvpn","vector"]'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '["openvpn","vector"]' ]
-    [ "$(echo "$output" | jq -c .aborted)" = '{}' ]
-}
-
-@test "split_aborted_failures: an aborted record whose culprit has no failed record still gets an issue" {
-    results='[{"container":"vector","result":"failure","cause":"aborted","culprits":["openvpn"],"failed_targets":["t"]}]'
-    run split_aborted_failures "$results" '["vector"]'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '["vector"]' ]
-}
-
-@test "split_aborted_failures: aborted with empty culprits (target not a container) still gets an issue" {
-    results='[{"container":"vector","result":"failure","cause":"aborted","culprits":[],"failed_targets":["t"]}]'
-    run split_aborted_failures "$results" '["vector"]'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '["vector"]' ]
-}
-
-@test "split_aborted_failures: aborted on one arch but failed on the other keeps the issue" {
-    results='[
-      {"container":"openvpn","result":"failure","cause":"failed","culprits":["openvpn"],"failed_targets":["o"]},
-      {"container":"vector","arch":"amd64","result":"failure","cause":"aborted","culprits":["openvpn"],"failed_targets":["o"]},
-      {"container":"vector","arch":"arm64","result":"failure","cause":"failed","culprits":["vector"],"failed_targets":["v"]}]'
-    run split_aborted_failures "$results" '["openvpn","vector"]'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '["openvpn","vector"]' ]
-    [ "$(echo "$output" | jq -c .aborted)" = '{}' ]
-}
-
-@test "split_aborted_failures: a culprit outside this run's failed set does not hide the sibling" {
-    results='[
-      {"container":"openvpn","result":"failure","cause":"failed","culprits":["openvpn"],"failed_targets":["o"]},
-      {"container":"vector","result":"failure","cause":"aborted","culprits":["openvpn"],"failed_targets":["o"]}]'
-    run split_aborted_failures "$results" '["vector"]'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '["vector"]' ]
-}
-
-@test "split_aborted_failures: sibling aborted by two culprits is listed under both" {
-    results='[
-      {"container":"a","result":"failure","cause":"failed","culprits":["a","b"],"failed_targets":["a","b"]},
-      {"container":"b","result":"failure","cause":"failed","culprits":["a","b"],"failed_targets":["a","b"]},
-      {"container":"s","result":"failure","cause":"aborted","culprits":["a","b"],"failed_targets":["a","b"]}]'
-    run split_aborted_failures "$results" '["a","b","s"]'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '["a","b"]' ]
-    [ "$(echo "$output" | jq -c .aborted)" = '{"a":["s"],"b":["s"]}' ]
-}
-
-@test "split_aborted_failures: malformed input degrades to today's behaviour" {
-    run split_aborted_failures "not json" '["x"]'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '["x"]' ]
-    run split_aborted_failures '[]' 'not json'
-    [ "$status" -eq 0 ]
-    [ "$(echo "$output" | jq -c .open)" = '[]' ]
-}
-
-# ---------------------------------------------------------------------------
 # workflow_job_timeout_limits (#2338)
 # ---------------------------------------------------------------------------
 
@@ -1359,4 +1220,446 @@ YAML
     [ "$status" -eq 0 ]
     echo "$output" | grep -qx 60
     echo "$output" | grep -qx 120
+}
+
+@test "aggregate_build_results: a red image test is not a missing result, only the refused container is retried" {
+    local workflow="${ORIG_DIR}/.github/workflows/auto-build.yaml" jobs results result
+    # The names GitHub shows for the jobs of a run where the amd64 test of sslh failed.
+    jobs=$(yq -o=json '.jobs' "$workflow" | jq -c '. as $jobs | {jobs: ({
+        "bake-build-amd64": "success", "bake-build-arm64": "success", "test-images-arm64": "success",
+        "test-images-amd64": "failure", "bake-merge": "failure"}
+        | to_entries | map({name: $jobs[.key].name, conclusion: .value}))}')
+    [ "$(jq '.jobs | length' <<< "$jobs")" -eq 5 ]
+    [ "$(jq '[.jobs[].name | strings] | length' <<< "$jobs")" -eq 5 ]
+    results='[{"container":"sslh","variant":"","tag":"v2","arch":"amd64","result":"success"},
+        {"container":"sslh","variant":"","tag":"v2","arch":"arm64","result":"success"},
+        {"container":"sslh","variant":"","tag":"v2","arch":"manifest","result":"failure"},
+        {"container":"vector","variant":"","tag":"0.59","arch":"amd64","result":"success"},
+        {"container":"vector","variant":"","tag":"0.59","arch":"arm64","result":"success"},
+        {"container":"vector","variant":"","tag":"0.59","arch":"manifest","result":"success"}]'
+    result=$(aggregate_build_results "$results" '["sslh","vector"]' "$jobs")
+    [ "$(jq -c .failed_this_run <<< "$result")" = '["sslh"]' ]
+    [ "$(jq -c .recovered_candidates <<< "$result")" = '["vector"]' ]
+    [ "$(jq -c .unmapped_failure <<< "$result")" = 'false' ]
+
+    # At the end of that run, which had both images to build again: only sslh is left.
+    _setup_end sslh vector
+    _issue_of sslh 4
+    _issue_of vector 5
+    jq -c '.[]' <<< "$results" | split -l1 --additional-suffix=.json - "$GH_STORE/results/"
+    _end_of_run '["sslh","vector"]' '{"bake-plan":"success","bake-build-amd64":"success","bake-build-arm64":"success",
+        "test-images-amd64":"failure","test-images-arm64":"success","bake-merge":"failure"}'
+    [ "$(_left)" = '77 sslh' ]
+    [ "$(issues 'map("\(.number) \(.state)") | join(" ")')" = '4 open 5 closed' ]
+}
+
+# ---------------------------------------------------------------------------
+# The end of a run: the publish-coverage-checkpoint job, then the summary job, as
+# the workflow writes them, with a git remote that holds the containers left to
+# build again and the issues of tests/gh_issues.bash.
+# ---------------------------------------------------------------------------
+TAG=auto-build-coverage-master
+
+# _setup_end [<container that an earlier run left to build again>...]
+_setup_end() {
+    cd "$ORIG_DIR" && rm -rf "${BATS_TEST_TMPDIR:?}"/* || return 1
+    REMOTE="$BATS_TEST_TMPDIR/remote.git"
+    setup_gh_issues "$BATS_TEST_TMPDIR/gh"
+    yq -o=json "$PROJECT_ROOT/.github/workflows/auto-build.yaml" > "$BATS_TEST_TMPDIR/workflow.json"
+    export GIT_CONFIG_GLOBAL="$BATS_TEST_TMPDIR/gitconfig"
+    git config --global user.name t
+    git config --global user.email t@example.test
+    git config --global "url.file://$REMOTE.insteadOf" "https://x-access-token:token@github.com/me/repo"
+    git init -q --bare "$REMOTE"
+    mkdir -p "$BATS_TEST_TMPDIR/checkout/.github/workflows" "$BATS_TEST_TMPDIR/checkout/scripts"
+    cd "$BATS_TEST_TMPDIR/checkout" || return 1
+    cp -r "$PROJECT_ROOT/helpers" .
+    cp "$PROJECT_ROOT/scripts/open-dep-failure-issue.sh" scripts/
+    cp "$PROJECT_ROOT/.github/workflows/auto-build.yaml" .github/workflows/
+    # The advice on versions that drifted reads the registries: it is not run here.
+    printf '%s\n' '#!/bin/sh' 'echo "[]"' > scripts/check-version-drift.sh
+    git init -q
+    git remote add origin "file://$REMOTE"
+    git commit -q --allow-empty -m 'chore: something'
+    git tag -a -m "$(jq -cn '{sha: "x", run_id: "1", failed_containers: $ARGS.positional}' --args "$@")" "$TAG"
+    git push -q origin "$TAG"
+}
+
+@test "the end of a run: a container that no file names stays to be built again after a bake job that stopped without its result" {
+    _setup_end
+    mkdir -p unheard-of debian
+    touch unheard-of/Dockerfile debian/Dockerfile
+    # amd64 gave its green result, and arm64 stopped.
+    _result unheard-of 1 amd64 success
+    _end_of_run '["unheard-of"]' '{"bake-plan":"success","bake-build-amd64":"success","bake-build-arm64":"failure"}' '[{"container":"unheard-of"}]'
+    [ "$(_left)" = '77 unheard-of' ]
+
+    # Both builds are green, and the merge stopped without its results.
+    _setup_end
+    mkdir -p unheard-of debian
+    touch unheard-of/Dockerfile debian/Dockerfile
+    _result unheard-of 1 amd64 success
+    _result unheard-of 1 arm64 success
+    _end_of_run '["unheard-of"]' '{"bake-plan":"success","bake-build-amd64":"success","bake-build-arm64":"success","bake-merge":"failure"}' '[{"container":"unheard-of"}]'
+    [ "$(_left)" = '77 unheard-of' ]
+}
+
+# _issue_of <container> <number>: its issue is open.
+_issue_of() {
+    jq -c --arg name "$1" --argjson number "$2" '. + [{number: $number, title: "Build failed for \($name)", state: "open",
+        labels: ["build-failure", "automation", "dep-attributed", "dep:\($name)"], comments: []}]' \
+        "$GH_STORE/issues.json" > "$GH_STORE/new" && mv "$GH_STORE/new" "$GH_STORE/issues.json"
+}
+
+# _general_issue <number>: the general issue is open.
+_general_issue() {
+    jq -c --argjson number "$1" '. + [{number: $number, title: "Auto Build Failed - 2026-06-01", state: "open",
+        labels: ["build-failure", "automation"], comments: []}]' "$GH_STORE/issues.json" > "$GH_STORE/new" \
+        && mv "$GH_STORE/new" "$GH_STORE/issues.json"
+}
+
+# _result <container> <tag> <arch> <result>: a result file of the run.
+_result() {
+    jq -cn '{container: $ARGS.positional[0], variant: "", tag: $ARGS.positional[1], arch: $ARGS.positional[2],
+        result: $ARGS.positional[3]}' --args "$@" > "$GH_STORE/results/$1-$2-$3.json"
+}
+
+# _end_of_run <containers> <results of jobs> [<bake images to build>]: the jobs not
+# named were skipped, except the one that computes the lists of images. The run is a
+# push, or the event named by EVENT. Only a push writes a checkpoint.
+_end_of_run() {
+    local context job published='{}' result builds='[{"container":"php"}]'
+    [[ $# -lt 3 ]] || builds="$3"
+    jq -c --argjson results "$2" '.jobs as $jobs | $results | to_entries
+        | map(select(.value != "skipped") | {name: $jobs[.key].name, conclusion: .value, databaseId: 1})' \
+        "$BATS_TEST_TMPDIR/workflow.json" > "$GH_STORE/jobs.json"
+    GITHUB_SHA=$(git rev-parse HEAD)
+    output=
+    for job in publish-coverage-checkpoint summary; do
+        mkdir -p "$BATS_TEST_TMPDIR/artifacts"
+        rm -rf "$BATS_TEST_TMPDIR/temp"
+        mkdir "$BATS_TEST_TMPDIR/temp"
+        context=$(jq -c --arg job "$job" --argjson results "$2" --arg containers "$1" --arg sha "$GITHUB_SHA" \
+            --arg builds "$builds" --argjson published "$published" --arg event "${EVENT:-push}" '{secrets: {GITHUB_TOKEN: "token"}, inputs: {},
+            github: {event_name: $event, ref: "refs/heads/master", ref_name: "master", repository: "me/repo", sha: $sha, run_id: "77",
+                server_url: "https://github.com", event: {head_commit: {message: "chore: something"}}},
+            needs: (.jobs[$job].needs | map({(.): {result: ($results[.] // "skipped"), outputs: {}}}) | add
+                | ."detect-containers" = {result: "success", outputs: {containers: $containers, count: "1", bake_builds: "[{\"container\":\"detected\"}]"}}
+                | ."select-builds" = {result: ($results."select-builds" // "success"), outputs: {bake_builds: $builds}}
+                | if has("publish-coverage-checkpoint") then ."publish-coverage-checkpoint" = $published else . end)}' \
+            "$BATS_TEST_TMPDIR/workflow.json")
+        result=$(jq -cn --argjson context "$context" --arg at "$BATS_TEST_TMPDIR" \
+            '{context: $context, artifacts: "\($at)/artifacts", temp: "\($at)/temp"}' \
+            | python3 "$TESTS_DIR/gha_job.py" "$BATS_TEST_TMPDIR/workflow.json" "$job" 2> "$BATS_TEST_TMPDIR/log") \
+            || { cat "$BATS_TEST_TMPDIR/log"; return 1; }
+        output+=$(< "$BATS_TEST_TMPDIR/log")
+        [[ "$(jq -r .result <<< "$result")" == success || "$job ${EVENT:-push} $(jq -r .result <<< "$result")" == 'publish-coverage-checkpoint workflow_dispatch skipped' ]] \
+            || { echo "$job: $result"; cat "$BATS_TEST_TMPDIR/log"; return 1; }
+        published=$(jq -c '{result, outputs}' <<< "$result")
+        [[ "$job" == summary ]] || ISSUE_MODE=$(jq -r '.outputs.issue_mode // ""' <<< "$result")
+    done
+}
+
+# _left: the run that wrote the checkpoint and the containers left to build again.
+_left() {
+    git -C "$REMOTE" for-each-ref --format='%(contents)' "refs/tags/$TAG" | jq -r '"\(.run_id) \(.failed_containers | join(" "))"'
+}
+
+# _general_issues: the state of the general issues, one per line.
+_general_issues() {
+    issues 'map(select(.title | startswith("Auto Build Failed")) | .state) | join(" ")'
+}
+
+GREEN='{"bake-plan":"success","bake-build-amd64":"success","bake-build-arm64":"success",
+    "test-images-amd64":"success","test-images-arm64":"success","bake-merge":"success"}'
+
+@test "after a partial bake run every container stays to be built again, and none of their issues is closed" {
+    local amd64 arm64 merge arch result
+    # Earlier runs left debian and vector. This one builds debian and not vector.
+    while read -r amd64 arm64 merge; do
+        _setup_end debian vector
+        _issue_of debian 4
+        for arch in amd64 arm64 manifest; do
+            [[ "$merge$arch" != skippedmanifest ]] || continue
+            _result debian new "$arch" success
+            _result sslh new "$arch" success
+            result=failure
+            [[ "$arch" == manifest ]] || result="${!arch}"
+            _result php new "$arch" "$result"
+        done
+        _end_of_run '["debian","php","sslh"]' "{\"bake-plan\":\"success\",\"bake-build-amd64\":\"$amd64\",
+            \"bake-build-arm64\":\"$arm64\",\"bake-merge\":\"$merge\"}"
+        [ "$(_left)" = '77 debian php sslh vector' ]
+        [ "$ISSUE_MODE" = generic ]
+        [ "$(_general_issues)" = open ]
+        # php has its own issue, and the one of debian was not touched.
+        [ "$(issues 'map(select(.labels | index("dep:php")) | .state) | join(" ")')" = open ]
+        [ "$(issues '.[] | select(.number == 4) | "\(.state) \(.comments | length)"')" = 'open 0' ]
+        [ "$(issues length)" -eq 3 ]
+    done <<'EOF'
+failure failure failure
+failure success failure
+success failure failure
+failure failure skipped
+EOF
+}
+
+@test "after a plan or builds that did not run, a container with a green Windows job stays to be built again" {
+    local plan builds
+    while read -r plan builds; do
+        _setup_end github-runner
+        _issue_of github-runner 4
+        _result github-runner windows-ltsc2022 amd64 success
+        _end_of_run '["debian","github-runner"]' "{\"build-and-push\":\"success\",\"create-manifest\":\"success\",
+            \"bake-plan\":\"$plan\",\"bake-build-amd64\":\"$builds\",\"bake-build-arm64\":\"$builds\"}"
+        [ "$(_left)" = '77 debian github-runner' ]
+        [ "$(_general_issues)" = open ]
+        [ "$(issues '.[] | select(.number == 4) | "\(.state) \(.comments | length)"')" = 'open 0' ]
+        [ "$(issues length)" -eq 2 ]
+    done <<'EOF'
+failure skipped
+skipped skipped
+success skipped
+EOF
+}
+
+@test "a run that a newer one has overtaken writes no checkpoint and no issue, red or green" {
+    local php jobs
+    for php in failure success; do
+        _setup_end debian
+        _general_issue 3
+        _result debian new amd64 success
+        _result php new amd64 "$php"
+        git commit -q --allow-empty -m newer
+        git tag -f -a -m '{"sha":"y","run_id":"99","failed_containers":["vector"]}' "$TAG"
+        git push -q -f origin "$TAG"
+        git reset -q --hard HEAD~1
+        jobs="$GREEN"
+        [[ "$php" == success ]] || jobs='{"bake-plan":"success","bake-build-amd64":"failure","bake-build-arm64":"success","bake-merge":"failure"}'
+        _end_of_run '["debian","php"]' "$jobs"
+        [ "$(_left)" = '99 vector' ]
+        [ "$ISSUE_MODE" = deferred ]
+        [ "$(issue_writes)" -eq 0 ]
+    done
+}
+
+@test "the summary finds the general issue behind those of the containers, and not one without its labels" {
+    local plan='{"bake-plan":"failure"}' failure
+    # The general issue is older than 250 issues of containers. An older one has its title only.
+    _setup_end
+    jq -nc '[{number: 3, title: "Auto Build Failed - 2026-06-01", labels: ["build-failure"]},
+        {number: 7, title: "Auto Build Failed - 2026-06-01", labels: ["build-failure", "automation"]}]
+        + [range(8; 258) | {number: ., title: "Build failed for c\(.)", labels: ["build-failure", "automation", "dep:c\(.)"]}]
+        | map(. + {state: "open", comments: []})' > "$GH_STORE/issues.json"
+    cp "$GH_STORE/issues.json" before
+    _end_of_run '["debian"]' "$plan"
+    [ "$ISSUE_MODE" = generic ]
+    [ "$(issue_writes)" -eq 1 ]
+    [ "$(issues 'map(select(.comments != []) | "\(.number) \(.comments | length)") | join(" ")')" = '7 1' ]
+
+    # Without it, one is opened.
+    jq -c 'map(select(.number != 7))' before > "$GH_STORE/issues.json"
+    _end_of_run '["debian"]' "$plan"
+    [ "$(issue_writes)" -eq 2 ]
+    [ "$(issues 'map(select(.comments != [])) | length')" -eq 0 ]
+    [[ "$(issues '.[] | select(.number > 257) | "\(.number) \(.labels | join(",")) \(.title)"')" == "258 build-failure,automation Auto Build Failed - "* ]]
+
+    # The search fails, or stops after its first answer: nothing is written.
+    for failure in none cut; do
+        cp before "$GH_STORE/issues.json"
+        : > "$GH_STORE/calls"
+        : > "$GH_STORE/fails"
+        echo 1 > "$GH_STORE/cut"
+        [[ "$failure" == cut ]] || echo '^api ' > "$GH_STORE/fails"
+        run _end_of_run '["debian"]' "$plan"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"::error::The build failure has no general issue: whether one is open could not be read."* ]]
+        [ "$(issue_writes)" -eq 0 ]
+    done
+}
+
+@test "a green run removes its container from the list and closes its issue and the general one" {
+    local arch
+    _setup_end debian vector
+    _issue_of debian 4
+    _general_issue 3
+    for arch in amd64 arm64 manifest; do
+        _result debian new "$arch" success
+    done
+    _end_of_run '["debian"]' "$GREEN"
+    [ "$(_left)" = '77 vector' ]
+    [ "$ISSUE_MODE" = per-container ]
+    [ "$(issues 'map("\(.number) \(.state)") | join(" ")')" = '4 closed 3 closed' ]
+}
+
+@test "a green run started by hand on master writes no checkpoint and closes the general issue" {
+    local arch
+    _setup_end debian
+    _issue_of debian 4
+    _general_issue 3
+    for arch in amd64 arm64 manifest; do
+        _result debian new "$arch" success
+    done
+    EVENT=workflow_dispatch _end_of_run '["debian"]' "$GREEN"
+    [ "$(_left)" = '1 debian' ]
+    [ "$ISSUE_MODE" = '' ]
+    [ "$(issues 'map("\(.number) \(.state)") | join(" ")')" = '4 open 3 closed' ]
+}
+
+@test "a run without a bake image keeps only the containers that failed" {
+    local builds
+    for builds in '[]' '' null; do
+        _setup_end postgres
+        _issue_of postgres 4
+        _result openresty 1 amd64 failure
+        _result postgres 18 amd64 success
+        _end_of_run '["openresty","postgres"]' '{"build-and-push":"success"}' "$builds"
+        [ "$(_left)" = '77 openresty' ]
+        [ "$ISSUE_MODE" = per-container ]
+        [ "$(_general_issues)" = '' ]
+        [ "$(issues '.[] | select(.number == 4) | .state')" = closed ]
+    done
+}
+
+@test "two containers that fail in one run each have their issue, which gives no cause" {
+    local arch name
+    _setup_end
+    # sslh has an issue already, and wordpress is built on php.
+    _issue_of sslh 4
+    for arch in amd64 arm64 manifest; do
+        _result php new "$arch" failure
+        _result wordpress new "$arch" failure
+        _result sslh new "$arch" failure
+        _result debian new "$arch" success
+    done
+    _end_of_run '["debian","php","sslh","wordpress"]' '{"bake-plan":"success","bake-build-amd64":"failure","bake-build-arm64":"failure","bake-merge":"failure"}'
+    for name in php wordpress; do
+        [ "$(issues "map(select(.labels | index(\"dep:$name\")) | .state) | join(\" \")")" = open ]
+        [ "$(issues ".[] | select(.labels | index(\"dep:$name\")) | .title")" = "🚨 [$name] Image not published (commit ${GITHUB_SHA:0:8})" ]
+        [ "$(issues ".[] | select(.labels | index(\"dep:$name\")) | .body")" = "## Image not published
+
+The run below did not publish at least one image of this container: read its log.
+
+| Property | Value |
+|----------|-------|
+| **Container** | \`$name\` |
+| **Commit** | \`${GITHUB_SHA:0:8}\` (\`chore: something\`) |
+| **Trigger** | \`push\` |
+| **Run** | [77](https://github.com/me/repo/actions/runs/77) |
+
+---
+_Auto-generated by \`scripts/open-dep-failure-issue.sh\`_" ]
+    done
+    [ "$(issues '.[] | select(.number == 4) | .state')" = open ]
+    [ "$(issues '.[] | select(.number == 4) | .comments[] | sub("[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC"; "<time>")')" = \
+"## Another run that did not publish an image of this container
+
+| Property | Value |
+|----------|-------|
+| **Run** | [77](https://github.com/me/repo/actions/runs/77) |
+| **Trigger** | \`push\` |
+| **Ref** | \`master\` |
+| **Time** | <time> |" ]
+    [ "$(issues 'map(select(.labels | index("dep:debian"))) | length')" -eq 0 ]
+}
+
+# _extensions_end <results of jobs> [<bake images to build>]: the end of a run of
+# openresty, published, and PostgreSQL, after a run that left openresty and tor. The
+# test writes the other results of the run before. OPENRESTY_ISSUE is the state of the
+# issue of openresty and its comments: untouched unless the test says otherwise.
+_extensions_end() {
+    local arch
+    _issue_of openresty 4
+    _issue_of tor 5
+    for arch in amd64 arm64 manifest; do
+        _result openresty new "$arch" success
+    done
+    _end_of_run '["openresty","postgres"]' "$@"
+    [ "$(_left)" = '77 openresty postgres tor' ]
+    [ "$ISSUE_MODE" = generic ]
+    [ "$(_general_issues)" = open ]
+    [ "$(issues 'map(select(.number == 4 or .number == 5) | "\(.state) \(.comments | length)") | join(" ")')" = "${OPENRESTY_ISSUE:-open 0} open 0" ]
+}
+
+# _postgres_issue: the state of the issue of PostgreSQL, if it has one.
+_postgres_issue() {
+    issues 'map(select(.labels | index("dep:postgres")) | .state) | join(" ")'
+}
+
+# The bake jobs of a run whose extension job failed are green: PostgreSQL is not in them.
+@test "after an extension plan that failed alone, every container stays to be built again and the general issue is opened" {
+    local result
+    for result in failure cancelled; do
+        _setup_end openresty tor
+        _extensions_end "$(jq -c --arg result "$result" '. + {"plan-extension-legs": $result}' <<< "$GREEN")"
+        [ "$(_postgres_issue)" = '' ]
+    done
+}
+
+@test "after a failed extension build that left its record, PostgreSQL also has its issue" {
+    _setup_end openresty tor
+    _result postgres '' amd64 failure
+    _result postgres '' arm64 success
+    _extensions_end "$(jq -c '. + {"plan-extension-legs": "success", "build-extensions": "failure"}' <<< "$GREEN")"
+    [ "$(_postgres_issue)" = open ]
+}
+
+@test "after a cancelled extension build that left a failure record, every container stays to be built again" {
+    _setup_end openresty tor
+    _result postgres '' amd64 failure
+    _extensions_end "$(jq -c '. + {"plan-extension-legs": "success", "build-extensions": "cancelled"}' <<< "$GREEN")"
+    [ "$(_postgres_issue)" = open ]
+}
+
+@test "after a failed extension build without record, two failure records of another job do not hide it" {
+    _setup_end openresty tor
+    _result openresty old manifest failure
+    _result openresty older manifest failure
+    # These two are a failure of openresty, which its issue receives.
+    OPENRESTY_ISSUE='open 1' _extensions_end "$(jq -c '. + {"plan-extension-legs": "success", "build-extensions": "failure", "test-images-amd64": "failure",
+        "bake-merge": "failure"}' <<< "$GREEN")"
+    [ "$(_postgres_issue)" = '' ]
+}
+
+@test "after a failed or cancelled extension merge every container stays to be built again, also PostgreSQL with green builds" {
+    local result record
+    for result in cancelled failure; do
+        for record in with without; do
+            _setup_end openresty tor
+            _result postgres '' amd64 success
+            _result postgres '' arm64 success
+            [[ "$record" == without ]] || _result postgres '' multiarch failure
+            _extensions_end "$(jq -c --arg result "$result" '. + {"plan-extension-legs": "success", "build-extensions": "success",
+                "merge-extension-manifests": $result}' <<< "$GREEN")"
+            [ "$(_postgres_issue)" = "$([[ "$record" == without ]] || echo open)" ]
+        done
+    done
+}
+
+@test "after a run whose lists were not computed every container stays to be built again" {
+    local result extensions
+    # The records of openresty are those of an earlier attempt.
+    for result in failure cancelled skipped; do
+        for extensions in skipped success; do
+            _setup_end openresty tor
+            _extensions_end "{\"select-builds\":\"$result\",\"plan-extension-legs\":\"$extensions\",
+                \"build-extensions\":\"$extensions\",\"merge-extension-manifests\":\"$extensions\"}" ''
+        done
+    done
+}
+
+@test "after green extensions the containers of the run leave the list" {
+    local arch
+    _setup_end openresty tor
+    _issue_of openresty 4
+    for arch in amd64 arm64 manifest; do
+        _result openresty new "$arch" success
+        _result postgres 18 "$arch" success
+    done
+    _end_of_run '["openresty","postgres"]' "$(jq -c '. + {"plan-extension-legs": "success", "build-extensions": "success",
+        "merge-extension-manifests": "success"}' <<< "$GREEN")"
+    [ "$(_left)" = '77 tor' ]
+    [ "$ISSUE_MODE" = per-container ]
+    [ "$(issues '.[] | select(.number == 4) | .state')" = closed ]
+    [ "$(_general_issues)" = '' ]
 }

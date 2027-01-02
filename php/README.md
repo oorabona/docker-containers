@@ -8,22 +8,16 @@ Production-ready PHP-FPM container with Composer integration, optimized for mode
 
 ## Verify this image
 
-Every build ships a Sigstore-signed SBOM and a full Trivy scan — verify them yourself, no login required:
-
-```bash
-gh attestation verify oci://ghcr.io/oorabona/php:8.4-fpm-alpine --owner oorabona
-```
-
-Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, upstream dependency tracking) → <https://oorabona.github.io/docker-containers/verify-images/>
+The page of this image on the [dashboard](https://oorabona.github.io/docker-containers/container/php/) shows its packages and scan results. When the image has a signed SBOM, the page also gives the command that checks it. How to run these checks → <https://oorabona.github.io/docker-containers/verify-images/>
 
 ## Quick Start
 
 ```bash
 # Pull from GitHub Container Registry
-docker pull ghcr.io/oorabona/php:8.4-fpm-alpine
+docker pull ghcr.io/oorabona/php:latest
 
 # Pull from Docker Hub
-docker pull oorabona/php:8.4-fpm-alpine
+docker pull oorabona/php:latest
 ```
 
 ## Features
@@ -68,7 +62,7 @@ docker pull oorabona/php:8.4-fpm-alpine
 ```yaml
 services:
   php:
-    image: ghcr.io/oorabona/php:8.4-fpm-alpine
+    image: ghcr.io/oorabona/php:latest
     volumes:
       - ./app:/var/www/app
       - composer-cache:/var/www/.composer
@@ -110,13 +104,13 @@ docker run -d \
   --name php-fpm \
   -v $(pwd)/app:/var/www/app \
   -v composer-cache:/var/www/.composer \
-  ghcr.io/oorabona/php:8.4-fpm-alpine
+  ghcr.io/oorabona/php:latest
 
 # Run Composer commands
 docker run --rm \
   -v $(pwd):/var/www/app \
   -w /var/www/app \
-  ghcr.io/oorabona/php:8.4-fpm-alpine \
+  ghcr.io/oorabona/php:latest \
   composer install
 ```
 
@@ -152,7 +146,6 @@ server {
 | `VERSION` | PHP base image version | (required) |
 | `COMPOSER_VERSION` | Composer version | 2.9.5 |
 | `APCU_VERSION` | APCu extension version | 5.1.28 |
-| `COMPOSER_AUTH` | Composer authentication JSON for private repos | "" |
 
 ### Environment Variables
 
@@ -161,7 +154,7 @@ server {
 | `APP_ENV` | Application environment | prod |
 | `APP_DEBUG` | Debug mode (0=off, 1=on) | 0 |
 | `APP_BASE_PATH` | Application base path | /var/www/app/ |
-| `COMPOSER_AUTH` | Composer authentication (build-time) | "" |
+| `COMPOSER_AUTH` | Composer authentication JSON for private repositories, read by `composer` at run time | (not set) |
 | `COMPOSER_CACHE_DIR` | Composer cache directory | /var/www/.composer/ |
 
 ### Volumes
@@ -196,7 +189,7 @@ server {
 ```yaml
 services:
   php:
-    image: ghcr.io/oorabona/php:8.4-fpm-alpine
+    image: ghcr.io/oorabona/php:latest
     read_only: true
     tmpfs:
       - /tmp
@@ -223,11 +216,11 @@ docker run -d \
   --security-opt no-new-privileges:true \
   -v $(pwd)/app:/var/www/app:ro \
   -v composer-cache:/var/www/.composer \
-  ghcr.io/oorabona/php:8.4-fpm-alpine
+  ghcr.io/oorabona/php:latest
 ```
 
 ### Security Best Practices
-- Never include `COMPOSER_AUTH` with credentials in version control
+- Never put credentials in version control or in a build argument: a build argument can be read in the image
 - Use Docker secrets or environment variables for sensitive data
 - Mount application code as read-only in production (`:ro`)
 - Keep PHP and dependencies updated via automated builds
@@ -294,33 +287,45 @@ Versions are automatically monitored and updated via GitHub Actions.
 
 ### Using Composer Authentication
 
-For private repositories, pass authentication at build time:
+Composer reads the credentials of private repositories from `COMPOSER_AUTH`. Keep them in a file outside version control:
 
-```bash
-# Create composer auth JSON
-cat > auth.json <<EOF
+```json
 {
   "github-oauth": {
     "github.com": "ghp_yourTokenHere"
   }
 }
-EOF
-
-# Build with authentication
-docker build \
-  --build-arg VERSION=8.4-fpm-alpine \
-  --build-arg COMPOSER_AUTH="$(cat auth.json)" \
-  -t php:custom .
 ```
 
-**Warning**: Never commit `COMPOSER_AUTH` to version control. Use build secrets or CI variables.
+To install the packages while you build your own image, give the file as a build secret. It is there for that step only and does not stay in the image:
+
+```dockerfile
+FROM ghcr.io/oorabona/php:latest
+
+WORKDIR /var/www/app
+COPY --chown=nobody:nobody composer.json composer.lock ./
+RUN --mount=type=secret,id=composer_auth,uid=65534 \
+    COMPOSER_AUTH="$(cat /run/secrets/composer_auth)" composer install --no-dev --no-scripts
+```
+
+```bash
+docker build --secret id=composer_auth,src=auth.json -t my-app .
+```
+
+To run Composer in a container, pass the variable:
+
+```bash
+COMPOSER_AUTH="$(cat auth.json)" docker run --rm -e COMPOSER_AUTH \
+  -v "$(pwd)":/var/www/app -w /var/www/app \
+  ghcr.io/oorabona/php:latest composer install
+```
 
 ### Custom PHP Extensions
 
 To add additional extensions, create a custom Dockerfile:
 
 ```dockerfile
-FROM ghcr.io/oorabona/php:8.4-fpm-alpine
+FROM ghcr.io/oorabona/php:latest
 
 USER root
 RUN apk add --no-cache --virtual .build-deps $PHPIZE_DEPS \
@@ -336,7 +341,7 @@ USER nobody
 For development, you may want timestamps validation and display_errors:
 
 ```dockerfile
-FROM ghcr.io/oorabona/php:8.4-fpm-alpine
+FROM ghcr.io/oorabona/php:latest
 
 USER root
 RUN echo "opcache.validate_timestamps=1" >> $PHP_INI_DIR/conf.d/php.ini \
@@ -381,10 +386,10 @@ cd php
 
 # Build with specific PHP version
 docker build \
-  --build-arg VERSION=8.4-fpm-alpine \
+  --build-arg VERSION=8.6.1-fpm-alpine \
   --build-arg COMPOSER_VERSION=2.9.5 \
   --build-arg APCU_VERSION=5.1.28 \
-  -t php:8.4-fpm-alpine .
+  -t php:8.6.1-fpm-alpine .
 
 # Build with docker-compose
 docker-compose build
@@ -397,7 +402,7 @@ docker-compose build
 ```yaml
 services:
   php:
-    image: ghcr.io/oorabona/php:8.4-fpm-alpine
+    image: ghcr.io/oorabona/php:latest
     volumes:
       - ./laravel:/var/www/app
     environment:
@@ -411,7 +416,7 @@ services:
 ```yaml
 services:
   php:
-    image: ghcr.io/oorabona/php:8.4-fpm-alpine
+    image: ghcr.io/oorabona/php:latest
     volumes:
       - ./symfony:/var/www/app
     environment:

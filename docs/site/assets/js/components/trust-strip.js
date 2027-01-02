@@ -58,9 +58,9 @@
         el.style.display = '';
         el.removeAttribute('href');
         el.classList.add('is-pending');
-        el.title = 'SBOM attestation not yet generated. Will populate on next successful build with cosign attestation.';
-        el.setAttribute('aria-label', 'SBOM attestation pending for ' + imageRef);
-        el.textContent = isCardSurface ? '📋 SBOM' : '📋 SBOM PENDING';
+        el.title = 'No usable signed SBOM for this image. The next build tries again.';
+        el.setAttribute('aria-label', 'No signed SBOM for ' + imageRef);
+        el.textContent = isCardSurface ? '📋 SBOM' : '📋 NO SIGNED SBOM';
       }
     }
 
@@ -152,8 +152,9 @@
       el.textContent = isCardSurface
         ? '🏗 ×' + platforms.length
         : '🏗 ' + archNames.join(' + ');
-      el.title = 'Multi-arch manifest: ' + platforms.join(', ');
-      el.setAttribute('aria-label', 'Multi-arch: ' + archNames.join(', '));
+      const multiArch = platforms.length > 1;
+      el.title = (multiArch ? 'Multi-arch manifest: ' : 'Platforms: ') + platforms.join(', ');
+      el.setAttribute('aria-label', (multiArch ? 'Multi-arch: ' : 'Platforms: ') + archNames.join(', '));
       el.style.display = '';
       el.removeAttribute('aria-hidden');
     }

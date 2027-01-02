@@ -355,7 +355,6 @@ _emit_build_lineage() {
         --arg     runtime          "$runtime_info" \
         --arg     image_id         "$image_id" \
         --arg     build_digest     "${BUILD_DIGEST:-unknown}" \
-        --arg     oci_subject_digest "${OCI_SUBJECT_DIGEST:-}" \
         --arg     base_image_ref   "${_BASE_IMAGE_REF:-unknown}" \
         --arg     base_image_digest "${_BASE_DIGEST:-unresolved}" \
         --arg     built_at         "$build_ts" \
@@ -375,7 +374,6 @@ _emit_build_lineage() {
           runtime:                $runtime,
           image_id:               $image_id,
           build_digest:           $build_digest,
-          oci_subject_digest:     $oci_subject_digest,
           base_image_ref:         $base_image_ref,
           base_image_digest:      $base_image_digest,
           built_at:               $built_at,
@@ -391,8 +389,7 @@ _emit_build_lineage() {
 
     # Conditionally merge extensions_build_seconds when the caller actually
     # measured it. The field's PRESENCE (not its value) is the signal that
-    # downstream consumers (sbom-utils.sh::append_build_history, the dashboard
-    # frontend) use to detect "container has extensions concept". Containers
+    # a reader of the record uses to detect "container has extensions concept". Containers
     # without extensions/config.yaml pass the literal string "null" as the
     # 10th arg — for those we omit the field entirely so the signal stays
     # honest.

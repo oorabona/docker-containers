@@ -37,7 +37,7 @@ extension-compiling container is a configuration change, not a workflow rewrite.
 | `build.bake_final_build: true` (in `variants.yaml`) | Capability marker: this container's final image is bake-buildable. |
 | `--include-final-build` (generator flag) | Per-run *activation*. Only the bake build/merge jobs pass it (after downloading the extension lineage). The whole-fleet `bake --print` smoke and the normal fleet build never do, so the capability stays dormant — a flag-marked container cannot perturb existing builds until a job explicitly activates it. |
 | `<container>/generate-dockerfile.sh` | Bridges the generic bake Dockerfile materializer to `generate_dockerfile()` (expands the `@@EXTENSION_STAGES@@` / `@@EXTENSION_COPIES@@` / `@@RUNTIME_DEPS@@` markers). |
-| `build.always_all_versions: true` | `partition_builds` routes every major to bake, so the container does not split across the bake and matrix engines. |
+| `build.always_all_versions: true` | Every major is built, even in a run that asks only for the latest version. `partition_builds` routes the Linux images of every version to bake. |
 | `base_suffix` | The bake `VERSION` build arg carries it (`18` → `18-alpine`), so the Dockerfile's `FROM …:${VERSION}` resolves to the correct base. |
 
 The CI keys off the generic signals (`extension_builds`, `bake_final_builds`, both derived
@@ -62,8 +62,8 @@ the bake build proceeds with no delay).
 - postgres inherits the published-artifact supply chain (ADR-014): scan/attest run in
   separate jobs against the pushed ref, not inline against a locally-loaded multi-GB image.
 - The framework is reusable: a future postgres-like container is `extensions/config.yaml`
-  + resolvers + a `generate-dockerfile.sh` wrapper + two `variants.yaml` flags + one line
-  in `bake_managed_containers`. No workflow edits.
+  + resolvers + a `generate-dockerfile.sh` wrapper + two `variants.yaml` flags. No
+  workflow edits.
 
 **Negative / risks:**
 - The bake build/merge enumeration carries conditional final-build wiring (download +

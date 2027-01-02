@@ -45,14 +45,6 @@
       // data-meta="current-tag/size-amd64/size-arm64" elements removed PR1
       // (replaced by variant-action-bar signals strip)
 
-      // Update lineage build_digest and base_image
-      var buildDigest = el.dataset.buildDigest || '';
-      var baseImage = el.dataset.baseImage || '';
-      var digestEl = document.querySelector('[data-lineage="build-digest"] .lineage-value');
-      var baseImgEl = document.querySelector('[data-lineage="base-image"] .lineage-value');
-      if (digestEl) digestEl.textContent = (buildDigest && buildDigest !== 'unknown') ? buildDigest : '---';
-      if (baseImgEl) baseImgEl.textContent = (baseImage && baseImage !== 'unknown') ? baseImage : '---';
-
       // Update lineage build_args for selected variant (empty array clears them)
       // Unreadable data-dep-* preserves rendered state, data-variant-deps falls back to the build-argument intersection, and data-build-args only loses that intersection.
       var buildArgs = readOptionalArray(el.dataset.buildArgs, 'data-build-args').array;
@@ -70,9 +62,7 @@
       updateDepHealth(argNames, variantDepsList);
 
       // Update SBOM sections for selected variant
-      updateSbomSection(el);
-      updateChangelogSection(el);
-      updateHistorySection(el);
+      updateImageSections(el);
 
       // Pull command update handled by <variant-action-bar> via phase-b-variant-changed (PR1)
 
@@ -129,10 +119,12 @@
       return item;
     }
 
-    // Animate lineage build_args swap
+    // Show the build arguments of the selected image; without any, the block goes away
     function updateLineageBuildArgs(args) {
-      var grid = document.querySelector('.lineage-grid');
+      var block = document.getElementById('build-arguments');
+      var grid = block && block.querySelector('.lineage-grid');
       if (!grid) return;
+      block.hidden = args.length === 0;
 
       // Clear existing build_arg items before rebuilding — idempotent by design.
       // Previously used exit-animation + setTimeout(remove, 250) which caused
@@ -369,49 +361,55 @@
       other: 'Other'
     };
 
-    function setSummaryMetric(id, text, visible) {
-      var metric = document.getElementById(id);
-      if (!metric) return;
-
-      metric.textContent = visible ? text : '';
-      if (visible) {
-        metric.removeAttribute('hidden');
-      } else {
-        metric.setAttribute('hidden', '');
-      }
+    function setText(id, text) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = text;
     }
 
     function formatCount(count, singular, plural) {
       return count + ' ' + (count === 1 ? singular : plural);
     }
 
+    function formatChanges(summary) {
+      return '+' + summary.added + ' −' + summary.removed + ' ~' + summary.updated;
+    }
+
+    // The value of a data attribute, or null when it is absent or unreadable: unknown.
+    function readOptionalJson(raw) {
+      if (!raw) return null;
+      try { return JSON.parse(raw); } catch(e) { return null; }
+    }
+
+    // The packages, the changes and the history of one image. What the page does
+    // not know is said to be unknown: it is never shown as zero, nor left from
+    // the image that was shown before.
+    function updateImageSections(el) {
+      updateSbomSection(el);
+      updateChangelogSection(el);
+      updateHistorySection(el);
+    }
+
     function updateSbomSection(variantEl) {
       var section = document.getElementById('sbom-section');
-      if (!section) { setSummaryMetric('sbom-summary-metric', '', false); return; }
+      if (!section) return;
 
-      var attr = variantEl.dataset.sbomSummary;
-      if (!attr) { section.style.display = 'none'; setSummaryMetric('sbom-summary-metric', '', false); return; }
-
-      var summary;
-      try { summary = JSON.parse(attr); } catch(e) { section.style.display = 'none'; setSummaryMetric('sbom-summary-metric', '', false); return; }
-      if (!summary.total || summary.total <= 0) { section.style.display = 'none'; setSummaryMetric('sbom-summary-metric', '', false); return; }
-
-      // Parse packages data
-      currentSbomPackages = null;
-      var pkgAttr = variantEl.dataset.sbomPackages;
-      if (pkgAttr) {
-        try { currentSbomPackages = JSON.parse(pkgAttr); } catch(e) { /* ignore */ }
-      }
-
-      section.style.display = '';
-      setSummaryMetric('sbom-summary-metric', formatCount(summary.total, 'package', 'packages'), true);
-      var badge = document.getElementById('sbom-total-badge');
-      if (badge) badge.textContent = formatCount(summary.total, 'package', 'packages');
-
-      var breakdown = document.getElementById('sbom-breakdown');
+      var summary = readOptionalJson(variantEl.dataset.sbomSummary);
+      var platform = variantEl.dataset.imagePlatform || '';
       var panel = document.getElementById('sbom-package-panel');
       if (panel) { panel.style.display = 'none'; panel.textContent = ''; }
+      currentSbomPackages = summary ? readOptionalJson(variantEl.dataset.sbomPackages) : null;
 
+      section.style.display = summary ? '' : 'none';
+      var unknown = document.getElementById('sbom-unknown');
+      if (unknown) unknown.hidden = !!summary;
+      if (!summary) { setText('sbom-summary-metric', 'unknown'); return; }
+
+      var total = formatCount(summary.total, 'package', 'packages');
+      setText('sbom-summary-metric', total + ' · ' + platform);
+      setText('sbom-total-badge', total);
+      setText('sbom-platform', platform);
+
+      var breakdown = document.getElementById('sbom-breakdown');
       if (breakdown) {
         breakdown.textContent = '';
         Object.keys(summary).forEach(function(key) {
@@ -538,25 +536,17 @@
 
     function updateChangelogSection(variantEl) {
       var section = document.getElementById('changelog-section');
-      if (!section) { setSummaryMetric('changelog-summary-metric', '', false); return; }
+      if (!section) return;
 
-      var attr = variantEl.dataset.changelog;
-      if (!attr) { section.style.display = 'none'; setSummaryMetric('changelog-summary-metric', '', false); return; }
-
-      var changelog;
-      try { changelog = JSON.parse(attr); } catch(e) { section.style.display = 'none'; setSummaryMetric('changelog-summary-metric', '', false); return; }
-      if (!changelog.changes || changelog.changes.length === 0) { section.style.display = 'none'; setSummaryMetric('changelog-summary-metric', '', false); return; }
-
-      section.style.display = '';
-      var summary = changelog.summary || {};
-      setSummaryMetric('changelog-summary-metric', '+' + (summary.added || 0) +
-        ' −' + (summary.removed || 0) + ' ~' + (summary.updated || 0), true);
-      var badge = document.getElementById('changelog-summary-badge');
-      if (badge && changelog.summary) {
-        badge.textContent = '+' + (changelog.summary.added || 0) +
-          ' -' + (changelog.summary.removed || 0) +
-          ' ~' + (changelog.summary.updated || 0);
-      }
+      var changelog = readOptionalJson(variantEl.dataset.changelog);
+      var changed = !!changelog && changelog.changes.length > 0;
+      section.style.display = changed ? '' : 'none';
+      setText('changelog-empty', changed ? '' : (changelog
+        ? 'No package changed.'
+        : 'The changes since the previous image of this tag are unknown.'));
+      setText('changelog-summary-metric', changelog ? formatChanges(changelog.summary) : 'unknown');
+      if (!changed) return;
+      setText('changelog-summary-badge', formatChanges(changelog.summary));
 
       var wrap = document.getElementById('changelog-table-wrap');
       if (wrap) {
@@ -575,7 +565,8 @@
         table.appendChild(thead);
 
         var tbody = document.createElement('tbody');
-        changelog.changes.slice(0, 50).forEach(function(change, i) {
+        var shownChanges = changelog.changes.slice(0, 50);
+        shownChanges.forEach(function(change, i) {
           var tr = document.createElement('tr');
           tr.style.animationDelay = (i * 0.04) + 's';
 
@@ -613,20 +604,21 @@
 
           tbody.appendChild(tr);
         });
+        var hiddenChanges = changelog.changes.length - shownChanges.length;
+        if (hiddenChanges > 0) {
+          var trMore = document.createElement('tr');
+          var tdMore = document.createElement('td');
+          tdMore.colSpan = 5;
+          tdMore.textContent = hiddenChanges + ' more ' + (hiddenChanges === 1 ? 'change' : 'changes') + ' not shown';
+          trMore.appendChild(tdMore);
+          tbody.appendChild(trMore);
+        }
         table.appendChild(tbody);
         wrap.appendChild(table);
       }
     }
 
     var _historyChart = null;
-
-    function formatDuration(seconds) {
-      if (seconds == null) return '---';
-      if (seconds < 60) return seconds + 's';
-      var m = Math.floor(seconds / 60);
-      var s = seconds % 60;
-      return m + 'm' + (s > 0 ? s + 's' : '');
-    }
 
     function renderHistoryChart(history, variantTag) {
       var chartWrap = document.getElementById('history-chart-wrap');
@@ -640,31 +632,15 @@
       // Reverse for chronological order (oldest first)
       var sorted = history.slice().reverse();
       var labels = sorted.map(function(b) {
-        var d = new Date(b.built_at);
+        var d = new Date(b.created || '');
         return isNaN(d.getTime()) ? '?' : d.toISOString().slice(5, 10);
       });
-      var pkgData = sorted.map(function(b) { return b.packages_total || null; });
-      var containerData = sorted.map(function(b) { return b.duration_seconds || null; });
-      var extData = sorted.map(function(b) { return b.extensions_build_seconds != null ? b.extensions_build_seconds : null; });
-      var hasContainer = containerData.some(function(v) { return v !== null; });
-      // hasExt: dataset is rendered when ANY history row carries the
-      // extensions_build_seconds field (postgres-style containers). Containers
-      // without extensions/config.yaml omit the field entirely.
-      var hasExt = sorted.some(function(b) { return Object.prototype.hasOwnProperty.call(b, 'extensions_build_seconds'); });
-      // hasPositiveExt: at least one row has a non-zero extension cost. Drives
-      // both the dataset's fill mode AND the y1 `stacked` flag so a flavor
-      // with zero compiled extensions (postgres-base) renders the Extensions
-      // line at y=0 instead of being absorbed into the Container stack.
-      var hasPositiveExt = hasExt && sorted.some(function (b) {
-        return b.extensions_build_seconds != null && b.extensions_build_seconds > 0;
-      });
+      // An unknown number leaves a gap in the line; zero is a number
+      var pkgData = sorted.map(function(b) { return b.packages; });
 
       var isDark = document.documentElement.getAttribute('data-theme') !== 'light';
       var gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
       var textColor = isDark ? 'rgba(255,255,255,0.5)' : 'rgba(0,0,0,0.5)';
-
-      // Convert seconds → minutes for Y1 axis display
-      var toMin = function(v) { return v != null ? +(v / 60).toFixed(1) : null; };
 
       var datasets = [{
         label: 'Packages',
@@ -678,41 +654,6 @@
         pointHoverRadius: 5
       }];
 
-      if (hasContainer) {
-        datasets.push({
-          label: 'Container build (min)',
-          data: containerData.map(toMin),
-          borderColor: '#f59e0b',
-          backgroundColor: 'rgba(245,158,11,0.25)',
-          fill: 'origin',
-          tension: 0.3,
-          yAxisID: 'y1',
-          pointRadius: 2,
-          pointHoverRadius: 4
-        });
-      }
-
-      if (hasExt) {
-        // Null entries (history rows from before extensions_build_seconds was
-        // recorded) are mapped to 0 for the chart so the fill polygon stays
-        // continuous (Chart.js cannot fill from a single isolated non-null
-        // point with `spanGaps:false` + `fill:'-1'`). When ALL values are 0
-        // (postgres-base etc.) the fill is dropped AND the y1 axis is
-        // un-stacked so the line renders at y=0 along the X axis instead of
-        // being painted along the Container value.
-        datasets.push({
-          label: 'Extensions build (min)',
-          data: extData.map(function (v) { return toMin(v) || 0; }),
-          borderColor: '#a855f7',
-          backgroundColor: 'rgba(168,85,247,0.25)',
-          fill: hasPositiveExt ? (hasContainer ? '-1' : 'origin') : false,
-          tension: 0.3,
-          yAxisID: 'y1',
-          pointRadius: 2,
-          pointHoverRadius: 4
-        });
-      }
-
       var scales = {
         x: { grid: { color: gridColor }, ticks: { color: textColor, font: { size: 10 } } },
         y: {
@@ -722,21 +663,6 @@
           ticks: { color: textColor, font: { size: 10 } }
         }
       };
-      if (hasContainer || hasExt) {
-        scales.y1 = {
-          position: 'right',
-          title: { display: true, text: 'Build (min)', color: textColor, font: { size: 10 } },
-          grid: { drawOnChartArea: false },
-          ticks: { color: textColor, font: { size: 10 } },
-          // Stack only when Extensions has positive values — otherwise an
-          // all-zero Extensions dataset would be drawn ON TOP of Container's
-          // line (Chart.js stacks values, not just fills), making the "0" cue
-          // invisible. Un-stacked, the line settles at y=0.
-          stacked: hasPositiveExt,
-          beginAtZero: true
-        };
-      }
-
       chartWrap.style.display = '';
       _historyChart = new Chart(canvas, {
         type: 'line',
@@ -763,20 +689,17 @@
 
     function updateHistorySection(variantEl) {
       var section = document.getElementById('history-section');
-      if (!section) { setSummaryMetric('history-summary-metric', '', false); return; }
+      if (!section) return;
 
-      var attr = variantEl.dataset.buildHistory;
-      if (!attr) { section.style.display = 'none'; setSummaryMetric('history-summary-metric', '', false); return; }
-
-      var history;
-      try { history = JSON.parse(attr); } catch(e) { section.style.display = 'none'; setSummaryMetric('history-summary-metric', '', false); return; }
-      // Defensive: if the data-build-history attribute carries a non-array
-      // payload (Liquid template misuse, future schema drift), bail out
-      // instead of crashing on `history.slice()` later.
-      if (!Array.isArray(history) || history.length === 0) { section.style.display = 'none'; setSummaryMetric('history-summary-metric', '', false); return; }
+      var history = readOptionalJson(variantEl.dataset.buildHistory);
+      if (!Array.isArray(history) || history.length === 0) {
+        section.style.display = 'none';
+        setText('history-summary-metric', 'unknown');
+        return;
+      }
 
       section.style.display = '';
-      setSummaryMetric('history-summary-metric', formatCount(history.length, 'build', 'builds'), true);
+      setText('history-summary-metric', formatCount(history.length, 'image', 'images'));
 
       // Render trend chart — title shows "container:tag" so the user always
       // knows which variant the chart reflects (default landing page may be
@@ -794,10 +717,7 @@
         var table = document.createElement('table');
         table.className = 'history-table';
 
-        var hasDuration = history.some(function(b) { return b.duration_seconds != null; });
-        var headers = ['Date', 'Version', 'Packages'];
-        if (hasDuration) headers.push('Duration');
-        headers.push('Changes');
+        var headers = ['Date', 'Image', 'Packages', 'Changes'];
 
         var thead = document.createElement('thead');
         var headerRow = document.createElement('tr');
@@ -816,29 +736,23 @@
 
           var tdDate = document.createElement('td');
           tdDate.className = 'history-date';
-          var d = new Date(build.built_at);
-          tdDate.textContent = isNaN(d.getTime()) ? build.built_at : d.toISOString().slice(0, 10);
+          var d = new Date(build.created || '');
+          tdDate.textContent = isNaN(d.getTime()) ? 'unknown' : d.toISOString().slice(0, 10);
           tr.appendChild(tdDate);
 
-          var tdVer = document.createElement('td');
-          tdVer.className = 'history-version';
-          tdVer.textContent = build.version || '---';
-          tr.appendChild(tdVer);
+          var tdImage = document.createElement('td');
+          tdImage.className = 'history-version';
+          tdImage.textContent = build.digest.slice(0, 19);
+          tdImage.title = build.digest;
+          tr.appendChild(tdImage);
 
           var tdPkgs = document.createElement('td');
-          tdPkgs.textContent = build.packages_total || '---';
+          tdPkgs.textContent = typeof build.packages === 'number' ? build.packages : 'unknown';
           tr.appendChild(tdPkgs);
-
-          if (hasDuration) {
-            var tdDur = document.createElement('td');
-            tdDur.className = 'history-duration';
-            tdDur.textContent = formatDuration(build.duration_seconds);
-            tr.appendChild(tdDur);
-          }
 
           var tdChanges = document.createElement('td');
           tdChanges.className = 'history-changes';
-          tdChanges.textContent = build.changes_summary || '---';
+          tdChanges.textContent = build.changes ? formatChanges(build.changes) : 'unknown';
           tr.appendChild(tdChanges);
 
           tbody.appendChild(tr);
@@ -983,13 +897,9 @@
     if (defaultVariant) {
       selectVariant(defaultVariant);
     } else {
-      // Non-variant containers: read SBOM data from hidden carrier element
-      var carrier = document.getElementById('sbom-data-carrier');
-      if (carrier) {
-        updateSbomSection(carrier);
-        updateChangelogSection(carrier);
-        updateHistorySection(carrier);
-      }
+      // A container without variants: one image, on a hidden element
+      var carrier = document.getElementById('image-data-carrier');
+      if (carrier) updateImageSections(carrier);
     }
 
     // Registry toggle + pull input init removed PR1 — handled by <variant-action-bar>

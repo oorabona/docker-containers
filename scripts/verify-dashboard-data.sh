@@ -11,10 +11,9 @@
 # Total process count is constant in container/variant count, so wall-time
 # stays under a second even at hundreds of variants.
 #
-# Local dev note: when running without a prior update-dashboard.yaml execution,
-# containers.yml is regenerated without SBOM artifact hydration — almost all
-# trust-strip fields will be missing. That is expected pre-CI; this script
-# surfaces those gaps so you know what the CI pipeline will fill in.
+# An image that has no signed SBOM has no attestation nor package summary: a gap
+# here can be the true state of a published image, which is why the check is
+# advisory.
 #
 # Usage:
 #   scripts/verify-dashboard-data.sh [containers_yml]

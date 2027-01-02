@@ -210,7 +210,6 @@ env:
   CONTAINER_SCOPES: ${{ github.event.inputs.container_scopes || inputs.container_scopes || '' }}
   # Variant scope filter (free-text, matched against variant/os/build_flavor fields)
   BUILD_SCOPE: ${{ github.event.inputs.scope || inputs.scope || '' }}
-  BUILD_ALL_RETAINED: ${{ github.event.inputs.build_all_retained || inputs.build_all_retained || 'false' }}
 
 jobs:
   detect-containers:
@@ -1186,6 +1185,7 @@ jobs:
     needs: [detect-containers]
     if: |
       inputs.rebuild == 'sync' &&
+      inputs.dry_run != true &&
       needs.detect-containers.outputs.builds_count > 0
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1240,16 +1240,65 @@ jobs:
           retry_with_backoff 3 5 skopeo copy --all "$src" "$dst" || \
             echo "::warning::Sync failed for $CONTAINER:$TAG — image may not exist on GHCR"
 
+  # The lists of images that the later jobs build, test and publish: those of the
+  # detection, without the containers that have extensions when an extension job
+  # failed. Their images would otherwise be built with the earlier extensions.
+  # The jobs that work on these images read the lists here, and start only if this job
+  # is green. The coverage checkpoint and the summary read them too, and start anyway.
+  select-builds:
+    name: Select builds
+    needs: [detect-containers, plan-extension-legs, build-extensions, merge-extension-manifests]
+    # It runs after a red extension job too. A job stopped by its time limit is
+    # "cancelled" in a run that is not.
+    if: ${{ !cancelled() && needs.detect-containers.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      bake_builds: ${{ steps.select.outputs.bake_builds }}
+      matrix_builds: ${{ steps.select.outputs.matrix_builds }}
+      bake_final_builds: ${{ steps.select.outputs.bake_final_builds }}
+    steps:
+      - name: Leave out the containers whose extensions failed
+        id: select
+        shell: bash
+        env:
+          BAKE_BUILDS: ${{ needs.detect-containers.outputs.bake_builds }}
+          MATRIX_BUILDS: ${{ needs.detect-containers.outputs.matrix_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          EXTENSION_BUILDS: ${{ needs.detect-containers.outputs.extension_builds }}
+          EXTENSION_RESULTS: ${{ needs.plan-extension-legs.result }} ${{ needs.build-extensions.result }} ${{ needs.merge-extension-manifests.result }}
+        run: |
+          set -euo pipefail
+          extensions_failed=false
+          case " $EXTENSION_RESULTS " in
+            *" failure "*|*" cancelled "*) extensions_failed=true ;;
+          esac
+          # The detection gives names in bake_final_builds and extension_builds, and cells
+          # with a "container" in the two others: what the lists hold is not checked.
+          # Nothing is written unless the four inputs are lists.
+          lists=$(jq -enr --argjson failed "$extensions_failed" '
+            def list($name): (env[$name] | try fromjson catch null)
+              | if type == "array" then . else error("\($name) is not a JSON list") end;
+            (list("EXTENSION_BUILDS") | if $failed then . else [] end) as $left_out
+            | def kept: map(select(.container as $name | $left_out | index($name) | not));
+            "bake_builds=\(list("BAKE_BUILDS") | kept | tojson)",
+            "matrix_builds=\(list("MATRIX_BUILDS") | kept | tojson)",
+            "bake_final_builds=\(list("BAKE_FINAL_BUILDS") - $left_out | tojson)"')
+          printf '%s\n' "$lists" >> "$GITHUB_OUTPUT"
+          if [[ "$extensions_failed" == "true" ]]; then
+            echo "::warning::An extension job failed: the lists of images to build and publish leave out $(jq -c . <<< "$EXTENSION_BUILDS")"
+          fi
+
   build-and-push:
     name: Build ${{ matrix.build.container }}${{ matrix.build.variant && format(':{0}', matrix.build.variant) || '' }} (${{ matrix.arch }})
-    needs: [detect-containers, build-extensions, merge-extension-manifests, sync-base-images]
+    needs: [detect-containers, select-builds, build-extensions, merge-extension-manifests, sync-base-images]
     if: |
       always() &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.matrix_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.matrix_builds || '[]')) != '[]' &&
-      (needs.build-extensions.result == 'success' || needs.build-extensions.result == 'skipped') &&
-      (needs.merge-extension-manifests.result == 'success' || needs.merge-extension-manifests.result == 'skipped') &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.matrix_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.matrix_builds || '[]')) != '[]' &&
       (needs.sync-base-images.result == 'success' || needs.sync-base-images.result == 'skipped')
     # NOTE: Per-ref concurrency is active at the workflow level. No additional
     # job-level group is used here because it caused unexpected mid-build cancellations
@@ -1279,14 +1328,14 @@ jobs:
       # Resolver contract: only extensions published successfully by this run.
       # An empty value covers skipped or failed extension stages.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
-      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.outputs.published_extension_digests }}
+      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
     runs-on: ${{ matrix.build.os == 'windows' && 'windows-latest' || matrix.runner }}
     timeout-minutes: ${{ matrix.build.os == 'windows' && 120 || 60 }}
     strategy:
       fail-fast: false
       max-parallel: 10  # Bumped from 4: Linux builds are fast; Windows (60-90min) should not starve Linux slots
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.matrix_builds) }}
+        build: ${{ fromJson(needs.select-builds.outputs.matrix_builds) }}
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -1302,7 +1351,26 @@ jobs:
 
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The checkout of a Git tag that moved or was deleted fails: the next check is not
+      # reached. The checkout can also fail for another reason.
+      - name: Say what to do when the checkout of a re-run fails
+        if: failure() && steps.checkout.outcome == 'failure' && github.run_attempt > 1 && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          echo "::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run."
+
+      # A re-run keeps the commit of its first attempt. This job reads its branch or tag
+      # once, here, and stops before it writes to a registry when it points to another
+      # commit. A pull request and a dry run publish no image.
+      - name: Refuse a re-run whose branch or tag moved
+        if: github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          source ./scripts/bake-merge-manifests.sh
+          _require_current_ref
 
       - name: Download declared extension lineage
         id: download-extension-lineage
@@ -1492,6 +1560,7 @@ jobs:
           BUILD_VARIANT: ${{ matrix.build.variant }}
           BUILD_TAG: ${{ matrix.build.tag }}
           BUILD_ARCH: ${{ matrix.arch }}
+          PUSHED_DIGEST: ${{ steps.build.outputs.pushed_digest }}
         run: |
           result="failure"
           [[ "$JOB_STATUS" == "success" ]] && result="success"
@@ -1502,7 +1571,9 @@ jobs:
             --arg t "$BUILD_TAG" \
             --arg a "$BUILD_ARCH" \
             --arg r "$result" \
-            '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}' \
+            --arg d "$PUSHED_DIGEST" \
+            '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}
+             + (if $d == "" then {} else {pushed_digest:$d} end)' \
             > ".build-lineage/build-result-$BUILD_CONTAINER-$BUILD_TAG-$BUILD_ARCH.json" || true
 
       - name: Upload build-result artifact
@@ -1688,51 +1759,12 @@ jobs:
           source ./helpers/logging.sh
           source ./helpers/retry.sh
           source ./helpers/sbom-utils.sh
-          image_ref="ghcr.io/${GITHUB_USERNAME}/${CONTAINER}:${TAG}-amd64"
+          repository="ghcr.io/${GITHUB_USERNAME}/${CONTAINER}"
           sbom_file=".build-lineage/${CONTAINER}-${TAG}.sbom.json"
-          generate_sbom "$image_ref" "$sbom_file"
-          echo "sbom_file=$sbom_file" >> "$GITHUB_OUTPUT"
-
-          # Capture digest for attestation. Hash the raw manifest content from
-          # the registry — this is what `actions/attest-sbom` signs internally
-          # and what the GitHub attestations API is keyed on. Same approach as
-          # `.github/actions/build-container/action.yaml`'s "Capture OCI subject
-          # digest" step, so attestation subject and dashboard lookup match.
-          # `--format '{{.Digest}}'` proved unreliable in CI (empty output);
-          # `docker inspect ... RepoDigests` returns the LOCAL pre-flatten
-          # digest, which would mismatch the post-flatten registry artifact.
-          raw_manifest=$(retry_with_backoff 3 10 docker buildx imagetools inspect "$image_ref" --raw 2>/dev/null || true)
-          if [[ -n "$raw_manifest" ]]; then
-            digest="sha256:$(printf '%s' "$raw_manifest" | sha256sum | awk '{print $1}')"
-          else
-            # Fallback: local-inspect (pre-flatten) — last-resort, may mismatch
-            digest=$(docker inspect --format='{{range .RepoDigests}}{{.}}{{end}}' "$image_ref" 2>/dev/null | head -1 | sed 's/.*@//' || echo "")
-          fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          # The tag was rewritten by this job when the layers were flattened, so
+          # the digest is read after that step and not taken from the build.
+          generate_signable_sbom "${repository}:${TAG}-amd64" linux "$sbom_file"
         continue-on-error: true
-
-      - name: Upload SBOM artifact
-        id: upload_sbom_artifact
-        if: steps.sbom.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: sbom-${{ matrix.build.container }}-${{ matrix.build.tag }}
-          path: ${{ steps.sbom.outputs.sbom_file }}
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 1
-
-      - name: Upload SBOM artifact (retry on transient failure)
-        if: always() && steps.upload_sbom_artifact.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: sbom-${{ matrix.build.container }}-${{ matrix.build.tag }}
-          path: ${{ steps.sbom.outputs.sbom_file }}
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
 
       - name: Attest SBOM
         if: steps.sbom.outcome == 'success' && steps.sbom.outputs.digest != ''
@@ -1745,7 +1777,7 @@ jobs:
 
   create-manifest:
     name: Create Manifest ${{ matrix.build.container }}:${{ matrix.build.tag }}
-    needs: [detect-containers, build-and-push]
+    needs: [detect-containers, select-builds, build-and-push]
     # Run manifest creation even if some builds failed (individual manifests will
     # fail gracefully if their arch-specific images are missing). This prevents
     # one failed build from blocking manifests for all other successful builds.
@@ -1758,18 +1790,38 @@ jobs:
       always() &&
       inputs.rebuild != 'sync' &&
       (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'failure') &&
-      fromJson(needs.detect-containers.outputs.matrix_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.matrix_builds || '[]')) != '[]' &&
-      github.event_name != 'pull_request'
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.matrix_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.matrix_builds || '[]')) != '[]' &&
+      github.event_name != 'pull_request' &&
+      inputs.dry_run != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.matrix_builds) }}
+        build: ${{ fromJson(needs.select-builds.outputs.matrix_builds) }}
     steps:
       - name: Checkout repository
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The checkout of a Git tag that moved or was deleted fails: the next check is not
+      # reached. The checkout can also fail for another reason.
+      - name: Say what to do when the checkout of a re-run fails
+        if: failure() && steps.checkout.outcome == 'failure' && github.run_attempt > 1
+        shell: bash
+        run: |
+          echo "::error::The checkout failed: this job publishes nothing. If the branch or tag of this run moved or was deleted, start a new run."
+
+      # A re-run keeps the commit of its first attempt. This job reads its branch or tag
+      # once, here, and stops before it writes to a registry when it points to another
+      # commit.
+      - name: Refuse a re-run whose branch or tag moved
+        shell: bash
+        run: |
+          source ./scripts/bake-merge-manifests.sh
+          _require_current_ref
 
       - name: Log in to container registries
         uses: ./.github/actions/docker-login
@@ -1910,6 +1962,15 @@ jobs:
         with:
           syft-version: v1.51.0
 
+      - name: Download the build result (Windows)
+        id: windows-build-result
+        if: steps.install-syft-windows.outcome == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          name: build-result-${{ matrix.build.container }}-${{ matrix.build.tag }}-amd64
+          path: .windows-build-result/
+        continue-on-error: true
+
       - name: Generate SBOM (Windows)
         id: sbom-windows
         if: steps.install-syft-windows.outcome == 'success'
@@ -1921,44 +1982,16 @@ jobs:
           source ./helpers/logging.sh
           source ./helpers/retry.sh
           source ./helpers/sbom-utils.sh
-          image_ref="ghcr.io/${GITHUB_USERNAME}/${CONTAINER}:${TAG}-amd64"
+          repository="ghcr.io/${GITHUB_USERNAME}/${CONTAINER}"
           sbom_file=".build-lineage/${CONTAINER}-${TAG}.sbom.json"
-          mkdir -p .build-lineage
-          generate_sbom "$image_ref" "$sbom_file"
-          echo "sbom_file=$sbom_file" >> "$GITHUB_OUTPUT"
-
-          # Capture digest for attestation
-          digest=$(retry_with_backoff 3 10 docker buildx imagetools inspect --format '{{json .Manifest}}' "$image_ref" 2>/dev/null \
-            | jq -r '.digest // empty' || echo "")
-          if [[ -z "$digest" ]]; then
-            digest=$(docker inspect --format='{{range .RepoDigests}}{{.}}{{end}}' "$image_ref" 2>/dev/null \
-              | head -1 | sed 's/.*@//' || echo "")
+          # The digest that the build job pushed: the tag may have moved since.
+          result_file=".windows-build-result/build-result-${CONTAINER}-${TAG}-amd64.json"
+          if ! pushed_digest=$(jq -er '.pushed_digest | strings | select(test("^sha256:[a-f0-9]{64}$"))' "$result_file"); then
+            echo "::warning::No SBOM for ${CONTAINER}:${TAG}: the build job gave no image digest"
+            exit 1
           fi
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          generate_signable_sbom "${repository}@${pushed_digest}" windows "$sbom_file"
         continue-on-error: true
-
-      - name: Upload SBOM artifact (Windows)
-        id: upload_sbom_artifact_windows
-        if: steps.sbom-windows.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: sbom-${{ matrix.build.container }}-${{ matrix.build.tag }}
-          path: ${{ steps.sbom-windows.outputs.sbom_file }}
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 1
-
-      - name: Upload SBOM artifact (Windows) (retry on transient failure)
-        if: always() && steps.upload_sbom_artifact_windows.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: sbom-${{ matrix.build.container }}-${{ matrix.build.tag }}
-          path: ${{ steps.sbom-windows.outputs.sbom_file }}
-          if-no-files-found: warn
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
 
       - name: Attest SBOM (Windows)
         if: steps.sbom-windows.outcome == 'success' && steps.sbom-windows.outputs.digest != ''
@@ -2018,37 +2051,36 @@ jobs:
   # ---------------------------------------------------------------------------
   # Bake pipeline (ADR-013 production cutover)
   #
-  # Routes eligible cells of bake-managed containers (the set in
-  # helpers/bake-managed.sh) through `docker buildx bake`. Windows cells always
-  # stay on the flat matrix; a retained cell reaches bake when its container is
-  # retained-eligible or declares build.always_all_versions.
+  # Builds the Linux images of every container and version through
+  # `docker buildx bake`. The Windows images stay on the flat matrix, with every
+  # image of a pull request from a fork or with run_tests, which publish none.
   #
   # Architecture:
   #   bake-build-amd64 / bake-build-arm64  — Stage A: per-arch native builds
-  #   bake-merge                            — Stage B: multi-arch manifest merge +
+  #   test-images-amd64 / test-images-arm64 — start and test each pushed digest
+  #   bake-merge                            — Stage B: multi-arch manifest merge of
+  #                                           the images that passed on both archs +
   #                                           best-effort DockerHub mirror
   # ---------------------------------------------------------------------------
 
   bake-plan:
     name: Plan bake lineage
-    needs: [detect-containers, build-extensions, merge-extension-manifests, sync-base-images]
+    needs: [detect-containers, select-builds, build-extensions, merge-extension-manifests, sync-base-images]
     if: |
       always() &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
-      (needs.build-extensions.result == 'success' || needs.build-extensions.result == 'skipped') &&
-      (needs.merge-extension-manifests.result == 'success' || needs.merge-extension-manifests.result == 'skipped') &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.sync-base-images.result == 'success' || needs.sync-base-images.result == 'skipped')
     runs-on: ubuntu-latest
     # Nine refs: two 35-second attempts plus ten seconds backoff are about
     # 12 minutes; 20 leaves room for setup, plan generation, and upload.
     timeout-minutes: 20
     env:
-      CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
-      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.outputs.published_extension_digests }}
+      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
     permissions:
       contents: read
       packages: read
@@ -2080,11 +2112,11 @@ jobs:
       - name: Resolve bake container names
         id: bake-containers
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
       - name: Download declared extension lineage
         id: download-extension-lineage
@@ -2115,45 +2147,37 @@ jobs:
 
       - name: Compute bake lineage plan
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
         run: |
           set -euo pipefail
           chmod +x scripts/generate-bake-hcl.sh
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
-          # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context).
-          # It is empty when no container belongs to the latest plan.
-          cells_json='[]'
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            cells_json=$(./scripts/generate-bake-hcl.sh --cells "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS})
-          fi
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            retained_cells=$(_BAKE_INCLUDE_ALL_RETAINED=true ./scripts/generate-bake-hcl.sh --cells "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS})
-            cells_json=$(jq -s '(.[0] + .[1]) | unique_by([.container, (.tag // ""), (.flavor // "")])' <<< "$cells_json"$'\n'"$retained_cells")
-          fi
+          # BAKE_CONTAINERS comes from the bake_builds of this run.
+          # shellcheck disable=SC2086
+          cells_json=$(./scripts/generate-bake-hcl.sh --cells --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS})
           if ! jq -e 'type == "array"' <<< "$cells_json" >/dev/null; then
             echo "::error::Bake lineage plan generator did not produce a JSON array"
             exit 1
           fi
           printf '%s\n' "$cells_json" > bake-plan.json
+          # The generator refuses an image that the run did not select. One that the run
+          # selected and that the plan leaves out would be lost without a trace.
+          left_out=$(jq -r --slurpfile plan bake-plan.json '
+            def images: map("\(.container):\(.tag)");
+            images - ($plan[0] | images) | join(" ")' <<< "$BAKE_BUILDS_JSON")
+          if [[ -n "$left_out" ]]; then
+            echo "::error::Bake plan: no target for ${left_out}"
+            exit 1
+          fi
           echo "::notice::Bake lineage plan contains $(jq -r 'length' bake-plan.json) cells"
 
       - name: Inspect planned external base indexes
@@ -2179,16 +2203,26 @@ jobs:
           if [[ -n "$refs_text" ]]; then
             mapfile -t refs <<< "$refs_text"
           fi
+          # An attempt gives its answer only when it succeeded, so that a partial
+          # answer never precedes the one of the next attempt.
+          inspect_base() {
+            local answer
+            answer=$(timeout -k 5 30 docker buildx imagetools inspect --format '{{json .Manifest}}' -- "$1" 2>/dev/null) || return 1
+            printf '%s\n' "$answer"
+          }
           for ref in "${refs[@]}"; do
-            if ! descriptor=$(retry_with_backoff 2 10 timeout -k 5 30 docker buildx imagetools inspect --format '{{json .Manifest}}' -- "$ref" 2>/dev/null); then
-              # The build pulls this base too, so an outage already blocks it;
-              # do not publish a concrete identity with unknowable lineage.
-              echo "::error::Could not inspect planned external base index ${ref}"
-              exit 1
+            # The plan goes on without this base: the images built on it are tried,
+            # and the record of one that builds is refused by name.
+            if ! descriptor=$(retry_with_backoff 2 10 inspect_base "$ref"); then
+              echo "::warning::Could not inspect planned external base index ${ref}"
+              continue
             fi
-            if ! jq -e 'type == "object" and (.mediaType | strings | test("(image\\.index|manifest\\.list)"))' <<< "$descriptor" >/dev/null 2>&1; then
-              echo "::error::Planned external base index ${ref} returned no usable index descriptor"
-              exit 1
+            if ! jq -es 'length == 1 and (.[0] | type == "object"
+                  and (.mediaType == "application/vnd.oci.image.index.v1+json"
+                    or .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json")
+                  and (.digest | strings | test("\\Asha256:[a-f0-9]{64}\\z")))' <<< "$descriptor" >/dev/null 2>&1; then
+              echo "::warning::Planned external base index ${ref} returned no usable index descriptor"
+              continue
             fi
             jq --arg ref "$ref" --argjson descriptor "$descriptor" '. + {($ref): $descriptor}' \
               bake-base-descriptors.json > bake-base-descriptors.json.tmp
@@ -2204,26 +2238,28 @@ jobs:
             bake-base-descriptors.json
           if-no-files-found: error
           retention-days: 1
+          # A re-run that makes the plan again replaces the one of the earlier attempt.
+          overwrite: true
 
   bake-build-amd64:
     name: Bake build (amd64)
-    needs: [detect-containers, build-extensions, merge-extension-manifests, sync-base-images, bake-plan]
+    needs: [detect-containers, select-builds, build-extensions, merge-extension-manifests, sync-base-images, bake-plan]
     if: |
       always() &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
-      (needs.build-extensions.result == 'success' || needs.build-extensions.result == 'skipped') &&
-      (needs.merge-extension-manifests.result == 'success' || needs.merge-extension-manifests.result == 'skipped') &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.sync-base-images.result == 'success' || needs.sync-base-images.result == 'skipped') &&
       needs.bake-plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      pushed_cells: ${{ steps.build-results.outputs.pushed_cells }}
     env:
-      CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
-      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.outputs.published_extension_digests }}
+      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
     permissions:
       actions: read
       contents: read
@@ -2269,53 +2305,24 @@ jobs:
       - name: Resolve bake container names
         id: bake-containers
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve github-runner version from bake set
-        id: resolve-gh-version
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
+      - name: Prepare the github-runner archives (amd64)
+        if: env.DRY_RUN != 'true' && contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
-          # github-runner is latest-only: exactly one version in the bake set.
-          gh_version=$(printf '%s' "$BAKE_BUILDS_JSON" \
-            | jq -r '[.[] | select(.container == "github-runner") | .version] | unique | first // ""')
-          echo "gh_version=${gh_version}" >> "$GITHUB_OUTPUT"
-          echo "::notice::github-runner version in bake set (amd64): ${gh_version}"
-
-      - name: Restore runner agent cache (amd64)
-        if: steps.resolve-gh-version.outputs.gh_version != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            github-runner/runner.tar.gz
-            github-runner/runner.zip
-            github-runner/runner.sha256
-          key: runner-agent-${{ steps.resolve-gh-version.outputs.gh_version }}-amd64
-          restore-keys: |
-            runner-agent-${{ steps.resolve-gh-version.outputs.gh_version }}-
-
-      - name: Prepare build contexts (github-runner agent cache)
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
-        env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
-        run: |
-          set -euo pipefail
-          # Restore runner agent cache for each github-runner version in the bake set
-          # Version is extracted from the bake cell tag (injection-safe via env)
-          versions=$(printf '%s' "$BAKE_BUILDS_JSON" \
-            | jq -r '[.[] | select(.container == "github-runner") | .version] | unique | .[]')
+          versions=$(jq -r '[.[] | select(.container == "github-runner") | .version] | unique | .[]' <<< "$BAKE_BUILDS_JSON")
           while IFS= read -r ver; do
-            [[ -z "$ver" ]] && continue
-            echo "::notice::Preparing github-runner build context for version ${ver} (amd64)"
-            if [[ -f "github-runner/prepare-build-context.sh" ]]; then
-              bash github-runner/prepare-build-context.sh "$ver" amd64 linux
-            fi
+            [[ -n "$ver" ]] || continue
+            # Without its archive, only the images of this version fail.
+            bash github-runner/prepare-build-context.sh "$ver" amd64 linux ||
+              echo "::warning::The runner archive ${ver} (amd64) could not be prepared: the github-runner images of this version cannot be built"
           done <<< "$versions"
 
       - name: Download declared extension lineage
@@ -2346,13 +2353,25 @@ jobs:
           done
 
       - name: Download bake lineage plan
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
         with:
           name: bake-plan-${{ github.run_id }}
           path: .bake-plan/
 
+      # Before any write to a registry: without the plan, the images would have no
+      # build record.
+      - name: Require bake lineage plan
+        run: |
+          set -euo pipefail
+          if ! jq -e 'type == "array"' .bake-plan/bake-plan.json >/dev/null 2>&1 ||
+             ! jq -e 'type == "object"' .bake-plan/bake-base-descriptors.json >/dev/null 2>&1; then
+            echo "::error::The bake plan of this run cannot be read. It is kept for one day: start a new run."
+            exit 1
+          fi
+
       - name: Install skopeo (extension final-build self-heal fallback)
-        if: needs.detect-containers.outputs.bake_final_builds != '[]'
+        if: needs.select-builds.outputs.bake_final_builds != '[]'
         timeout-minutes: 10
         uses: ./.github/actions/install-skopeo
 
@@ -2360,28 +2379,26 @@ jobs:
         id: bake-build
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           ARCH_SUFFIX: -amd64
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
           DRY_RUN: ${{ env.DRY_RUN }}
           DOCKER_NO_CACHE: ${{ env.DOCKER_NO_CACHE }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           PR_TAG_SUFFIX: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && format('-pr{0}', github.event.pull_request.number) || '' }}
           REBUILD: ${{ (inputs.rebuild != '' && inputs.rebuild != 'none' && inputs.rebuild) || (inputs.force_rebuild == true && 'all') || 'none' }}
         run: |
           set -euo pipefail
           source helpers/logging.sh
           source helpers/retry.sh
-          chmod +x scripts/generate-bake-hcl.sh scripts/bake-merge-hcl.sh
+          chmod +x scripts/generate-bake-hcl.sh
 
           # Validate each bake container token against the expected name pattern.
           # Tokens come from detect-containers JSON (trusted pipeline), but the check
           # makes word-splitting injection-safe for any future change in the source.
           set -f  # disable globbing while validating tokens
-          for _c in ${BAKE_CONTAINERS} ${BAKE_RETAINED_CONTAINERS}; do
+          for _c in ${BAKE_CONTAINERS}; do
             if ! printf '%s' "$_c" | grep -qE '^[a-z0-9][a-z0-9_-]*$'; then
               echo "::error::bake container token '${_c}' contains invalid characters — aborting"
               exit 1
@@ -2393,10 +2410,8 @@ jobs:
           # with `docker buildx bake -f <(...)` on some buildkit versions).
           # Using the real REMOTE_CR ensures base FROM refs resolve.
           #
-          # Bake defaults to latest-only. When build_all_retained is true,
-          # partition_builds admits the explicit, enumerated retained-bake rollout
-          # set, including admitted chained containers, but excludes containers
-          # pinned to their latest version (bake_latest_only).
+          # The cells that the run selected decide what is planned: --all-retained gives
+          # every declared version, and the scope map keeps those of these cells.
           bake_file="${RUNNER_TEMP}/bake-amd64.json"
           # BAKE_CACHE_EXPORT gates cache-to emission in the generator:
           #   true  → real publish path (push/dispatch): emit cache-to so master builds
@@ -2411,42 +2426,16 @@ jobs:
           if [[ "$IS_PR" != "true" && "$DRY_RUN" != "true" ]]; then
             bake_cache_export="true"
           fi
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
-          # One day for both plans: the merge refuses a target defined differently in each.
-          _BAKE_OS_UPDATES_DATE=$(date -u +%F)
-          export _BAKE_OS_UPDATES_DATE
-          bake_latest_file="${RUNNER_TEMP}/bake-amd64-latest.json"
-          # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context)
-          # It is empty when no container belongs to the latest plan.
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/generate-bake-hcl.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} > "$bake_latest_file"
-            cp "$bake_latest_file" "$bake_file"
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            bake_retained_file="${RUNNER_TEMP}/bake-amd64-retained.json"
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=true \
-              ./scripts/generate-bake-hcl.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS} > "$bake_retained_file"
-            if [[ -n "$BAKE_CONTAINERS" ]]; then
-              ./scripts/bake-merge-hcl.sh "$bake_latest_file" "$bake_retained_file" > "$bake_file"
-            else
-              cp "$bake_retained_file" "$bake_file"
-            fi
-          fi
+          # BAKE_CONTAINERS comes from the bake_builds of this run.
+          # shellcheck disable=SC2086
+          REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" \
+            ./scripts/generate-bake-hcl.sh --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} > "$bake_file"
 
           # FIX 3: honor DOCKER_NO_CACHE (rebuild=force) → --no-cache
           no_cache_flag=""
@@ -2467,60 +2456,49 @@ jobs:
               -f "$bake_file" \
               --set "*.platform=linux/amd64" \
               ${no_cache_flag} \
-              --metadata-file "${RUNNER_TEMP}/bake-metadata-amd64.json" \
-                2> >(tee -a "${RUNNER_TEMP}/bake-log-amd64.txt" >&2)
+              --metadata-file "${RUNNER_TEMP}/bake-metadata-amd64.json"
             echo "::notice::Bake build (amd64) build-only (PR; no push)"
           else
+            source helpers/bake-buildresult.sh
             # shellcheck disable=SC2086
-            retry_with_backoff 3 10 docker buildx bake \
+            bake_publish "${RUNNER_TEMP}/bake-metadata-amd64.json" \
               -f "$bake_file" \
               --set "*.platform=linux/amd64" \
               ${no_cache_flag} \
-              --push \
-              --metadata-file "${RUNNER_TEMP}/bake-metadata-amd64.json" \
-                2> >(tee -a "${RUNNER_TEMP}/bake-log-amd64.txt" >&2)
+              --push
             echo "::notice::Bake build (amd64) complete"
           fi
 
       - name: Emit build-result artifacts (amd64)
-        if: always() && env.DRY_RUN != 'true'
+        id: build-results
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && env.DRY_RUN != 'true' && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_GENERATE_FINAL_BUILD: ${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
+          BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
+          IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           chmod +x helpers/bake-buildresult.sh
           source helpers/bake-buildresult.sh
-          # Captured bake output (tee in the build step): lets the emitter tell the target
-          # that failed from the siblings buildx cancelled. Absent file = no attribution.
-          export BAKE_LOG_FILE="${RUNNER_TEMP}/bake-log-amd64.txt"
+          export BAKE_PUSHED_CELLS_FILE="${RUNNER_TEMP}/bake-pushed-cells.jsonl"
 
           mkdir -p .build-lineage
-          # BAKE_CONTAINERS is operator-set (trusted context)
-          export BAKE_GENERATE_ALL_RETAINED=false
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            emit_bake_build_results \
-              "${RUNNER_TEMP}/bake-metadata-amd64.json" \
-              amd64 \
-              .build-lineage \
-              ${BAKE_CONTAINERS}
-          fi
+          # It reads CONTAINER_SCOPES and BUILD_SCOPE from the environment.
+          export BAKE_GENERATE_ALL_RETAINED=true
+          # shellcheck disable=SC2086
+          emit_bake_build_results \
+            "${RUNNER_TEMP}/bake-metadata-amd64.json" \
+            amd64 \
+            .build-lineage \
+            ${BAKE_CONTAINERS}
 
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            # emit_bake_build_results reads CONTAINER_SCOPES from the environment.
-            export BAKE_GENERATE_ALL_RETAINED=true
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            CONTAINER_SCOPES="${RETAINED_CONTAINER_SCOPES:-}" emit_bake_build_results \
-              "${RUNNER_TEMP}/bake-metadata-amd64.json" \
-              amd64 \
-              .build-lineage \
-              ${BAKE_RETAINED_CONTAINERS}
-          fi
+          pushed_cells=$(bake_pushed_cells "$BAKE_PUSHED_CELLS_FILE")
+          printf 'pushed_cells=%s\n' "$pushed_cells" >> "$GITHUB_OUTPUT"
+
+          # Last, so that the list and the results above leave a red job too.
+          [[ "$IS_PR" == "true" ]] || bake_require_digests .build-lineage amd64
 
       - name: Upload build-result artifacts (amd64)
         id: upload-bres-amd64
@@ -2545,12 +2523,12 @@ jobs:
           retention-days: 1
           overwrite: true
 
-      # Write complete lineage before publishing SBOM material. A refused record
-      # fails this job, while bake-attest deliberately still runs after an amd64
-      # failure; suppressing that attestation is outside this change.
+      # One record per image that this job pushed, after a green or a red build. A
+      # refused record is a warning that names the image: it holds back neither the
+      # image nor the records and the package lists of the others.
       - name: Write bake lineage records (amd64)
         id: write-bake-lineage
-        if: steps.bake-build.outcome == 'success' && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        if: ${{ !cancelled() && (steps.bake-build.outcome == 'success' || steps.bake-build.outcome == 'failure') && github.event_name != 'pull_request' && env.DRY_RUN != 'true' }}
         env:
           BAKE_PLAN_FILE: .bake-plan/bake-plan.json
           BAKE_BASE_DESCRIPTORS_FILE: .bake-plan/bake-base-descriptors.json
@@ -2560,29 +2538,31 @@ jobs:
           set -uo pipefail
           source helpers/base-image-utils.sh
 
+          if [[ ! -e "$BAKE_METADATA_FILE" ]]; then
+            echo "::notice::No image was pushed: no build record to write"
+            exit 0
+          fi
           for input_file in "$BAKE_PLAN_FILE" "$BAKE_BASE_DESCRIPTORS_FILE" "$BAKE_METADATA_FILE"; do
             if [[ ! -r "$input_file" ]]; then
-              echo "::error::Could not read bake lineage input file: ${input_file}"
-              exit 1
+              echo "::warning::No build record for the images of this job: could not read ${input_file}"
+              exit 0
             fi
           done
           if ! jq -e 'type == "array"' "$BAKE_PLAN_FILE" >/dev/null 2>&1; then
-            echo "::error::Bake lineage plan is not a JSON array: ${BAKE_PLAN_FILE}"
-            exit 1
+            echo "::warning::No build record for the images of this job: not a JSON array: ${BAKE_PLAN_FILE}"
+            exit 0
           fi
           for input_file in "$BAKE_BASE_DESCRIPTORS_FILE" "$BAKE_METADATA_FILE"; do
             if ! jq -e 'type == "object"' "$input_file" >/dev/null 2>&1; then
-              echo "::error::Bake lineage input is not a JSON object: ${input_file}"
-              exit 1
+              echo "::warning::No build record for the images of this job: not a JSON object: ${input_file}"
+              exit 0
             fi
           done
 
-          failures=0
           ncells=$(jq -r 'length' "$BAKE_PLAN_FILE")
           for (( i=0; i<ncells; i++ )); do
             cell=$(jq -ce ".[$i]" "$BAKE_PLAN_FILE" 2>/dev/null) || {
-              echo "::error::Could not read bake lineage plan cell ${i}"
-              failures=1
+              echo "::warning::Could not read bake lineage plan cell ${i}"
               continue
             }
             container=$(jq -r '.container // "<missing-container>"' <<< "$cell")
@@ -2590,25 +2570,21 @@ jobs:
             cell_name="${container}:${tag}"
 
             if ! target_id=$(jq -er '.target_id | strings | select(length > 0)' <<< "$cell"); then
-              echo "::error::Bake lineage ${cell_name}: missing target_id"
-              failures=1
+              echo "::warning::Bake lineage ${cell_name}: missing target_id"
               continue
             fi
             if ! build_digest=$(jq -er --arg target_id "$target_id" \
                 '.[$target_id]["containerimage.digest"] | strings | select(test("^sha256:[a-f0-9]{64}$"))' \
                 "$BAKE_METADATA_FILE"); then
-              echo "::error::Bake lineage ${cell_name}: missing or malformed metadata digest for ${target_id}"
-              failures=1
+              # Not pushed: the step that gives the results named it.
               continue
             fi
             if ! base_identity=$(jq -ce '.base_identity | select(type == "object")' <<< "$cell"); then
-              echo "::error::Bake lineage ${cell_name}: missing base identity"
-              failures=1
+              echo "::warning::Bake lineage ${cell_name}: missing base identity"
               continue
             fi
             if ! base_kind=$(jq -er '.kind | strings' <<< "$base_identity"); then
-              echo "::error::Bake lineage ${cell_name}: malformed base identity"
-              failures=1
+              echo "::warning::Bake lineage ${cell_name}: malformed base identity"
               continue
             fi
 
@@ -2616,34 +2592,29 @@ jobs:
             case "$base_kind" in
               external)
                 if ! base_ref=$(jq -er '.ref | strings | select(length > 0)' <<< "$base_identity"); then
-                  echo "::error::Bake lineage ${cell_name}: external base identity has no reference"
-                  failures=1
+                  echo "::warning::Bake lineage ${cell_name}: external base identity has no reference"
                   continue
                 fi
                 descriptor=$(jq -c --arg ref "$base_ref" '.[$ref] // empty' "$BAKE_BASE_DESCRIPTORS_FILE")
                 if ! base_fields=$(lineage_base_fields_from_external_identity_with_index_descriptor "$base_identity" "$descriptor"); then
-                  echo "::error::Bake lineage ${cell_name}: external base has no valid index descriptor"
-                  failures=1
+                  echo "::warning::Bake lineage ${cell_name}: external base has no valid index descriptor"
                   continue
                 fi
                 ;;
               sibling_target)
                 base_identity=$(jq -ce '.supplier.platform = "linux/amd64"' <<< "$base_identity") || {
-                  echo "::error::Bake lineage ${cell_name}: malformed sibling base identity"
-                  failures=1
+                  echo "::warning::Bake lineage ${cell_name}: malformed sibling base identity"
                   continue
                 }
                 ;&
               unresolved|not_evaluated|no_external_base)
                 if ! base_fields=$(lineage_base_fields_from_marker_identity "$base_identity"); then
-                  echo "::error::Bake lineage ${cell_name}: rejected ${base_kind} base identity"
-                  failures=1
+                  echo "::warning::Bake lineage ${cell_name}: rejected ${base_kind} base identity"
                   continue
                 fi
                 ;;
               *)
-                echo "::error::Bake lineage ${cell_name}: unsupported base identity kind ${base_kind}"
-                failures=1
+                echo "::warning::Bake lineage ${cell_name}: unsupported base identity kind ${base_kind}"
                 continue
                 ;;
             esac
@@ -2656,8 +2627,7 @@ jobs:
                ! jq -e '.is_latest_version | type == "boolean"' <<< "$cell" >/dev/null || \
                ! is_default=$(jq -r '.is_default' <<< "$cell") || \
                ! is_latest_version=$(jq -r '.is_latest_version' <<< "$cell"); then
-              echo "::error::Bake lineage ${cell_name}: malformed planned build fields"
-              failures=1
+              echo "::warning::Bake lineage ${cell_name}: malformed planned build fields"
               continue
             fi
             # The plan deliberately keeps Bake's ${NPROC} reference; the record
@@ -2690,16 +2660,13 @@ jobs:
                 is_latest_version:$is_latest_version, runtime:"GitHub Actions (registry cache)",
                 github_actions:true, duration_seconds:null} + $base_fields
                 | if $image_id == "" then . else . + {image_id:$image_id} end'); then
-              echo "::error::Bake lineage ${cell_name}: could not assemble record"
-              failures=1
+              echo "::warning::Bake lineage ${cell_name}: could not assemble record"
               continue
             fi
             if ! write_lineage_record_atomically ".build-lineage/${container}-${tag}.json" "$record"; then
-              echo "::error::Bake lineage ${cell_name}: record failed validation or could not be written"
-              failures=1
+              echo "::warning::Bake lineage ${cell_name}: record failed validation or could not be written"
             fi
           done
-          (( failures == 0 ))
 
       # Trivy scanning is handled by the dedicated bake-trivy job (FIX 5).
       # amd64-only: SBOM generation and attestation.
@@ -2710,49 +2677,45 @@ jobs:
       # bake-trivy matrix + bake-attest matrix jobs, which provide full coverage.
       - name: Install syft (bake SBOM)
         id: install-syft-bake
-        if: steps.bake-build.outcome == 'success' && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        if: ${{ !cancelled() && (steps.bake-build.outcome == 'success' || steps.bake-build.outcome == 'failure') && github.event_name != 'pull_request' && env.DRY_RUN != 'true' }}
         continue-on-error: true
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           syft-version: v1.51.0
 
+      # From the digests given to the tests, never from a tag: the list is made for
+      # the linux/amd64 image inside the index that the digest names, the one that
+      # bake-attest signs. When syft is missing, each image is named in a warning.
       - name: Generate SBOM (bake amd64)
         id: bake-sbom
-        if: steps.install-syft-bake.outcome == 'success' && github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        if: ${{ !cancelled() && steps.install-syft-bake.outcome != 'skipped' }}
         env:
-          BAKE_PLAN_FILE: .bake-plan/bake-plan.json
+          PUSHED_CELLS: ${{ steps.build-results.outputs.pushed_cells }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
         run: |
           set -euo pipefail
           source ./helpers/retry.sh
           source ./helpers/sbom-utils.sh
-          if [[ ! -r "$BAKE_PLAN_FILE" ]] || ! jq -e 'type == "array"' "$BAKE_PLAN_FILE" >/dev/null 2>&1; then
-            echo "::error::Could not read bake lineage plan: ${BAKE_PLAN_FILE}"
-            exit 1
-          fi
-          ncells=$(jq -r 'length' "$BAKE_PLAN_FILE")
+          cells=$(jq -c '.[]' <<< "${PUSHED_CELLS:-[]}")
           mkdir -p .build-lineage
+          # Only what this step makes is sent.
+          rm -f -- .build-lineage/*.sbom.json
 
-          for (( i=0; i<ncells; i++ )); do
-            cell=$(jq -c ".[$i]" "$BAKE_PLAN_FILE")
-            container=$(jq -r '.container'       <<< "$cell")
-            tag=$(jq -r '.tag'                   <<< "$cell")
-            iref=$(jq -r '.intermediate_ref'     <<< "$cell")
-            image_ref="${iref//\$\{REMOTE_CR\}/${REMOTE_CR}}-amd64"
+          while IFS= read -r cell; do
+            [[ -n "$cell" ]] || continue
+            container=$(jq -r '.container' <<< "$cell")
+            tag=$(jq -r '.tag'             <<< "$cell")
+            digest=$(jq -r '.digest'       <<< "$cell")
 
             echo "::group::SBOM for ${container}:${tag} (amd64)"
 
-            # SBOM
             sbom_file=".build-lineage/${container}-${tag}.sbom.json"
-            if ! generate_sbom "$image_ref" "$sbom_file"; then
-              # The following upload uses a broad glob.  A failed current producer
-              # must not leave a prior cell's SBOM eligible for attestation.
+            if ! GITHUB_OUTPUT=/dev/null generate_signable_sbom "${REMOTE_CR}/${container}@${digest}" linux "$sbom_file"; then
               rm -f -- "$sbom_file"
-              echo "::warning::SBOM generation failed for ${container}:${tag} — removed failed-cell output and continuing"
+              echo "::warning::No package list for ${container}:${tag}: its SBOM could not be made"
             fi
-
             echo "::endgroup::"
-          done
+          done <<< "$cells"
         continue-on-error: true
 
       # Upload all bake SBOMs as a single combined artifact so the bake-attest
@@ -2760,7 +2723,7 @@ jobs:
       # captures every cell file produced by the bake-sbom step above.
       - name: Upload bake SBOM artifact
         id: upload-bake-sboms
-        if: steps.bake-sbom.outcome == 'success' && github.event_name != 'pull_request'
+        if: ${{ !cancelled() && steps.bake-sbom.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
@@ -2771,7 +2734,8 @@ jobs:
           retention-days: 1
 
       - name: Upload bake SBOM artifact (retry on transient failure)
-        if: steps.bake-sbom.outcome == 'success' && steps.upload-bake-sboms.outcome == 'failure' && github.event_name != 'pull_request'
+        id: upload-bake-sboms-retry
+        if: ${{ !cancelled() && steps.upload-bake-sboms.outcome == 'failure' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
@@ -2784,13 +2748,13 @@ jobs:
 
       - name: Upload build lineage (bake amd64)
         id: upload_build_lineage_bake_amd64
-        if: steps.write-bake-lineage.outcome == 'success' && github.event_name != 'pull_request'
+        if: ${{ !cancelled() && steps.write-bake-lineage.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
           name: build-lineage-bake-amd64-${{ github.run_id }}
-          # Lineage sidecars only — exclude build-result records and SBOMs so the
-          # cache-lineage enrichment/drift logic does not ingest them as lineage.
+          # Lineage sidecars only — exclude build-result records and SBOMs so
+          # cache-lineage does not ingest them as lineage.
           path: |
             .build-lineage/*.json
             !.build-lineage/build-result-*.json
@@ -2800,12 +2764,14 @@ jobs:
           retention-days: 1
 
       - name: Upload build lineage (bake amd64) (retry on transient failure)
-        if: always() && steps.upload_build_lineage_bake_amd64.outcome == 'failure'
+        id: upload_build_lineage_bake_amd64_retry
+        if: ${{ !cancelled() && steps.upload_build_lineage_bake_amd64.outcome == 'failure' }}
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
           name: build-lineage-bake-amd64-${{ github.run_id }}
-          # Lineage sidecars only — exclude build-result records and SBOMs so the
-          # cache-lineage enrichment/drift logic does not ingest them as lineage.
+          # Lineage sidecars only — exclude build-result records and SBOMs so
+          # cache-lineage does not ingest them as lineage.
           path: |
             .build-lineage/*.json
             !.build-lineage/build-result-*.json
@@ -2815,25 +2781,41 @@ jobs:
           retention-days: 1
           overwrite: true
 
+      - name: Name the build records and package lists that were not sent
+        if: ${{ !cancelled() && (steps.upload_build_lineage_bake_amd64_retry.outcome == 'failure' || steps.upload-bake-sboms-retry.outcome == 'failure') }}
+        env:
+          PUSHED_CELLS: ${{ steps.build-results.outputs.pushed_cells }}
+          RECORDS: ${{ steps.upload_build_lineage_bake_amd64_retry.outcome }}
+          PACKAGE_LISTS: ${{ steps.upload-bake-sboms-retry.outcome }}
+        run: |
+          set -euo pipefail
+          images=$(jq -r 'map("\(.container):\(.tag)") | join(", ")' <<< "${PUSHED_CELLS:-[]}")
+          if [[ "$RECORDS" == "failure" ]]; then
+            echo "::warning::The build records could not be sent: ${images}"
+          fi
+          if [[ "$PACKAGE_LISTS" == "failure" ]]; then
+            echo "::warning::The package lists could not be sent: ${images}"
+          fi
+
   bake-build-arm64:
     name: Bake build (arm64)
-    needs: [detect-containers, build-extensions, merge-extension-manifests, sync-base-images, bake-plan]
+    needs: [detect-containers, select-builds, build-extensions, merge-extension-manifests, sync-base-images, bake-plan]
     if: |
       always() &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
-      (needs.build-extensions.result == 'success' || needs.build-extensions.result == 'skipped') &&
-      (needs.merge-extension-manifests.result == 'success' || needs.merge-extension-manifests.result == 'skipped') &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.sync-base-images.result == 'success' || needs.sync-base-images.result == 'skipped') &&
       needs.bake-plan.result == 'success'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    outputs:
+      pushed_cells: ${{ steps.build-results.outputs.pushed_cells }}
     env:
-      CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
       # Resolver contract: only extensions published successfully by this run.
       FORCE_SCOPED_EXTENSION_REFS: ${{ needs.build-extensions.result == 'success' && needs.merge-extension-manifests.result == 'success' && needs.detect-containers.outputs.force_extension_builds == 'true' && (fromJSON(needs.detect-containers.outputs.container_scopes || '{}').postgres.extensions || '*') || '' }}
-      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.outputs.published_extension_digests }}
+      PUBLISHED_EXTENSION_DIGESTS: ${{ needs.merge-extension-manifests.result == 'success' && needs.merge-extension-manifests.outputs.published_extension_digests || '' }}
     permissions:
       actions: read
       contents: read
@@ -2879,51 +2861,24 @@ jobs:
       - name: Resolve bake container names
         id: bake-containers
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve github-runner version from bake set
-        id: resolve-gh-version
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
+      - name: Prepare the github-runner archives (arm64)
+        if: env.DRY_RUN != 'true' && contains(steps.bake-containers.outputs.containers, 'github-runner')
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
-          # github-runner is latest-only: exactly one version in the bake set.
-          gh_version=$(printf '%s' "$BAKE_BUILDS_JSON" \
-            | jq -r '[.[] | select(.container == "github-runner") | .version] | unique | first // ""')
-          echo "gh_version=${gh_version}" >> "$GITHUB_OUTPUT"
-          echo "::notice::github-runner version in bake set (arm64): ${gh_version}"
-
-      - name: Restore runner agent cache (arm64)
-        if: steps.resolve-gh-version.outputs.gh_version != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            github-runner/runner.tar.gz
-            github-runner/runner.zip
-            github-runner/runner.sha256
-          key: runner-agent-${{ steps.resolve-gh-version.outputs.gh_version }}-arm64
-          restore-keys: |
-            runner-agent-${{ steps.resolve-gh-version.outputs.gh_version }}-
-
-      - name: Prepare build contexts (github-runner agent cache)
-        if: contains(steps.bake-containers.outputs.containers, 'github-runner')
-        env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
-        run: |
-          set -euo pipefail
-          versions=$(printf '%s' "$BAKE_BUILDS_JSON" \
-            | jq -r '[.[] | select(.container == "github-runner") | .version] | unique | .[]')
+          versions=$(jq -r '[.[] | select(.container == "github-runner") | .version] | unique | .[]' <<< "$BAKE_BUILDS_JSON")
           while IFS= read -r ver; do
-            [[ -z "$ver" ]] && continue
-            echo "::notice::Preparing github-runner build context for version ${ver} (arm64)"
-            if [[ -f "github-runner/prepare-build-context.sh" ]]; then
-              bash github-runner/prepare-build-context.sh "$ver" arm64 linux
-            fi
+            [[ -n "$ver" ]] || continue
+            # Without its archive, only the images of this version fail.
+            bash github-runner/prepare-build-context.sh "$ver" arm64 linux ||
+              echo "::warning::The runner archive ${ver} (arm64) could not be prepared: the github-runner images of this version cannot be built"
           done <<< "$versions"
 
       - name: Download declared extension lineage
@@ -2954,7 +2909,7 @@ jobs:
           done
 
       - name: Install skopeo (extension final-build self-heal fallback)
-        if: needs.detect-containers.outputs.bake_final_builds != '[]'
+        if: needs.select-builds.outputs.bake_final_builds != '[]'
         timeout-minutes: 10
         uses: ./.github/actions/install-skopeo
 
@@ -2962,26 +2917,24 @@ jobs:
         id: bake-build
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           ARCH_SUFFIX: -arm64
           IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
           DRY_RUN: ${{ env.DRY_RUN }}
           DOCKER_NO_CACHE: ${{ env.DOCKER_NO_CACHE }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           PR_TAG_SUFFIX: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && format('-pr{0}', github.event.pull_request.number) || '' }}
           REBUILD: ${{ (inputs.rebuild != '' && inputs.rebuild != 'none' && inputs.rebuild) || (inputs.force_rebuild == true && 'all') || 'none' }}
         run: |
           set -euo pipefail
           source helpers/logging.sh
           source helpers/retry.sh
-          chmod +x scripts/generate-bake-hcl.sh scripts/bake-merge-hcl.sh
+          chmod +x scripts/generate-bake-hcl.sh
 
           # Validate each bake container token against the expected name pattern.
           set -f
-          for _c in ${BAKE_CONTAINERS} ${BAKE_RETAINED_CONTAINERS}; do
+          for _c in ${BAKE_CONTAINERS}; do
             if ! printf '%s' "$_c" | grep -qE '^[a-z0-9][a-z0-9_-]*$'; then
               echo "::error::bake container token '${_c}' contains invalid characters — aborting"
               exit 1
@@ -2991,10 +2944,8 @@ jobs:
 
           # Using the real REMOTE_CR ensures base FROM refs resolve.
           #
-          # Bake defaults to latest-only. When build_all_retained is true,
-          # partition_builds admits the explicit, enumerated retained-bake rollout
-          # set, including admitted chained containers, but excludes containers
-          # pinned to their latest version (bake_latest_only).
+          # The cells that the run selected decide what is planned: --all-retained gives
+          # every declared version, and the scope map keeps those of these cells.
           bake_file="${RUNNER_TEMP}/bake-arm64.json"
           # BAKE_CACHE_EXPORT gates cache-to emission: true only on the real publish
           # path (not IS_PR, not DRY_RUN).  See amd64 step comment for full rationale.
@@ -3002,42 +2953,16 @@ jobs:
           if [[ "$IS_PR" != "true" && "$DRY_RUN" != "true" ]]; then
             bake_cache_export="true"
           fi
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
-          # One day for both plans: the merge refuses a target defined differently in each.
-          _BAKE_OS_UPDATES_DATE=$(date -u +%F)
-          export _BAKE_OS_UPDATES_DATE
-          bake_latest_file="${RUNNER_TEMP}/bake-arm64-latest.json"
-          # BAKE_CONTAINERS is operator-set (from bake_builds JSON, trusted context)
-          # It is empty when no container belongs to the latest plan.
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/generate-bake-hcl.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} > "$bake_latest_file"
-            cp "$bake_latest_file" "$bake_file"
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            bake_retained_file="${RUNNER_TEMP}/bake-arm64-retained.json"
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" _BAKE_INCLUDE_ALL_RETAINED=true \
-              ./scripts/generate-bake-hcl.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS} > "$bake_retained_file"
-            if [[ -n "$BAKE_CONTAINERS" ]]; then
-              ./scripts/bake-merge-hcl.sh "$bake_latest_file" "$bake_retained_file" > "$bake_file"
-            else
-              cp "$bake_retained_file" "$bake_file"
-            fi
-          fi
+          # BAKE_CONTAINERS comes from the bake_builds of this run.
+          # shellcheck disable=SC2086
+          REMOTE_CR="$REMOTE_CR" BAKE_CACHE_EXPORT="$bake_cache_export" \
+            ./scripts/generate-bake-hcl.sh --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS} > "$bake_file"
 
           # FIX 3: honor DOCKER_NO_CACHE (rebuild=force) → --no-cache
           no_cache_flag=""
@@ -3056,59 +2981,49 @@ jobs:
               -f "$bake_file" \
               --set "*.platform=linux/arm64" \
               ${no_cache_flag} \
-              --metadata-file "${RUNNER_TEMP}/bake-metadata-arm64.json" \
-                2> >(tee -a "${RUNNER_TEMP}/bake-log-arm64.txt" >&2)
+              --metadata-file "${RUNNER_TEMP}/bake-metadata-arm64.json"
             echo "::notice::Bake build (arm64) build-only (PR; no push)"
           else
+            source helpers/bake-buildresult.sh
             # shellcheck disable=SC2086
-            retry_with_backoff 3 10 docker buildx bake \
+            bake_publish "${RUNNER_TEMP}/bake-metadata-arm64.json" \
               -f "$bake_file" \
               --set "*.platform=linux/arm64" \
               ${no_cache_flag} \
-              --push \
-              --metadata-file "${RUNNER_TEMP}/bake-metadata-arm64.json" \
-                2> >(tee -a "${RUNNER_TEMP}/bake-log-arm64.txt" >&2)
+              --push
             echo "::notice::Bake build (arm64) complete"
           fi
 
       - name: Emit build-result artifacts (arm64)
-        if: always() && env.DRY_RUN != 'true'
+        id: build-results
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && env.DRY_RUN != 'true' && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_GENERATE_FINAL_BUILD: ${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
+          BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
+          IS_PR: ${{ github.event_name == 'pull_request' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           chmod +x helpers/bake-buildresult.sh
           source helpers/bake-buildresult.sh
-          # Captured bake output (tee in the build step): lets the emitter tell the target
-          # that failed from the siblings buildx cancelled. Absent file = no attribution.
-          export BAKE_LOG_FILE="${RUNNER_TEMP}/bake-log-arm64.txt"
+          export BAKE_PUSHED_CELLS_FILE="${RUNNER_TEMP}/bake-pushed-cells.jsonl"
 
           mkdir -p .build-lineage
-          export BAKE_GENERATE_ALL_RETAINED=false
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            emit_bake_build_results \
-              "${RUNNER_TEMP}/bake-metadata-arm64.json" \
-              arm64 \
-              .build-lineage \
-              ${BAKE_CONTAINERS}
-          fi
+          # It reads CONTAINER_SCOPES and BUILD_SCOPE from the environment.
+          export BAKE_GENERATE_ALL_RETAINED=true
+          # shellcheck disable=SC2086
+          emit_bake_build_results \
+            "${RUNNER_TEMP}/bake-metadata-arm64.json" \
+            arm64 \
+            .build-lineage \
+            ${BAKE_CONTAINERS}
 
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            # emit_bake_build_results reads CONTAINER_SCOPES from the environment.
-            export BAKE_GENERATE_ALL_RETAINED=true
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            CONTAINER_SCOPES="${RETAINED_CONTAINER_SCOPES:-}" emit_bake_build_results \
-              "${RUNNER_TEMP}/bake-metadata-arm64.json" \
-              arm64 \
-              .build-lineage \
-              ${BAKE_RETAINED_CONTAINERS}
-          fi
+          pushed_cells=$(bake_pushed_cells "$BAKE_PUSHED_CELLS_FILE")
+          printf 'pushed_cells=%s\n' "$pushed_cells" >> "$GITHUB_OUTPUT"
+
+          # Last, so that the list and the results above leave a red job too.
+          [[ "$IS_PR" == "true" ]] || bake_require_digests .build-lineage arm64
 
       - name: Upload build-result artifacts (arm64)
         id: upload-bres-arm64
@@ -3137,14 +3052,15 @@ jobs:
 
   bake-test:
     name: Run bats tests (bake) ${{ matrix.build.container }}:${{ matrix.build.tag }}
-    needs: [detect-containers, bake-build-amd64]
+    needs: [detect-containers, select-builds, bake-build-amd64]
     if: |
       always() &&
       github.event_name != 'pull_request' &&
       inputs.dry_run != true &&
       inputs.run_tests == true &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       needs.bake-build-amd64.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -3152,7 +3068,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.bake_builds || '[]') }}
+        build: ${{ fromJson(needs.select-builds.outputs.bake_builds || '[]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3184,8 +3100,7 @@ jobs:
         # surfaced in this job's log/annotations but does NOT fail the run.
         # bake-merge does not depend on bake-test, so a hard failure here would
         # only mark the run failed AFTER publish already happened — incoherent.
-        # (If tests should gate release, that's a separate change: make publish
-        # depend on bake-test, applied to both bake + matrix paths.)
+        # The tests that decide the publication are test-images-amd64/-arm64.
         # STEP-level timeout (not just job-level): a step timeout is absorbed by
         # continue-on-error, whereas a JOB timeout would cancel+fail the run. The
         # job-level timeout below is only a backstop. Mirrors the legacy step.
@@ -3219,13 +3134,14 @@ jobs:
   # ---------------------------------------------------------------------------
   bake-trivy:
     name: Trivy scan (bake) ${{ matrix.build.container }}:${{ matrix.build.tag }} (${{ matrix.arch }})
-    needs: [detect-containers, bake-build-amd64, bake-build-arm64]
+    needs: [detect-containers, select-builds, bake-build-amd64, bake-build-arm64]
     if: |
       always() &&
       github.event_name != 'pull_request' &&
       inputs.dry_run != true &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       needs.bake-build-amd64.result == 'success' &&
       needs.bake-build-arm64.result == 'success'
     runs-on: ubuntu-latest
@@ -3237,7 +3153,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.bake_builds || '[]') }}
+        build: ${{ fromJson(needs.select-builds.outputs.bake_builds || '[]') }}
         arch: [amd64, arm64]
     steps:
       - name: Checkout repository
@@ -3389,29 +3305,154 @@ jobs:
           retention-days: 1
           overwrite: true
 
+  # ---------------------------------------------------------------------------
+  # Start and test every image the two bake builds pushed, on a machine of its
+  # architecture, before bake-merge publishes it. bake-merge publishes only the
+  # cells listed in passed_cells of both jobs. GitHub keeps this output when the
+  # job fails, and replaces it when the job is run again.
+  #
+  # The names must not start with "Bake build" or "Bake merge", nor contain the
+  # name of a container: helpers/coverage-checkpoint-utils.sh would take a red job
+  # for a missing build result.
+  # ---------------------------------------------------------------------------
+  test-images-amd64:
+    name: Test images (amd64)
+    needs: [detect-containers, select-builds, bake-build-amd64, bake-build-arm64]
+    if: |
+      !cancelled() &&
+      github.event_name != 'pull_request' &&
+      inputs.dry_run != true &&
+      inputs.rebuild != 'sync' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
+      (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure') &&
+      (needs.bake-build-arm64.result == 'success' || needs.bake-build-arm64.result == 'failure') &&
+      needs.bake-build-amd64.outputs.pushed_cells != '' &&
+      needs.bake-build-amd64.outputs.pushed_cells != '[]'
+    runs-on: ubuntu-latest
+    # A weekly rebuild tests about 90 images one after the other, in 40 minutes.
+    # A job stopped here gives no list, so nothing of the run is published.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      passed_cells: ${{ steps.test.outputs.passed_cells }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install yq
+        timeout-minutes: 5
+        uses: ./.github/actions/retry-run
+        with:
+          run: |
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.52.4/yq_linux_amd64
+            echo "0c4d965ea944b64b8fddaf7f27779ee3034e5693263786506ccd1c120f184e8c  /usr/local/bin/yq" | sha256sum -c -
+            sudo chmod +x /usr/local/bin/yq
+          max-attempts: '3'
+          timeout: '60s'
+
+      - name: Log in to container registries
+        uses: ./.github/actions/docker-login
+        timeout-minutes: 5
+        with:
+          ghcr_username: ${{ github.actor }}
+          ghcr_password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure /dev/net/tun
+        run: sudo modprobe tun 2>/dev/null || { sudo mkdir -p /dev/net && sudo mknod /dev/net/tun c 10 200 && sudo chmod 600 /dev/net/tun; }; test -c /dev/net/tun
+
+      - name: Test the pushed images (amd64)
+        id: test
+        env:
+          PUSHED_CELLS: ${{ needs.bake-build-amd64.outputs.pushed_cells }}
+          REMOTE_CR: ghcr.io/${{ github.repository_owner }}
+        run: ./scripts/test-pushed-images.sh amd64
+
+  test-images-arm64:
+    name: Test images (arm64)
+    needs: [detect-containers, select-builds, bake-build-amd64, bake-build-arm64]
+    if: |
+      !cancelled() &&
+      github.event_name != 'pull_request' &&
+      inputs.dry_run != true &&
+      inputs.rebuild != 'sync' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
+      (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure') &&
+      (needs.bake-build-arm64.result == 'success' || needs.bake-build-arm64.result == 'failure') &&
+      needs.bake-build-arm64.outputs.pushed_cells != '' &&
+      needs.bake-build-arm64.outputs.pushed_cells != '[]'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      passed_cells: ${{ steps.test.outputs.passed_cells }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install yq
+        timeout-minutes: 5
+        uses: ./.github/actions/retry-run
+        with:
+          run: |
+            sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.52.4/yq_linux_arm64
+            echo "4c2cc022a129be5cc1187959bb4b09bebc7fb543c5837b93001c68f97ce39a5d  /usr/local/bin/yq" | sha256sum -c -
+            sudo chmod +x /usr/local/bin/yq
+          max-attempts: '3'
+          timeout: '60s'
+
+      - name: Log in to container registries
+        uses: ./.github/actions/docker-login
+        timeout-minutes: 5
+        with:
+          ghcr_username: ${{ github.actor }}
+          ghcr_password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure /dev/net/tun
+        run: sudo modprobe tun 2>/dev/null || { sudo mkdir -p /dev/net && sudo mknod /dev/net/tun c 10 200 && sudo chmod 600 /dev/net/tun; }; test -c /dev/net/tun
+
+      - name: Test the pushed images (arm64)
+        id: test
+        env:
+          PUSHED_CELLS: ${{ needs.bake-build-arm64.outputs.pushed_cells }}
+          REMOTE_CR: ghcr.io/${{ github.repository_owner }}
+        run: ./scripts/test-pushed-images.sh arm64
+
   bake-merge:
-    # Require BOTH arch builds to succeed before merging.  If either fails the
-    # mutable :<tag>-amd64 / :<tag>-arm64 intermediate refs may be stale from a
-    # prior run; fusing them would produce a corrupt canonical multi-arch manifest.
-    # A failed build leaves the failure visible and the run re-runnable.
+    # It runs once both builds ended, green or red, and whatever the result of the
+    # two test jobs: one failed image must not hold back the others. The script
+    # refuses each image that is not in both lists of tested images, or whose
+    # architecture tag names another digest when it reads it, and publishes the
+    # others by the digests that were tested.
     name: Bake merge manifests + DockerHub mirror
-    needs: [detect-containers, bake-build-amd64, bake-build-arm64]
+    needs: [detect-containers, select-builds, bake-build-amd64, bake-build-arm64, test-images-amd64, test-images-arm64]
     if: |
       !cancelled() &&
       github.event_name != 'pull_request' &&
       inputs.rebuild != 'sync' &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
-      needs.bake-build-amd64.result == 'success' &&
-      needs.bake-build-arm64.result == 'success'
-    # NOTE: No job-level concurrency here — a cell admitted to retained-bake
-    # leaves matrix_builds, the only input create-manifest consumes. Therefore
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
+      (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure') &&
+      (needs.bake-build-arm64.result == 'success' || needs.bake-build-arm64.result == 'failure')
+    # NOTE: No job-level concurrency here — a cell routed to bake is not in
+    # matrix_builds, the only input create-manifest consumes. Therefore
     # bake-merge and create-manifest write disjoint ref sets, so no serialization
     # is needed (same rationale as build-and-push).
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
+    # The weekly merge and copy take 25 minutes.
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -3455,23 +3496,23 @@ jobs:
       - name: Resolve bake container names
         id: bake-containers
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
         run: |
           set -euo pipefail
           source helpers/bake-managed.sh
-          bake_plan_outputs "$BAKE_BUILDS_JSON" "${CONTAINER_SCOPES:-}" >> "$GITHUB_OUTPUT"
+          bake_plan_outputs "$BAKE_BUILDS_JSON" >> "$GITHUB_OUTPUT"
 
       - name: Canonical GHCR manifest merge (strict, fail-closed)
         id: bake-merge-step
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           DRY_RUN: ${{ env.DRY_RUN }}
+          BAKE_TESTED_AMD64: ${{ needs.test-images-amd64.outputs.passed_cells }}
+          BAKE_TESTED_ARM64: ${{ needs.test-images-arm64.outputs.passed_cells }}
           BAKE_MERGE_RECEIPT_DIR: .bake-merge-receipts
           BAKE_MERGE_PUBLISHED_TAGS_FILE: .bake-merge-published-tags.jsonl
         run: |
@@ -3480,7 +3521,7 @@ jobs:
 
           # Validate each bake container token against the expected name pattern.
           set -f
-          for _c in ${BAKE_CONTAINERS} ${BAKE_RETAINED_CONTAINERS}; do
+          for _c in ${BAKE_CONTAINERS}; do
             if ! printf '%s' "$_c" | grep -qE '^[a-z0-9][a-z0-9_-]*$'; then
               echo "::error::bake container token '${_c}' contains invalid characters — aborting"
               exit 1
@@ -3488,46 +3529,16 @@ jobs:
           done
           set +f
 
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
 
-          # Bake defaults to latest-only.  When build_all_retained is true,
-          # merge retained cells only for the retained-eligible container subset.
-          # BAKE_CONTAINERS is empty when no container belongs to the latest plan.
-          if [[ -z "$BAKE_CONTAINERS" ]]; then
-            echo "::notice::no latest version to merge"
-          elif [[ "$DRY_RUN" == "true" ]]; then
-            echo "::notice::manifest merge running in DRY-RUN (no canonical tags published; dry_run=${DRY_RUN})"
-            # shellcheck disable=SC2086
-            DRY_RUN=true REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/bake-merge-manifests.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS}
-          else
-            # BAKE_CONTAINERS is operator-set from bake_builds JSON (trusted context)
-            # shellcheck disable=SC2086
-            REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=false \
-              ./scripts/bake-merge-manifests.sh "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS}
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            if [[ "$DRY_RUN" == "true" ]]; then
-              # shellcheck disable=SC2086
-              DRY_RUN=true REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=true \
-                ./scripts/bake-merge-manifests.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS}
-            else
-              # shellcheck disable=SC2086
-              REMOTE_CR="$REMOTE_CR" _BAKE_INCLUDE_ALL_RETAINED=true \
-                ./scripts/bake-merge-manifests.sh "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS}
-            fi
-          fi
+          # A dry run publishes no tag: the script reads DRY_RUN.
+          # shellcheck disable=SC2086
+          ./scripts/bake-merge-manifests.sh --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS}
 
       - name: Upload bake merge receipts
         if: always()
@@ -3541,15 +3552,15 @@ jobs:
           retention-days: 1
 
       - name: Best-effort DockerHub mirror (bake)
-        if: always() && steps.bake-merge-step.outcome == 'success'
+        # After a merge that refused some cells too: the helper copies only the
+        # cells that the merge recorded as published.
+        if: always() && (steps.bake-merge-step.outcome == 'success' || steps.bake-merge-step.outcome == 'failure')
         continue-on-error: true
         env:
-          BAKE_BUILDS_JSON: ${{ needs.detect-containers.outputs.bake_builds }}
+          BAKE_BUILDS_JSON: ${{ needs.select-builds.outputs.bake_builds }}
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_GENERATE_FINAL_BUILD: ${{ needs.detect-containers.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
+          BAKE_GENERATE_FINAL_BUILD: ${{ needs.select-builds.outputs.bake_final_builds != '[]' && 'true' || 'false' }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
           BAKE_MERGE_PUBLISHED_TAGS_FILE: .bake-merge-published-tags.jsonl
@@ -3557,91 +3568,66 @@ jobs:
           set -euo pipefail
           chmod +x helpers/mirror-dockerhub.sh
           source helpers/mirror-dockerhub.sh
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
-          # BAKE_CONTAINERS is operator-set (trusted context)
-          export BAKE_GENERATE_ALL_RETAINED=false
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            mirror_to_dockerhub "${scope_args[@]}" ${BAKE_CONTAINERS}
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            export BAKE_GENERATE_ALL_RETAINED=true
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            mirror_to_dockerhub "${retained_scope_args[@]}" ${BAKE_RETAINED_CONTAINERS}
-          fi
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
+          export BAKE_GENERATE_ALL_RETAINED=true
+          # shellcheck disable=SC2086
+          mirror_to_dockerhub "${scope_args[@]}" ${BAKE_CONTAINERS}
 
       - name: Emit manifest build-result artifacts (bake)
-        if: always()
+        # Without a list of containers, the generator would name those of the whole fleet.
+        if: always() && steps.bake-containers.outputs.containers != ''
         env:
           BAKE_CONTAINERS: ${{ steps.bake-containers.outputs.containers }}
-          BAKE_RETAINED_CONTAINERS: ${{ steps.bake-containers.outputs.retained_containers }}
           CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.container_scopes }}
-          RETAINED_CONTAINER_SCOPES: ${{ steps.bake-containers.outputs.retained_container_scopes }}
-          BAKE_FINAL_BUILDS: ${{ needs.detect-containers.outputs.bake_final_builds }}
+          BAKE_FINAL_BUILDS: ${{ needs.select-builds.outputs.bake_final_builds }}
           MERGE_OUTCOME: ${{ steps.bake-merge-step.outcome }}
+          BAKE_MERGE_PUBLISHED_TAGS_FILE: .bake-merge-published-tags.jsonl
         run: |
           set -euo pipefail
           chmod +x scripts/generate-bake-hcl.sh
 
           mkdir -p .build-lineage
 
-          result="failure"
-          [[ "$MERGE_OUTCOME" == "success" ]] && result="success"
+          # A cell succeeded when the merge recorded it as published. A dry run
+          # publishes and records nothing: its cells take the result of the step.
+          cell_result() {
+            if [[ "${DRY_RUN:-false}" == "true" ]]; then
+              [[ "$MERGE_OUTCOME" == "success" ]] && echo success || echo failure
+            elif [[ -f "$BAKE_MERGE_PUBLISHED_TAGS_FILE" ]] \
+              && jq -es --arg c "$1" --arg t "$2" 'any(.[]; .container == $c and .tag == $t)' \
+                "$BAKE_MERGE_PUBLISHED_TAGS_FILE" >/dev/null; then
+              echo success
+            else
+              echo failure
+            fi
+          }
 
-          scope_args=()
-          [[ -n "${SCOPE_VERSIONS:-}" ]] && scope_args+=(--scope-versions "${SCOPE_VERSIONS}")
-          [[ -n "${SCOPE_FLAVORS:-}" ]] && scope_args+=(--scope-flavors "${SCOPE_FLAVORS}")
-          [[ -n "${BUILD_SCOPE:-}" ]] && scope_args+=(--scope "${BUILD_SCOPE}")
-          retained_scope_args=("${scope_args[@]}")
-          [[ -n "${CONTAINER_SCOPES:-}" ]] && scope_args+=(--container-scopes "${CONTAINER_SCOPES}")
-          [[ -n "${RETAINED_CONTAINER_SCOPES:-}" ]] && retained_scope_args+=(--container-scopes "${RETAINED_CONTAINER_SCOPES}")
+          scope_args=(--container-scopes "${CONTAINER_SCOPES}")
+          [[ -z "${BUILD_SCOPE:-}" ]] || scope_args+=(--scope "${BUILD_SCOPE}")
           final_args=()
           if [[ -n "${BAKE_FINAL_BUILDS:-}" && "${BAKE_FINAL_BUILDS}" != "[]" ]]; then
             final_args=(--include-final-build)
           fi
 
-          emit_manifest_results() {
-            local cells_json="$1"
-            local ncells
-            ncells=$(jq 'length' <<< "$cells_json")
-            for (( i=0; i<ncells; i++ )); do
-              cell=$(jq -c ".[$i]" <<< "$cells_json")
-              container=$(jq -r '.container'        <<< "$cell")
-              tag=$(jq -r '.tag'                    <<< "$cell")
-              variant=$(jq -r '.variant // ""'      <<< "$cell")
-              out_file=".build-lineage/build-result-manifest-${container}-${tag}.json"
-              jq -cn \
-                --arg c "$container" \
-                --arg v "$variant" \
-                --arg t "$tag" \
-                --arg a "manifest" \
-                --arg r "$result" \
-                '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}' \
-                > "$out_file" || true
-            done
-          }
-
-          # BAKE_CONTAINERS is operator-set (trusted context)
-          if [[ -n "$BAKE_CONTAINERS" ]]; then
-            # shellcheck disable=SC2086
-            cells_json=$(_BAKE_INCLUDE_ALL_RETAINED=false ./scripts/generate-bake-hcl.sh --cells "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS})
-            emit_manifest_results "$cells_json"
-          fi
-
-          if [[ "${BUILD_ALL_RETAINED:-false}" == "true" && -n "${BAKE_RETAINED_CONTAINERS:-}" ]]; then
-            # BAKE_RETAINED_CONTAINERS is derived from bake_builds retained cells.
-            # shellcheck disable=SC2086
-            cells_json=$(_BAKE_INCLUDE_ALL_RETAINED=true ./scripts/generate-bake-hcl.sh --cells "${retained_scope_args[@]}" "${final_args[@]}" --all-retained ${BAKE_RETAINED_CONTAINERS})
-            emit_manifest_results "$cells_json"
-          fi
+          # shellcheck disable=SC2086
+          cells_json=$(./scripts/generate-bake-hcl.sh --cells --all-retained "${scope_args[@]}" "${final_args[@]}" ${BAKE_CONTAINERS})
+          ncells=$(jq 'length' <<< "$cells_json")
+          for (( i=0; i<ncells; i++ )); do
+            cell=$(jq -c ".[$i]" <<< "$cells_json")
+            container=$(jq -r '.container'        <<< "$cell")
+            tag=$(jq -r '.tag'                    <<< "$cell")
+            variant=$(jq -r '.variant // ""'      <<< "$cell")
+            out_file=".build-lineage/build-result-manifest-${container}-${tag}.json"
+            jq -cn \
+              --arg c "$container" \
+              --arg v "$variant" \
+              --arg t "$tag" \
+              --arg a "manifest" \
+              --arg r "$(cell_result "$container" "$tag")" \
+              '{container:$c, variant:$v, tag:$t, arch:$a, result:$r}' \
+              > "$out_file" || true
+          done
 
       - name: Upload manifest build-result artifacts (bake)
         id: upload-bres-manifest-bake
@@ -3670,19 +3656,21 @@ jobs:
   # Bake SBOM attestation — per-cell matrix job (parity with flat matrix).
   #
   # Runs once per bake cell (container × tag) on amd64 only (attestation is per
-  # container image, same as the flat matrix build-and-push job which attests the
-  # amd64 intermediate).  Advisory only: never gates bake-merge or publish.
+  # container image, same as the flat matrix build-and-push job).  The subject is
+  # the amd64 image in the index that the build pushed, never the index.
+  # Advisory only: never gates bake-merge or publish.
   # Skipped on pull_request (nothing pushed) and dry_run (no canonical artifact).
   # ---------------------------------------------------------------------------
   bake-attest:
     name: Attest SBOM (bake) ${{ matrix.build.container }}:${{ matrix.build.tag }}
-    needs: [detect-containers, bake-build-amd64]
+    needs: [detect-containers, select-builds, bake-build-amd64]
     if: |
       always() &&
       github.event_name != 'pull_request' &&
       inputs.dry_run != true &&
-      fromJson(needs.detect-containers.outputs.bake_builds || '[]') != null &&
-      toJson(fromJson(needs.detect-containers.outputs.bake_builds || '[]')) != '[]' &&
+      needs.select-builds.result == 'success' &&
+      fromJson(needs.select-builds.outputs.bake_builds || '[]') != null &&
+      toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' &&
       (needs.bake-build-amd64.result == 'success' || needs.bake-build-amd64.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -3694,7 +3682,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJson(needs.detect-containers.outputs.bake_builds || '[]') }}
+        build: ${{ fromJson(needs.select-builds.outputs.bake_builds || '[]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3721,42 +3709,45 @@ jobs:
           path: .sbom-attest/
         continue-on-error: true  # SBOM upload may have failed — advisory, never gates
 
-      - name: Derive amd64 OCI digest and attest SBOM
+      - name: Check that the SBOM describes the image of this build
         id: attest-setup
-        if: steps.download-sbom.outcome == 'success'
         env:
           MATRIX_CONTAINER: ${{ matrix.build.container }}
           MATRIX_TAG: ${{ matrix.build.tag }}
           REMOTE_CR: ghcr.io/${{ github.repository_owner }}
+          # The digests that the amd64 build pushed. An SBOM artifact left by an
+          # earlier attempt of the run does not describe them.
+          PUSHED_CELLS: ${{ needs.bake-build-amd64.outputs.pushed_cells }}
         run: |
           set -euo pipefail
           source ./helpers/logging.sh
           source ./helpers/retry.sh
+          source ./helpers/sbom-utils.sh
 
-          image_ref="${REMOTE_CR}/${MATRIX_CONTAINER}:${MATRIX_TAG}-amd64"
-
-          # Derive digest via raw-manifest hash (same method as bake-build-amd64 so
-          # subject digest matches what was captured during the build).
-          raw_manifest=$(retry_with_backoff 3 10 docker buildx imagetools inspect "$image_ref" --raw 2>/dev/null || true)
-          if [[ -z "$raw_manifest" ]]; then
-            echo "::warning::Cannot inspect ${image_ref} — skipping attestation for ${MATRIX_CONTAINER}:${MATRIX_TAG}"
+          image="${MATRIX_CONTAINER}:${MATRIX_TAG}"
+          skip() {
+            echo "::warning::No signature for ${image}: $1"
             echo "has_digest=false" >> "$GITHUB_OUTPUT"
             exit 0
-          fi
+          }
 
-          digest="sha256:$(printf '%s' "$raw_manifest" | sha256sum | awk '{print $1}')"
-          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          index_digest=$(jq -r --arg c "$MATRIX_CONTAINER" --arg t "$MATRIX_TAG" \
+            '[.[] | select(.container == $c and .tag == $t) | .digest] | first // empty' \
+            <<< "${PUSHED_CELLS:-[]}")
+          [[ -n "$index_digest" ]] || skip "the amd64 build pushed no such image"
 
-          # Locate this cell's SBOM file by its known name convention
-          # (<container>-<tag>.sbom.json, matching bake-sbom generation above).
           sbom_file=".sbom-attest/${MATRIX_CONTAINER}-${MATRIX_TAG}.sbom.json"
-          if [[ ! -f "$sbom_file" ]]; then
-            echo "::warning::SBOM file missing for ${MATRIX_CONTAINER}:${MATRIX_TAG} — skipping attestation"
-            echo "has_digest=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "sbom_file=${sbom_file}" >> "$GITHUB_OUTPUT"
-          echo "has_digest=true" >> "$GITHUB_OUTPUT"
+          [[ -f "$sbom_file" ]] || skip "its SBOM is missing"
+
+          digest=$(registry_image_digest "${REMOTE_CR}/${MATRIX_CONTAINER}@${index_digest}" linux) \
+            || skip "the image of ${index_digest} could not be read"
+          sbom_describes_image "$sbom_file" "$digest" || skip "its SBOM does not describe ${digest}"
+
+          {
+            echo "digest=${digest}"
+            echo "sbom_file=${sbom_file}"
+            echo "has_digest=true"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Attest SBOM (bake)
         if: steps.attest-setup.outputs.has_digest == 'true'
@@ -3785,7 +3776,7 @@ jobs:
   #     next run via the carry-forward logic in detect-containers.
   publish-coverage-checkpoint:
     name: Publish coverage checkpoint tag
-    needs: [detect-containers, build-extensions, merge-extension-manifests, build-and-push, create-manifest, bake-build-amd64, bake-build-arm64, bake-merge]
+    needs: [detect-containers, plan-extension-legs, build-extensions, merge-extension-manifests, select-builds, build-and-push, create-manifest, bake-plan, bake-build-amd64, bake-build-arm64, bake-merge]
     # Advance on every completed master push, even when build jobs failed.
     # A cancelled run or a failed detect-containers job blocks advancement.
     if: |
@@ -3826,6 +3817,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Containers output is a JSON array — pass via env to avoid inline injection.
           MATRIX_CONTAINERS: ${{ needs.detect-containers.outputs.containers }}
+          # The run had bake images to build, and its plan or a build is not green,
+          # skipped included.
+          BAKE_INCOMPLETE: ${{ inputs.rebuild != 'sync' && fromJson(needs.select-builds.outputs.bake_builds || '[]') != null && toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' && !(needs.bake-plan.result == 'success' && needs.bake-build-amd64.result == 'success' && needs.bake-build-arm64.result == 'success') && 'true' || 'false' }}
+          # An extension job failed, or the lists of images were not computed.
+          EXTENSIONS_INCOMPLETE: ${{ (contains(fromJson('["failure", "cancelled"]'), needs.plan-extension-legs.result) || contains(fromJson('["failure", "cancelled"]'), needs.build-extensions.result) || contains(fromJson('["failure", "cancelled"]'), needs.merge-extension-manifests.result) || needs.select-builds.result != 'success') && 'true' || 'false' }}
           # github.repository is owner/repo format (trusted context, no user content).
           GH_REPOSITORY: ${{ github.repository }}
           # Required by open-dep-failure-issue.sh source-time :? guards (per-container issue loops).
@@ -3887,6 +3883,18 @@ jobs:
           unmapped=$(echo "$er" | jq -r '.unmapped_failure')
           # Fail closed if job outcomes were unreadable.
           if [[ "$gh_failed" == "true" ]]; then
+            unmapped=true
+          fi
+          # The results of a partial bake run do not say what is left to build for
+          # each container: keep them all, like an unattributed failure.
+          if [[ "$BAKE_INCOMPLETE" == "true" ]]; then
+            echo "::warning::the bake plan or a bake build is not green: every container of this run stays to be rebuilt"
+            unmapped=true
+          fi
+          # The same when the extensions failed: the record of a red extension job can
+          # be absent, and its container was left out of the builds.
+          if [[ "$EXTENSIONS_INCOMPLETE" == "true" ]]; then
+            echo "::warning::an extension job failed or the lists of images were not computed: every container of this run stays to be rebuilt"
             unmapped=true
           fi
 
@@ -4004,33 +4012,12 @@ jobs:
             recovered=$(jq -cn --argjson p "$prior_failed" --argjson n "$new_failed" \
               '[ $p[] | select( . as $x | ($n | index($x)) | not ) ]')
 
-            # Open/comment a per-container issue for each container that failed THIS run (ftr),
-            # except containers merely aborted by a sibling's bake failure (cause=aborted, culprit
-            # known and itself failing): they are listed in one comment on the culprit's issue.
-            # Alerts only — they stay in ftr/new_failed above, so the next run retries them.
-            # No/changed buildx "ERROR: target" line → no cause=aborted records → split_open == ftr,
-            # i.e. one issue per failed container as before.
-            split=$(split_aborted_failures "${results_json:-[]}" "$ftr")
-            split_open=$(echo "$split" | jq -c '.open')
-            # Path 1 (dep-attributed open in the summary) must not resurrect an issue for an
-            # aborted sibling either, e.g. a dep-bump commit naming a container that was only
-            # cancelled: publish the issue-worthy subset as the allowlist.
-            ftr_safe="$split_open"
+            # Open/comment a per-container issue for each container that failed THIS run.
             chmod +x scripts/open-dep-failure-issue.sh
             while IFS= read -r c; do
               [[ -z "$c" ]] && continue
-              # One-line root cause from the bake log attribution (empty when none).
-              cause_note=$(failure_cause_note "${results_json:-[]}" "$c")
-              FAILURE_CAUSE_NOTE="$cause_note" ./scripts/open-dep-failure-issue.sh --mode failure --container "$c" || issue_open_failed=true
-            done < <(echo "$split_open" | jq -r '.[]' 2>/dev/null || true)
-
-            # One comment per culprit (after its issue exists) naming the aborted siblings.
-            # A failed comment counts as a failed open: issue_mode downgrades to generic and
-            # the summary's backstop alerts, so no aborted sibling is left unmentioned.
-            while IFS=$'\t' read -r culprit siblings; do
-              [[ -z "$culprit" ]] && continue
-              ABORTED_SIBLINGS="$siblings" ./scripts/open-dep-failure-issue.sh --mode aborted --container "$culprit" || issue_open_failed=true
-            done < <(echo "$split" | jq -r '.aborted | to_entries[] | [.key, (.value | join(" "))] | @tsv' 2>/dev/null || true)
+              ./scripts/open-dep-failure-issue.sh --mode failure --container "$c" || issue_open_failed=true
+            done < <(echo "$ftr" | jq -r '.[]' 2>/dev/null || true)
 
             # Close the per-container issue for each recovered container (prior − new_failed).
             # Close is best-effort: a failure here does not affect issue_mode routing.
@@ -4058,7 +4045,7 @@ jobs:
           echo "failed_this_run=${ftr_safe}" >> "$GITHUB_OUTPUT"
 
   summary:
-    needs: [detect-containers, build-extensions, merge-extension-manifests, build-and-push, create-manifest, sync-registries, publish-coverage-checkpoint, bake-build-amd64, bake-build-arm64, bake-merge, bake-attest, e2e-gate]
+    needs: [detect-containers, plan-extension-legs, build-extensions, merge-extension-manifests, select-builds, build-and-push, create-manifest, sync-registries, publish-coverage-checkpoint, bake-plan, bake-build-amd64, bake-build-arm64, test-images-amd64, test-images-arm64, bake-merge, bake-attest, e2e-gate]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -4088,8 +4075,9 @@ jobs:
           # ---------------------------------------------------------------
           # Step A — compute both machine signals up front, branch-free.
           #
-          # build-and-push is SKIPPED (not failed) when build-extensions or
-          # merge-extension-manifests fail, so we must check all three jobs.
+          # After a failed extension job, the images of its containers are left out
+          # of the builds and the other jobs can all be green, so the three
+          # extension jobs are checked.
           # create-manifest is included: it publishes the multi-arch manifest
           # and has no job-level continue-on-error; its failure means the
           # image was not fully published.
@@ -4106,11 +4094,14 @@ jobs:
           # ---------------------------------------------------------------
           detect_result="${{ needs.detect-containers.result }}"
           bap_result="${{ needs.build-and-push.result }}"
+          pel_result="${{ needs.plan-extension-legs.result }}"
           bex_result="${{ needs.build-extensions.result }}"
           mem_result="${{ needs.merge-extension-manifests.result }}"
           cm_result="${{ needs.create-manifest.result }}"
           bake_amd64_result="${{ needs.bake-build-amd64.result }}"
           bake_arm64_result="${{ needs.bake-build-arm64.result }}"
+          test_images_amd64_result="${{ needs.test-images-amd64.result }}"
+          test_images_arm64_result="${{ needs.test-images-arm64.result }}"
           bake_merge_result="${{ needs.bake-merge.result }}"
           e2egate_result="${{ needs.e2e-gate.result }}"
           dry_run_flag="${{ env.DRY_RUN }}"
@@ -4118,13 +4109,25 @@ jobs:
           # build_failed: any monitored pipeline job failed or cancelled.
           # Includes bake jobs so a bake-only master run surfaces failures correctly.
           build_failed=false
-          for _r in "$detect_result" "$bap_result" "$bex_result" "$mem_result" "$cm_result" \
-                    "$bake_amd64_result" "$bake_arm64_result" "$bake_merge_result" \
-                    "$e2egate_result"; do
+          for _r in "$detect_result" "$bap_result" "$pel_result" "$bex_result" "$mem_result" "$cm_result" \
+                    "$bake_amd64_result" "$bake_arm64_result" \
+                    "$test_images_amd64_result" "$test_images_arm64_result" \
+                    "$bake_merge_result" "$e2egate_result"; do
             if [ "$_r" = "failure" ] || [ "$_r" = "cancelled" ]; then
               build_failed=true
             fi
           done
+          # Without the lists the jobs that work on these images do not start: a skipped
+          # job is a failure here too.
+          if [ "${{ needs.select-builds.result }}" != "success" ]; then
+            build_failed=true
+          fi
+          # A bake plan that is not green leaves its builds skipped, which is no
+          # failure by itself: with bake images to build, it is one.
+          bake_incomplete="${{ inputs.rebuild != 'sync' && fromJson(needs.select-builds.outputs.bake_builds || '[]') != null && toJson(fromJson(needs.select-builds.outputs.bake_builds || '[]')) != '[]' && !(needs.bake-plan.result == 'success' && needs.bake-build-amd64.result == 'success' && needs.bake-build-arm64.result == 'success') && 'true' || 'false' }}"
+          if [ "$bake_incomplete" = "true" ]; then
+            build_failed=true
+          fi
 
           # container_count must be a non-negative integer; anything else is
           # indeterminate (detect failed and set no output).
@@ -4383,45 +4386,26 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ "$GITHUB_REF_NAME" = "master" ]; then
             # issue_mode is generic, uncovered, or '' → open the generic backstop.
             echo "issue_mode=${issue_mode:-''}: opening generic 'Auto Build Failed' backstop"
-            existing=$(gh issue list --repo "$GITHUB_REPOSITORY" \
-              --label "build-failure" --state open --limit 5 --json title,number \
-              | jq -r '.[] | select(.title | contains("Auto Build Failed")) | .number' | head -1)
-            run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            if [[ -n "$existing" ]]; then
-              echo "Adding comment to existing generic issue #$existing"
-              # shellcheck disable=SC2016  # \n in single-quoted printf format — interpreted by printf, not shell
-              comment_body="$(printf '## Another build failure detected\n\n**Run:** [%s](%s)\n**Trigger:** `%s`\n**Ref:** `%s`\n**Time:** %s' \
-                "$GITHUB_RUN_ID" "$run_url" "$GITHUB_EVENT_NAME" "$GITHUB_REF_NAME" \
-                "$(date -u +'%Y-%m-%d %H:%M UTC')")"
-              gh issue comment --repo "$GITHUB_REPOSITORY" "$existing" --body "$comment_body"
-            else
-              echo "Creating generic build failure issue"
-              # shellcheck disable=SC2016  # \n in single-quoted printf format — interpreted by printf, not shell
-              issue_body="$(printf '## Build Failure Alert\n\nOne or more container builds failed in the auto-build workflow.\n\n| Property | Value |\n|----------|-------|\n| **Run** | [%s](%s) |\n| **Trigger** | `%s` |\n| **Ref** | `%s` |\n| **Commit** | `%s` |\n\n## Next Steps\n\n1. Check the [workflow run](%s) for details\n2. Identify which container(s) failed\n3. Test locally: `./make build <container>`\n4. Fix and push to trigger rebuild\n\n---\n_Auto-generated by CI workflow_' \
-                "$GITHUB_RUN_ID" "$run_url" "$GITHUB_EVENT_NAME" "$GITHUB_REF_NAME" \
-                "$GITHUB_SHA" "$run_url")"
-              gh issue create --repo "$GITHUB_REPOSITORY" \
-                --title "Auto Build Failed - $(date -u +%Y-%m-%d)" \
-                --label "build-failure,automation" \
-                --body "$issue_body"
-            fi
+            ./scripts/open-dep-failure-issue.sh --mode generic
           else
             echo "Skipping generic issue: pull_request event or non-master ref (event=$GITHUB_EVENT_NAME ref=$GITHUB_REF_NAME)"
           fi
 
       - name: Close generic build-failure issue on recovery
         # Closes the generic "Auto Build Failed" issue (labels build-failure,automation,
-        # title "Auto Build Failed") when a real build succeeds on master.
+        # title "Auto Build Failed", with or without a date) when a real build succeeds on master.
         # This ONLY ever matches the generic title issue — it cannot close per-container
-        # dep:<c> issues (different labels/title).  Therefore it is safe to run on ANY
-        # all-green master run: if a checkpoint-covered run had an open generic issue
-        # (opened by a prior dispatch/detect-fail run), this step cleans it up correctly.
+        # dep:<c> issues (different labels/title).  Therefore any all-green master run
+        # closes it, except one that a newer run has overtaken (issue_mode=deferred):
+        # the issue may be about the newer run. The checkpoint of the run decides that,
+        # and a re-run of this job alone keeps its decision.
         # continue-on-error: closing a stale issue is non-critical.
         continue-on-error: true
         if: >-
           github.event_name != 'pull_request' &&
           github.ref_name == 'master' &&
-          steps.summary.outputs.build_succeeded == 'true'
+          steps.summary.outputs.build_succeeded == 'true' &&
+          needs.publish-coverage-checkpoint.outputs.issue_mode != 'deferred'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -4596,7 +4580,7 @@ jobs:
           fi
           case "$BUILD_FAILED" in
             false) echo "build-gate PASS (no failed or cancelled build job)" ;;
-            true)  echo "build-gate FAIL: a build, bake or e2e job failed or was cancelled"; exit 1 ;;
+            true)  echo "build-gate FAIL: the summary reports a run that failed or is incomplete; read it"; exit 1 ;;
             *)     echo "build-gate FAIL (build_failed='$BUILD_FAILED')"; exit 1 ;;
           esac
 
@@ -4621,8 +4605,7 @@ jobs:
     concurrency:
       group: build-lineage-cache
       cancel-in-progress: false
-    # Headroom above the 25-min SBOM step budget so the save steps always run.
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -4648,9 +4631,19 @@ jobs:
       - name: Download current build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
         with:
-          pattern: build-lineage-*
+          pattern: 'build-lineage-!(bake-*)'
           path: .build-lineage-artifacts/
           merge-multiple: false
+
+      # The merge step below applies the publication checks to this directory. An
+      # artifact that is the only match of its pattern is extracted without a
+      # directory of its own name, so the path is set here.
+      - name: Download current bake build records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          pattern: build-lineage-bake-*
+          path: .build-lineage-artifacts/build-lineage-bake-amd64/
+          merge-multiple: true
 
       - name: Download bake merge receipts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
@@ -4773,108 +4766,14 @@ jobs:
             echo "has_files=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Enrich lineage with multi-arch manifest data
-        if: steps.merge.outputs.has_files == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: |
-          chmod +x scripts/enrich-lineage.sh
-          ./scripts/enrich-lineage.sh --owner "${{ github.repository_owner }}"
-
-      - name: Download SBOM artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
-        with:
-          pattern: sbom-*
-          path: .build-lineage-sbom-artifacts/
-          merge-multiple: false
-        continue-on-error: true
-
-      - name: Download bake SBOM artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
-        with:
-          pattern: bake-sboms-*
-          path: .build-lineage-sbom-artifacts/
-          merge-multiple: false
-        continue-on-error: true
-
-      - name: Process SBOMs (compare + history)
-        id: process-sboms
-        # Bounded on its own so a slow pass can never consume the whole job
-        # budget: on overrun this step is stopped, the steps below (derived
-        # upload, lineage cache save) still run, and any SBOM not processed keeps
-        # its previous cached copy, so the next build compares against it and
-        # catches up. Without this bound a full-rebuild burst (several base-digest
-        # rebases merged together) hit the job timeout and the cache save was lost.
-        timeout-minutes: 25
-        continue-on-error: true
-        run: |
-          source helpers/sbom-utils.sh
-          source helpers/dependency-freshness.sh
-
-          if [[ ! -d ".build-lineage-sbom-artifacts" ]]; then
-            echo "No SBOM artifacts found — skipping processing"
-            echo "sbom_count=0" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Each SBOM is independent (own cache/changelog/history files) and the
-          # freshness enrichment is network-bound, so process them in parallel.
-          # SBOMs of one Alpine release/arch share the same APKINDEX downloads:
-          # keep them in a run-wide cache so each index is fetched once, not once
-          # per SBOM.
-          sbom_failed_dir=$(mktemp -d)
-          export SBOM_FAILED_DIR="$sbom_failed_dir"
-          DEPENDENCY_FRESHNESS_DOWNLOAD_CACHE_DIR=$(mktemp -d)
-          export DEPENDENCY_FRESHNESS_DOWNLOAD_CACHE_DIR
-          sbom_count=$(find .build-lineage-sbom-artifacts -name '*.sbom.json' | wc -l)
-          echo "sbom_count=$sbom_count" >> "$GITHUB_OUTPUT"
-          find .build-lineage-sbom-artifacts -name '*.sbom.json' -print0 \
-            | xargs -0 -r -n1 -P 6 scripts/process-sbom.sh
-          sbom_failed=$(find "$sbom_failed_dir" -type f | wc -l)
-
-          echo "::notice::Processed $sbom_count SBOM(s); $sbom_failed processing error(s)"
-
-      - name: Report SBOM processing overrun
-        if: steps.process-sboms.outcome == 'failure' || steps.process-sboms.outcome == 'cancelled'
-        run: |
-          echo "::warning::SBOM processing did not finish within its time budget; unprocessed SBOMs keep their previous cached copy and are re-compared on the next build. Lineage cache is still saved."
-
-      - name: Upload derived lineage files (changelog + history)
-        id: upload_derived_lineage
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: lineage-derived-${{ github.run_id }}
-          path: |
-            .build-lineage/*.changelog.json
-            .build-lineage/*.history.json
-          if-no-files-found: ignore
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
-
-      - name: Upload derived lineage files (changelog + history) (retry on transient failure)
-        if: always() && steps.upload_derived_lineage.outcome == 'failure'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
-        with:
-          name: lineage-derived-${{ github.run_id }}
-          path: |
-            .build-lineage/*.changelog.json
-            .build-lineage/*.history.json
-          if-no-files-found: ignore
-          include-hidden-files: true
-          retention-days: 1
-          overwrite: true
+      # Package data that an older version of this job kept beside the records.
+      - name: Remove unused package data
+        run: find .build-lineage -type f \( -name '*.sbom.json' -o -name '*.changelog.json' -o -name '*.history.json' \) -delete
 
       - name: Log lineage cache diagnostic summary
         run: |
-          lineage_count=$(find .build-lineage -name '*.json' -not -name '*.sbom.json' -not -name '*.history.json' -not -name '*.changelog.json' 2>/dev/null | wc -l)
-          sbom_count=$(find .build-lineage -name '*.sbom.json' 2>/dev/null | wc -l)
-          changelog_count=$(find .build-lineage -name '*.changelog.json' 2>/dev/null | wc -l)
-          history_count=$(find .build-lineage -name '*.history.json' 2>/dev/null | wc -l)
-          echo "::notice::Lineage cache contents — lineage: $lineage_count, SBOMs: $sbom_count, changelogs: $changelog_count, histories: $history_count"
+          lineage_count=$(find .build-lineage -name '*.json' 2>/dev/null | wc -l)
+          echo "::notice::Lineage cache contents: $lineage_count record(s)"
 
       - name: Save consolidated lineage cache
         if: always() && steps.merge.outputs.has_files == 'true'

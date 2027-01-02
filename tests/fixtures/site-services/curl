@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Stands in for GHCR and for the online site. Every request is logged.
+#   $SERVICES/tags/<container>/<tag>   digests that the tag names, one per read;
+#                                      the last line answers every later read
+#   $SERVICES/objects/<hex>            a manifest, a configuration or a record
+#   $SERVICES/history                  the image history online; absent is a 404
+#   $SERVICES/APKINDEX.tar.gz          the index of every Alpine repository
+#   $SERVICES/refused/<container>      GHCR refuses the repository; with "unknown"
+#                                      inside, it gives a token and then a 404
+#   $SERVICES/broken/<name>            what goes wrong for a tag, a digest or the
+#                                      history: silent, silent-once, truncated or absent
+output=/dev/null headers=/dev/null url="" format=""
+while (( $# )); do
+    case "$1" in
+        -o) output="$2"; shift ;;
+        -D) headers="$2"; shift ;;
+        -w) format="$2"; shift ;;
+        -H | -u | --proto | --max-redirs | --max-filesize | --connect-timeout | --max-time) shift ;;
+        https://*) url="$1" ;;
+        -*L* | -*f*) ;;
+    esac
+    shift
+done
+echo "$url" >> "$SERVICES/requests"
+
+answer() { # <code> <file> [digest]
+    [[ "$output" == /dev/null ]] && cat "$2" || cat "$2" > "$output"
+    printf 'HTTP/2 %s\r\n%s\r\n' "$1" "${3:+docker-content-digest: sha256:$3}" > "$headers"
+    [[ "$format" != *http_code* ]] || printf '%s' "$1"
+    # -f is given for the objects read by digest.
+    [[ "$1" == 200 || -n "$format" ]] || exit 22
+    exit 0
+}
+refuse() { # <code> <error code>
+    printf '{"errors":[{"code":"%s"}]}' "$2" > "$SERVICES/error.$$"
+    answer "$1" "$SERVICES/error.$$"
+}
+misbehave() { # <name> <file> <digest>
+    case "$(cat "$SERVICES/broken/$1" 2>/dev/null)" in
+        silent) exit 28 ;;
+        silent-once) rm "$SERVICES/broken/$1"; exit 28 ;;
+        truncated)
+            head -c 40 "$2" > "$SERVICES/cut.$$"
+            answer 200 "$SERVICES/cut.$$" "$3"
+            ;;
+        absent) refuse 404 BLOB_UNKNOWN ;;
+    esac
+}
+
+case "$url" in
+    https://ghcr.io/token*)
+        name="${url#*repository:oorabona/}"
+        [[ ! -e "$SERVICES/refused/${name%%:*}" || "$(cat "$SERVICES/refused/${name%%:*}")" == unknown ]] || refuse 403 DENIED
+        printf '{"token":"pull-token"}' > "$SERVICES/token.$$"
+        answer 200 "$SERVICES/token.$$"
+        ;;
+    https://ghcr.io/v2/oorabona/*/tags/list*)
+        name="${url#https://ghcr.io/v2/oorabona/}"
+        [[ ! -e "$SERVICES/refused/${name%%/*}" ]] || refuse 404 NAME_UNKNOWN
+        ;;
+    https://ghcr.io/v2/oorabona/*/sha256:*)
+        hex="${url##*sha256:}"
+        misbehave "$hex" "$SERVICES/objects/$hex" "$hex"
+        [[ -f "$SERVICES/objects/$hex" ]] || refuse 404 BLOB_UNKNOWN
+        answer 200 "$SERVICES/objects/$hex" "$hex"
+        ;;
+    https://ghcr.io/v2/oorabona/*/manifests/*)
+        name="${url#https://ghcr.io/v2/oorabona/}"
+        tag="${name##*/}" name="${name%%/*}"
+        list="$SERVICES/tags/$name/$tag"
+        [[ -f "$list" ]] || { [[ "$(cat "$SERVICES/broken/$tag" 2>/dev/null)" == silent ]] && exit 28; refuse 404 MANIFEST_UNKNOWN; }
+        hex=$(head -n 1 "$list")
+        misbehave "$tag" "$SERVICES/objects/$hex" "$hex"
+        [[ "$(wc -l < "$list")" -le 1 ]] || sed -i 1d "$list"
+        answer 200 "$SERVICES/objects/$hex" "$hex"
+        ;;
+    https://oorabona.github.io/docker-containers/image-history.json*)
+        [[ "$(cat "$SERVICES/broken/history" 2>/dev/null)" != silent ]] || exit 28
+        [[ -f "$SERVICES/history" ]] || { echo '<html>404</html>' > "$SERVICES/page.$$"; answer 404 "$SERVICES/page.$$"; }
+        answer 200 "$SERVICES/history"
+        ;;
+    https://dl-cdn.alpinelinux.org/*)
+        [[ -f "$SERVICES/APKINDEX.tar.gz" ]] || exit 28
+        answer 200 "$SERVICES/APKINDEX.tar.gz"
+        ;;
+    https://hub.docker.com/*)
+        printf '{}' > "$SERVICES/hub.$$"
+        answer 200 "$SERVICES/hub.$$"
+        ;;
+esac
+exit 22

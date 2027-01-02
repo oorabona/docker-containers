@@ -6,7 +6,7 @@ nav_active: about
 description: docker-containers is maintained by Olivier Orabona — context, project goals, and how to reach the maintainer.
 ---
 
-`docker-containers` is a personal infrastructure project that publishes a fleet of 13 custom Docker container images to GitHub Container Registry (GHCR) and Docker Hub. Each image is built with automated upstream version monitoring, signed SBOM attestation via Sigstore, an advisory Trivy CVE scan, and — uncommon for a personal catalog — **published as a multi-architecture manifest (amd64 + arm64) wherever the upstream supports it**.
+`docker-containers` is a personal infrastructure project that publishes a fleet of 13 custom Docker container images to GitHub Container Registry (GHCR) and Docker Hub. Each image is built with automated upstream version monitoring, an SBOM signed via Sigstore when the signature succeeds, an advisory Trivy CVE scan, and — uncommon for a personal catalog — **published as a multi-architecture manifest (amd64 + arm64) wherever the upstream supports it**.
 
 ## Maintainer
 
@@ -18,19 +18,19 @@ Docker Official Images cover the upstream-published software, but they do not al
 
 Each image is treated as a verifiable artifact. The detail page for any container surfaces:
 
-- The exact build commit and manifest digest
+- The manifest digest, and the build commit when the image declares it
 - A Sigstore attestation for the SPDX-format SBOM (when available)
 - An advisory Trivy CVE scan summary
 - A multi-architecture manifest list (amd64 + arm64) — see the variant page for per-arch digests
 
-The verification guide at [/verify-images/]({{ '/verify-images/' | relative_url }}) walks through reproducing those checks with `cosign`, `gh`, and `Trivy`.
+The verification guide at [/verify-images/]({{ '/verify-images/' | relative_url }}) walks through reproducing those checks with `gh`, `docker`, and `Trivy`.
 
 ## How this differs from Docker Official Images
 
 | Concern | Docker Official Images | docker-containers |
 |---|---|---|
 | Upstream tracking | Manual, irregular | Automated daily upstream-monitor workflow with auto-PRs |
-| SBOM attestation | Not standard | SPDX JSON, Sigstore-signed, attached to each push |
+| SBOM attestation | Not standard | SPDX JSON, signed via Sigstore, kept by GitHub for the digest of the image (an image can have none) |
 | Trivy advisory | Not standard | Surfaced on every container detail page (advisory, not blocking) |
 | Multi-arch coverage | amd64-only on most personal forks | amd64 + arm64 on every image where the upstream and dependencies support it |
 | Multi-distro | Limited | Linux base + Alpine + Ubuntu + Rocky / Trixie variants where supported |

@@ -58,6 +58,50 @@ else
     th_fail "the WordPress core files are in place" "/var/www/html/wp-settings.php is absent"
 fi
 
+th_group "Volumes"
+
+# No -u: the check has to run as the image's own user, since root can write anywhere.
+# Docker copies the owner of the directory to a new volume, so the owner is checked too.
+check_writable() {
+    # shellcheck disable=SC2016  # expanded in the container
+    if docker exec "$2" sh -c 'uid=$(id -u) && [ "$uid" = 1000 ] &&
+        [ "$(stat -c %u "$1")" = 1000 ] && probe=$(mktemp "$1/.e2e.XXXXXX") && rm "$probe"' \
+        sh "/var/www/html/wp-content/$3" >/dev/null 2>&1; then
+        th_pass "$1"
+    else
+        th_fail "$1" "$3 is missing, or WordPress does not own it or cannot write to it"
+    fi
+}
+check_writable "WordPress can write to wp-content/uploads" "$CONTAINER_NAME" uploads
+check_writable "WordPress can write to wp-content/database" "$CONTAINER_NAME" database
+
+# Docker creates a new volume owned by root when the image does not hold the directory
+# it covers. Podman gives it to the container's user, so only Docker shows that defect.
+volumes_container=""
+trap '[ -z "$volumes_container" ] || docker rm -f -v "$volumes_container" >/dev/null' EXIT
+image=$(docker inspect --format '{{.Image}}' "$CONTAINER_NAME")
+volumes_container=$(docker run -d --label autoclean=true \
+    -v /var/www/html/wp-content/uploads -v /var/www/html/wp-content/database \
+    -e WP_DB_TYPE=sqlite -e WP_AUTO_INSTALL=true \
+    -e WP_ADMIN_PASSWORD=e2e-only -e WP_ADMIN_EMAIL=admin@example.com "$image")
+# The entrypoint starts PHP-FPM last, or exits when the installation fails.
+for ((i = 0; i < 60; i++)); do
+    # shellcheck disable=SC2016  # expanded in the container
+    docker exec "$volumes_container" sh -c \
+        'exe=$(readlink /proc/1/exe) && [ "${exe##*/}" = php-fpm ]' >/dev/null 2>&1 && break
+    [ "$(docker inspect --format '{{.State.Running}}' "$volumes_container")" = true ] || i=60
+    sleep 1
+done
+check_writable "WordPress can write to a new uploads volume" "$volumes_container" uploads
+if [ "$i" -lt 60 ] && docker exec "$volumes_container" sh -c \
+    'test -s wp-content/database/.ht.sqlite && wp core is-installed' >/dev/null 2>&1; then
+    th_pass "WordPress installs with SQLite on a new database volume"
+else
+    # On one line, so that nothing the container printed can start a line of the CI log
+    th_fail "WordPress installs with SQLite on a new database volume" \
+        "PHP-FPM did not start on an installed site: $(docker logs --tail 5 "$volumes_container" 2>&1 | tr '\r\n' '  ')"
+fi
+
 th_group "PHP-FPM"
 
 # docker-entrypoint.sh ends with `exec "$@"`, so PID 1 is the PHP-FPM master

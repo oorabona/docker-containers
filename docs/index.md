@@ -86,8 +86,9 @@ The [Dashboard](/dashboard/) provides real-time information about:
 ### Adding New Containers
 1. Create directory with `Dockerfile`
 2. Add `version.sh` script for version detection
-3. Optional: Add `docker-compose.yml` for local testing
-4. Test with `./make build <container>`
+3. Add `config.yaml` with its `base_image`, `variants.yaml` with its versions, and an executable `test.sh`: CI publishes a Linux image only after this test passed on amd64 and arm64
+4. Optional: Add `docker-compose.yml` for local testing
+5. Test with `./make build <container>`
 
 ### Version Script Patterns
 ```bash

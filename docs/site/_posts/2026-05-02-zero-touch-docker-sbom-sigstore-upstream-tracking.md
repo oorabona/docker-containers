@@ -1,7 +1,7 @@
 ---
 layout: post
 title: "Zero-Touch Docker Image Maintenance: SBOMs, Sigstore, and Automated Upstream Tracking for 13 Containers"
-description: "How we keep 13 container images in sync with upstream releases, signed with Sigstore, and shipped with SPDX SBOMs — without anyone manually running docker build."
+description: "How we keep 13 container images in sync with upstream releases, with SPDX SBOMs signed via Sigstore — without anyone manually running docker build."
 date: 2026-05-02 10:00:00 +0000
 dateModified: 2026-06-11
 tags: [docker, supply-chain-security, sbom, sigstore, github-actions, ci-cd]
@@ -9,7 +9,7 @@ tags: [docker, supply-chain-security, sbom, sigstore, github-actions, ci-cd]
 
 Every container image you publish is a debt: CVEs accumulate, upstream releases pile up, base images drift, and eventually someone asks "why is this still on PHP 7.4?". If you maintain more than 2 or 3 images, the debt compounds faster than you service it.
 
-This post is about how we keep **13 Docker images** fresh without anyone running `docker build` by hand — and why every artifact ships with an SBOM and a Sigstore attestation.
+This post is about how we keep **13 Docker images** fresh without anyone running `docker build` by hand — and why the pipeline makes an SBOM and a Sigstore attestation for the images it pushes.
 
 ## The fleet
 
@@ -31,7 +31,7 @@ Pulls on Docker Hub (last check, 2026-05-02 — numbers will drift):
 | [jekyll](/docker-containers/container/jekyll/) | 814 | Jekyll with pre-pinned gems for reproducible builds |
 | [vector](/docker-containers/container/vector/) | 597 | 52 MB vendor-free observability pipeline |
 
-Built daily, delivered to GHCR and Docker Hub, multi-arch (amd64 + arm64 for Linux, ltsc2022 for Windows), each one signed.
+Built daily, delivered to GHCR and Docker Hub, multi-arch (amd64 + arm64 for Linux, ltsc2022 for Windows).
 
 ## The problem we set out to solve
 
@@ -115,21 +115,13 @@ The bot doesn't merge anything until auto-build.yaml passes — no "green becaus
 
 ## Supply-chain assurance
 
-Every image push generates:
+After it pushes an image, the pipeline runs these steps. They are advisory: when one fails, the image is published without its result.
 
-- **SPDX 2.3 SBOM** via [syft](https://github.com/anchore/syft) — every package, every binary, every license.
+- **SPDX 2.3 SBOM** via [syft](https://github.com/anchore/syft) — the packages that syft finds, with their versions.
 - **Sigstore attestation** via `actions/attest-sbom` — cryptographic binding of SBOM to image digest, verifiable without our keys.
 - **Trivy scan** — CVE scan runs in advisory mode (doesn't block) with 15-minute timeout (the full Terraform flavor with 4 cloud SDKs takes a while).
 
-Verify anything we publish:
-
-```bash
-gh attestation verify \
-  oci://ghcr.io/oorabona/postgres:18-alpine-vector \
-  --repo oorabona/docker-containers
-```
-
-The response tells you: who built it, when, with which source commit, and that the SBOM matches the image bytes byte-for-byte.
+The [verification guide]({{ '/verify-images/' | relative_url }}) explains where the page of an image gives the command that checks its signature.
 
 ## Why all these images exist
 
@@ -176,6 +168,6 @@ Our full `.github/workflows/` is MIT-licensed. [Read, copy, adapt](https://githu
 
 ## TL;DR
 
-13 containers, ~160 000 pulls/month, zero manual release step. Every image signed, every version tracked, every CVE scanned. Not because we're disciplined — because we automated the discipline away.
+13 containers, ~160 000 pulls/month, zero manual release step. SBOMs signed, versions tracked, CVEs scanned. Not because we're disciplined — because we automated the discipline away.
 
 [⭐ Star on GitHub](https://github.com/oorabona/docker-containers) if this is the kind of pipeline you'd steal.

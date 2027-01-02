@@ -3,6 +3,7 @@
 # Unit tests for scripts/open-dep-failure-issue.sh
 
 load "../test_helper"
+load "../gh_issues"
 
 # ---------------------------------------------------------------------------
 # Setup / teardown
@@ -805,119 +806,6 @@ GHEOF
 }
 
 # ---------------------------------------------------------------------------
-# recovery mode: --mode recovery
-# ---------------------------------------------------------------------------
-
-@test "recovery: open 'Auto Build Failed' issue found → gh issue close called" {
-    mkdir -p "$TEST_TEMP_DIR/bin"
-    # Track calls via a log file so we can assert what was called
-    local call_log="$TEST_TEMP_DIR/gh_calls.log"
-    cat > "$TEST_TEMP_DIR/bin/gh" << GHEOF
-#!/bin/bash
-echo "\$*" >> "$call_log"
-case "\$*" in
-    *"issue list"*)
-        echo '[{"number":42,"title":"Auto Build Failed - 2026-06-01"}]'
-        ;;
-    *"issue comment"*)
-        echo "comment posted" >&2
-        ;;
-    *"issue close"*)
-        echo "issue closed" >&2
-        ;;
-    *)
-        echo "unexpected gh args: \$*" >&2
-        exit 1
-        ;;
-esac
-GHEOF
-    chmod +x "$TEST_TEMP_DIR/bin/gh"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    export call_log
-    export DRY_RUN="false"
-
-    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
-    [ "$status" -eq 0 ]
-
-    # gh issue close must have been called with the issue number
-    grep -q "issue close" "$call_log"
-    grep -q "42" "$call_log"
-    # gh issue comment must have been called first (recovery comment)
-    grep -q "issue comment" "$call_log"
-}
-
-@test "recovery: no open issue → exit 0, gh issue close NOT called" {
-    mkdir -p "$TEST_TEMP_DIR/bin"
-    local call_log="$TEST_TEMP_DIR/gh_calls.log"
-    cat > "$TEST_TEMP_DIR/bin/gh" << GHEOF
-#!/bin/bash
-echo "\$*" >> "$call_log"
-case "\$*" in
-    *"issue list"*)
-        echo "[]"
-        ;;
-    *"issue close"*)
-        echo "ERROR: close should not be called when no issue open" >&2
-        exit 99
-        ;;
-    *)
-        echo "unexpected gh args: \$*" >&2
-        exit 1
-        ;;
-esac
-GHEOF
-    chmod +x "$TEST_TEMP_DIR/bin/gh"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    export call_log
-    export DRY_RUN="false"
-
-    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
-    [ "$status" -eq 0 ]
-
-    # gh issue close must NOT have been called
-    if [ -f "$call_log" ]; then
-        run grep "issue close" "$call_log"
-        [ "$status" -ne 0 ]
-    fi
-}
-
-@test "recovery: non-matching title ('Build Warning') → not closed" {
-    mkdir -p "$TEST_TEMP_DIR/bin"
-    local call_log="$TEST_TEMP_DIR/gh_calls.log"
-    cat > "$TEST_TEMP_DIR/bin/gh" << GHEOF
-#!/bin/bash
-echo "\$*" >> "$call_log"
-case "\$*" in
-    *"issue list"*)
-        # Title does NOT contain "Auto Build Failed"
-        echo '[{"number":7,"title":"Build Warning - some other issue"}]'
-        ;;
-    *"issue close"*)
-        echo "ERROR: should not close a non-matching issue" >&2
-        exit 99
-        ;;
-    *)
-        echo "unexpected gh args: \$*" >&2
-        exit 1
-        ;;
-esac
-GHEOF
-    chmod +x "$TEST_TEMP_DIR/bin/gh"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    export call_log
-    export DRY_RUN="false"
-
-    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
-    [ "$status" -eq 0 ]
-
-    # gh issue close must NOT have been called (title didn't match)
-    if [ -f "$call_log" ]; then
-        run grep "issue close" "$call_log"
-        [ "$status" -ne 0 ]
-    fi
-}
-
-# ---------------------------------------------------------------------------
 # Dedup: mock gh issue list returns empty → "created"
 # ---------------------------------------------------------------------------
 
@@ -961,157 +849,155 @@ GHEOF
 }
 
 # ---------------------------------------------------------------------------
-# Finding 2: find_open_generic_build_failure_issue must require BOTH labels
+# The general "Auto Build Failed" issue: --mode generic opens or comments it, and
+# --mode recovery comments and closes it.
 # ---------------------------------------------------------------------------
 
-@test "recovery: issue with build-failure but WITHOUT automation label is NOT closed" {
-    # The mock returns an issue that only has the build-failure label
-    # (no automation label).  The query now requires --label automation so
-    # gh issue list returns [] (the mock below models the label-AND behaviour).
-    mkdir -p "$TEST_TEMP_DIR/bin"
-    local call_log="$TEST_TEMP_DIR/gh_calls.log"
-    cat > "$TEST_TEMP_DIR/bin/gh" << GHEOF
-#!/bin/bash
-echo "\$*" >> "$call_log"
-case "\$*" in
-    *"issue list"*)
-        # Simulates gh returning no results when automation label is required
-        # but absent on the candidate issue.
-        echo "[]"
-        ;;
-    *"issue close"*)
-        echo "ERROR: must not close an issue without automation label" >&2
-        exit 99
-        ;;
-    *)
-        echo "unexpected gh args: \$*" >&2
-        exit 1
-        ;;
-esac
-GHEOF
-    chmod +x "$TEST_TEMP_DIR/bin/gh"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    export call_log
-    export DRY_RUN="false"
-
-    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
-    [ "$status" -eq 0 ]
-
-    # Verify that gh issue list was called with the automation label
-    grep -q "\-\-label.*automation\|automation.*\-\-label" "$call_log"
-
-    # gh issue close must NOT have been called
-    if [ -f "$call_log" ]; then
-        run grep "issue close" "$call_log"
-        [ "$status" -ne 0 ]
-    fi
+# _general <issue, as number|title|labels[|state]>...: the issues of the repository,
+# open unless the state says otherwise.
+_general() {
+    setup_gh_issues "$TEST_TEMP_DIR/gh"
+    export DRY_RUN=false
+    printf '%s\n' "$@" | jq -Rnc '[inputs | select(. != "") | split("|")
+        | {number: (.[0] | tonumber), title: .[1], labels: (.[2] | split(",")), state: (.[3] // "open"), comments: []}]' > "$GH_STORE/issues.json"
 }
 
-# ---------------------------------------------------------------------------
-# Finding 3: recovery mode is best-effort — gh errors must not propagate
-# ---------------------------------------------------------------------------
-
-@test "recovery: gh issue comment failure → exit 0 (best-effort, non-critical)" {
-    mkdir -p "$TEST_TEMP_DIR/bin"
-    cat > "$TEST_TEMP_DIR/bin/gh" << GHEOF
-#!/bin/bash
-case "\$*" in
-    *"issue list"*)
-        echo '[{"number":55,"title":"Auto Build Failed - 2026-06-01"}]'
-        ;;
-    *"issue comment"*)
-        # Simulate a transient API failure
-        echo "gh: error: HTTP 503 Service Unavailable" >&2
-        exit 1
-        ;;
-    *"issue close"*)
-        echo "ERROR: close should not be called after comment failure" >&2
-        exit 99
-        ;;
-    *)
-        echo "unexpected gh args: \$*" >&2
-        exit 1
-        ;;
-esac
-GHEOF
-    chmod +x "$TEST_TEMP_DIR/bin/gh"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    export DRY_RUN="false"
-
-    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
-    # Must exit 0 regardless of gh failure — recovery is non-critical
-    [ "$status" -eq 0 ]
+# _container_issues <first number> <last number>: issues of containers, which carry
+# the two labels of the general issue.
+_container_issues() {
+    local number
+    for ((number = $1; number <= $2; number++)); do
+        echo "$number|Build failed for container $number|build-failure,automation,dep-attributed,dep:c$number"
+    done
 }
 
-@test "recovery: gh issue list failure → exit 0, not aborted by set -e (Finding 3)" {
-    # find_open_generic_build_failure_issue returns 1 when gh issue list fails.
-    # Under set -e the bare subshell assignment would abort before the best-effort
-    # warning path.  The fix (|| true) must keep recovery at exit 0.
-    mkdir -p "$TEST_TEMP_DIR/bin"
-    local call_log="$TEST_TEMP_DIR/gh_calls.log"
-    cat > "$TEST_TEMP_DIR/bin/gh" << GHEOF
-#!/bin/bash
-echo "\$*" >> "$call_log"
-case "\$*" in
-    *"issue list"*)
-        echo "gh: error: HTTP 503 Service Unavailable" >&2
-        exit 1
-        ;;
-    *"issue close"*)
-        echo "ERROR: close must not be called when list failed" >&2
-        exit 99
-        ;;
-    *)
-        echo "unexpected gh args: \$*" >&2
-        exit 1
-        ;;
-esac
-GHEOF
-    chmod +x "$TEST_TEMP_DIR/bin/gh"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    export call_log
-    export DRY_RUN="false"
+GENERAL='Auto Build Failed - 2026-06-01|build-failure,automation'
+
+@test "the general issue is opened when there is none, commented when there is one, then closed" {
+    _general
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+    [ "$status" -eq 0 ]
+    [ "$(issues 'map("\(.number) \(.title | sub("[0-9]{4}-[0-9]{2}-[0-9]{2}$"; "<date>")) \(.labels | join(",")) \(.state) \(.comments | length)") | join("\n")')" = \
+        "1 Auto Build Failed - <date> build-failure,automation open 0" ]
+    [[ "$(issues '.[0].body')" == "## The auto-build workflow did not end green"$'\n\n'"Some images may not be published."$'\n\n'"| Property | Value |"* ]]
+    [[ "$(issues '.[0].body')" == *"[123456789](https://github.com/oorabona/docker-containers/actions/runs/123456789)"* ]]
+
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+    [ "$status" -eq 0 ]
+    [ "$(issues 'map("\(.number) \(.state) \(.comments | length)") | join("\n")')" = "1 open 1" ]
+    [[ "$(issues '.[0].comments[0]')" == "## Another run that did not end green"$'\n\n'"**Run:**"* ]]
 
     run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
-    # Must exit 0 — set -e must not abort on find_open_generic_build_failure_issue
     [ "$status" -eq 0 ]
-
-    # gh issue close must NOT have been called
-    if [ -f "$call_log" ]; then
-        run grep "issue close" "$call_log"
-        [ "$status" -ne 0 ]
-    fi
+    [ "$(issues 'map("\(.number) \(.state) \(.comments | length)") | join("\n")')" = "1 closed 2" ]
+    [[ "$(issues '.[0].comments[1]')" == *"Build recovered"* ]]
 }
 
-@test "recovery: gh issue close failure → exit 0 (best-effort, non-critical)" {
-    mkdir -p "$TEST_TEMP_DIR/bin"
-    cat > "$TEST_TEMP_DIR/bin/gh" << GHEOF
-#!/bin/bash
-case "\$*" in
-    *"issue list"*)
-        echo '[{"number":55,"title":"Auto Build Failed - 2026-06-01"}]'
-        ;;
-    *"issue comment"*)
-        echo "comment posted" >&2
-        ;;
-    *"issue close"*)
-        # Simulate a transient API failure on close
-        echo "gh: error: HTTP 503 Service Unavailable" >&2
-        exit 1
-        ;;
-    *)
-        echo "unexpected gh args: \$*" >&2
-        exit 1
-        ;;
-esac
-GHEOF
-    chmod +x "$TEST_TEMP_DIR/bin/gh"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    export DRY_RUN="false"
-
-    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
-    # Must exit 0 regardless of gh failure — recovery is non-critical
+@test "the general issue is found behind more container issues than one answer gives" {
+    # Oldest of 251 issues: the last answer of GitHub, after two full pages.
+    _general "7|$GENERAL" $'\n'"$(_container_issues 8 257)"
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
     [ "$status" -eq 0 ]
+    [ "$(issues length)" -eq 251 ]
+    [ "$(issues 'map(select(.comments != []) | .number) | join(" ")')" = 7 ]
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+    [ "$status" -eq 0 ]
+    [ "$(issues 'map(select(.state == "closed" or .comments != []) | "\(.number) \(.state) \(.comments | length)") | join("\n")')" = '7 closed 2' ]
+}
+
+@test "with two general issues, the one commented is the one closed" {
+    # An older one is closed already.
+    _general "40|$GENERAL" "12|$GENERAL" "31|$GENERAL" "9|$GENERAL|closed"
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+    [ "$status" -eq 0 ]
+    [ "$(issues 'map(select(.comments != []) | .number) | join(" ")')" = 12 ]
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+    [ "$status" -eq 0 ]
+    [ "$(issues 'map("\(.number) \(.state) \(.comments | length)") | join("\n")')" = $'40 open 0\n12 closed 2\n31 open 0\n9 closed 0' ]
+}
+
+@test "a general issue without a date in its title is the same one" {
+    _general '5|Auto Build Failed|build-failure,automation'
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+    [ "$status" -eq 0 ]
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+    [ "$status" -eq 0 ]
+    [ "$(issues 'map("\(.number) \(.state) \(.comments | length)") | join("\n")')" = '5 closed 2' ]
+}
+
+@test "an issue with the title and only one of the two labels is left alone" {
+    _general '4|Auto Build Failed - 2026-06-01|automation' '5|Auto Build Failed - 2026-06-01|build-failure' '6|Build Warning|build-failure,automation'
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+    [ "$status" -eq 0 ]
+    [ "$(issue_writes)" -eq 0 ]
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+    [ "$status" -eq 0 ]
+    # A new one is opened, and the others stay as they were.
+    [ "$(issues 'map("\(.number) \(.state) \(.comments | length)") | join("\n")')" = $'4 open 0\n5 open 0\n6 open 0\n7 open 0' ]
+}
+
+@test "an older issue that only mentions the general one is left alone" {
+    local mention
+    for mention in 'Follow-up of Auto Build Failed - 2026-06-01' 'Auto Build Failed - 2026-06-01: the cause' \
+        'Auto Build Failed again'; do
+        _general "3|$mention|build-failure,automation"
+        # It does not stand for the general issue, which is opened, commented then closed.
+        bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+        bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+        bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+        [ "$(issues 'map("\(.number) \(.state) \(.comments | length)") | join("\n")')" = $'3 open 0\n4 closed 2' ]
+    done
+}
+
+@test "a search of the general issue that fails opens and closes nothing, and says so" {
+    local failure
+    # No answer at all, then an answer that stops after its first page, without a general
+    # issue on that page or with one. An older one is on the next page.
+    for failure in none cut found; do
+        _general $'\n'"$(_container_issues 8 120)" "7|$GENERAL"
+        [[ "$failure" != found ]] || _general "121|$GENERAL" $'\n'"$(_container_issues 8 120)" "7|$GENERAL"
+        : > "$GH_STORE/fails"
+        echo 1 > "$GH_STORE/cut"
+        [[ "$failure" != none ]] || echo '^api ' > "$GH_STORE/fails"
+        run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+        [ "$status" -eq 3 ]
+        [[ "$output" == *"::error::The build failure has no general issue: whether one is open could not be read."* ]]
+        run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+        # A green run stays green.
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"::warning::close_build_failure_on_recovery: the search failed, no issue is closed"* ]]
+        [ "$(issue_writes)" -eq 0 ]
+    done
+}
+
+@test "a general issue that cannot be written is an error when it is opened, and a warning when it is closed" {
+    _general
+    echo '^issue create' > "$GH_STORE/fails"
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+    [ "$status" -eq 3 ]
+
+    _general "55|$GENERAL"
+    echo '^issue comment' > "$GH_STORE/fails"
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode generic
+    [ "$status" -eq 3 ]
+    [ "$(issues length)" -eq 1 ]
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gh issue comment failed"* ]]
+    # It is not closed without the comment that says why.
+    [ "$(issues '.[0].state')" = open ]
+
+    echo '^issue close' > "$GH_STORE/fails"
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"gh issue close failed"* ]]
+}
+
+@test "a green run without an open general issue closes nothing" {
+    _general "$(_container_issues 8 9)"
+    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
+    [ "$status" -eq 0 ]
+    [ "$(issue_writes)" -eq 0 ]
 }
 
 # ---------------------------------------------------------------------------
@@ -1456,41 +1342,6 @@ GHEOF
 
     run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh"
     [ "$status" -eq 1 ]
-}
-
-@test "Proof D: without --container, --mode recovery uses global title-based close (unscoped, unchanged)" {
-    mkdir -p "$TEST_TEMP_DIR/bin"
-    local call_log="$TEST_TEMP_DIR/gh_calls.log"
-    cat > "$TEST_TEMP_DIR/bin/gh" << GHEOF
-#!/bin/bash
-echo "\$*" >> "$call_log"
-case "\$*" in
-    *"issue list"*)
-        echo '[{"number":42,"title":"Auto Build Failed - 2026-06-01"}]'
-        ;;
-    *"issue comment"*)
-        echo "comment posted" >&2
-        ;;
-    *"issue close"*)
-        echo "closed" >&2
-        ;;
-    *)
-        echo "unexpected gh args: \$*" >&2
-        exit 1
-        ;;
-esac
-GHEOF
-    chmod +x "$TEST_TEMP_DIR/bin/gh"
-    export PATH="$TEST_TEMP_DIR/bin:$PATH"
-    export call_log
-    export DRY_RUN="false"
-
-    run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery
-    [ "$status" -eq 0 ]
-
-    # Must have closed issue #42 via global title-based search (unscoped recovery unchanged)
-    grep -q "issue close" "$call_log"
-    grep -q "42" "$call_log"
 }
 
 # ---------------------------------------------------------------------------
@@ -2008,99 +1859,4 @@ GHEOF
     # obligation, so fail-open is correct there.  This test confirms the asymmetry.
     run bash "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode recovery --container "Bad.Name"
     [ "$status" -eq 0 ]
-}
-
-# ---------------------------------------------------------------------------
-# FAILURE_CAUSE_NOTE — root cause shown in the issue body
-#
-# Mutation guards:
-#   dropping the section would bring back "failure detail not provided" for
-#         containers a bake aborted
-#   not sanitising the note would let a build-result artifact inject markdown
-# ---------------------------------------------------------------------------
-
-@test "build_issue_body: FAILURE_CAUSE_NOTE adds a Likely cause section" {
-    export FAILURE_CAUSE_NOTE="No image digest was recorded for this container: the multi-target bake was aborted because openvpn failed (bake target(s): openvpn_v2_7_8_alpine)."
-    # shellcheck disable=SC1090
-    source "$SCRIPTS_DIR/open-dep-failure-issue.sh"
-    run build_issue_body vector "| vector | ? | 0.59.0 |" ""
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"## Likely cause"* ]]
-    [[ "$output" == *"aborted because openvpn failed"* ]]
-}
-
-@test "build_issue_body: without a note the body is unchanged (no Likely cause section)" {
-    unset FAILURE_CAUSE_NOTE
-    # shellcheck disable=SC1090
-    source "$SCRIPTS_DIR/open-dep-failure-issue.sh"
-    run build_issue_body vector "| vector | ? | 0.59.0 |" ""
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"(failure detail not provided)"* ]]
-    [[ "$output" != *"Likely cause"* ]]
-}
-
-@test "build_issue_body: FAILURE_CAUSE_NOTE cannot inject links, mentions, fences or newlines" {
-    export FAILURE_CAUSE_NOTE=$'boom [click](http://evil.example) www.evil.example @maintainer <b>x</b> `code`\n## Injected heading\n```'
-    # shellcheck disable=SC1090
-    source "$SCRIPTS_DIR/open-dep-failure-issue.sh"
-    [[ "$FAILURE_CAUSE_NOTE" != *$'\n'* ]]
-    run build_issue_body vector "| vector | ? | 0.59.0 |" ""
-    [[ "$output" != *"[click]"* && "$output" != *"://evil.example"* ]]
-    [[ "$output" != *"www.evil"* ]]
-    [[ "$output" != *"@maintainer"* ]]
-    [[ "$output" != *"<b>"* ]]
-    [[ "$output" != *'`code`'* ]]
-    [[ "$output" != *"## Injected heading"* ]]
-}
-
-# ---------------------------------------------------------------------------
-# --mode aborted: one comment on the culprit's issue listing aborted siblings (#2057)
-#
-# Mutation guards:
-#   creating an issue when none exists would recreate the N-issues problem
-#   returning 0 when there is no culprit issue would leave siblings unmentioned
-#         with no generic backstop (rc!=0 downgrades issue_mode to generic)
-#   not validating sibling names would let an artifact inject into the comment
-# ---------------------------------------------------------------------------
-
-_gh_log() { echo "$TEST_TEMP_DIR/gh.log"; }
-
-@test "mode aborted: comments on the culprit's open issue and lists every sibling" {
-    export DRY_RUN=false
-    mock_command "gh" "echo \"\$*\" >> $(_gh_log)
-case \"\$2\" in list) echo 2048;; esac"
-    ABORTED_SIBLINGS="ansible github-runner vector" run "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode aborted --container openvpn
-    [ "$status" -eq 0 ]
-    grep -q -- "issue list.*--label dep:openvpn" "$(_gh_log)"
-    grep -q -- "issue comment --repo oorabona/docker-containers 2048 --body" "$(_gh_log)"
-    grep -q '`ansible`' "$(_gh_log)"
-    grep -q '`github-runner`' "$(_gh_log)"
-    grep -q '`vector`' "$(_gh_log)"
-    ! grep -q -- "issue create" "$(_gh_log)"
-}
-
-@test "mode aborted: no open culprit issue -> rc 3 and nothing is created" {
-    export DRY_RUN=false
-    mock_command "gh" "echo \"\$*\" >> $(_gh_log)
-exit 0"
-    ABORTED_SIBLINGS="vector" run "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode aborted --container openvpn
-    [ "$status" -eq 3 ]
-    ! grep -q -- "issue create\|issue comment" "$(_gh_log)"
-}
-
-@test "mode aborted: a failing comment -> rc 3" {
-    export DRY_RUN=false
-    mock_command "gh" 'case "$2" in list) echo 2048;; comment) exit 1;; esac'
-    ABORTED_SIBLINGS="vector" run "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode aborted --container openvpn
-    [ "$status" -eq 3 ]
-}
-
-@test "mode aborted: invalid culprit or sibling name -> rc 3, no gh call" {
-    export DRY_RUN=false
-    mock_command "gh" "echo \"\$*\" >> $(_gh_log)"
-    ABORTED_SIBLINGS="vector" run "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode aborted --container 'bad;name'
-    [ "$status" -eq 3 ]
-    ABORTED_SIBLINGS='vector $(id)' run "$SCRIPTS_DIR/open-dep-failure-issue.sh" --mode aborted --container openvpn
-    [ "$status" -eq 3 ]
-    [ ! -s "$(_gh_log)" ]
 }

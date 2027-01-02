@@ -1,15 +1,53 @@
 - name: fixture-dashboard-invalid-security-evidence
   current_version: bogus-dashboard-alpine
-  current_version_confirmed: false
+  github_username: oorabona
+  current_version_confirmed: true
+  ghcr_image: ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence:bogus-dashboard-alpine
+  shown_variant_tag: bogus-dashboard-alpine
+  verify_command: gh attestation verify oci://ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3
+  attestation_id: "42"
+  attestation_url: https://github.com/oorabona/docker-containers/attestations/42
+  multi_arch_platforms: [amd64]
+  trivy_summary:
+    display_source: bogus
+    as_of: "2026-09-10"
+    counts:
+      critical: 9
+      high: 8
+      medium: 7
+      low: 6
+      info: 5
   has_variants: true
   pull_count_formatted: "328.7K"
   ghcr_downloads_formatted: "434.3K"
+  size_amd64: 4.0MB
   versions:
     - tag: bogus-dashboard
       base_tag: bogus-dashboard
       variants:
+        - name: absent
+          tag: bogus-dashboard-absent
+          published: false
+          trivy_summary:
+            display_source: unavailable
+        - name: full
+          tag: bogus-dashboard-full
+          published: true
+          size_amd64: 2.0MB
+          size_arm64: 1.5MB
+          attestation_id: "41"
+          attestation_url: https://github.com/oorabona/docker-containers/attestations/41
+          multi_arch_platforms: [amd64, arm64]
+          trivy_summary:
+            display_source: unavailable
         - name: alpine
           tag: bogus-dashboard-alpine
+          published: true
+          size_amd64: 4.0MB
+          verify_command: gh attestation verify oci://ghcr.io/oorabona/fixture-dashboard-invalid-security-evidence@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc --repo oorabona/docker-containers --predicate-type https://spdx.dev/Document/v2.3
+          attestation_id: "42"
+          attestation_url: https://github.com/oorabona/docker-containers/attestations/42
+          multi_arch_platforms: [amd64]
           trivy_summary:
             display_source: bogus
             as_of: "2026-09-10"
@@ -26,3 +64,32 @@
       variants:
         - name: base
           tag: newer-major-alpine
+
+# The current version is not published; older images are, a Windows one among them.
+- name: fixture-dashboard-unpublished
+  current_version: "10.0"
+  latest_version: "10.0"
+  github_username: oorabona
+  current_version_confirmed: false
+  ghcr_image: ""
+  has_variants: true
+  variants:
+    - name: windows
+      tag: 9.0-windows
+      published: true
+      size_amd64: 5.0MB
+      multi_arch_platforms: [amd64]
+    - name: linux
+      tag: 9.0-linux
+      published: true
+      size_amd64: 6.0MB
+      size_arm64: 5.5MB
+      multi_arch_platforms: [amd64, arm64]
+
+# Nothing is known of its publication, and it has no variants.
+- name: fixture-dashboard-unknown
+  current_version: unknown
+  latest_version: "3.0"
+  github_username: oorabona
+  current_version_confirmed: false
+  ghcr_image: ""

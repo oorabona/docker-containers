@@ -280,15 +280,6 @@ _assert_container_parity() {
     _assert_hook_parity_if_present "$container"
 }
 
-bake_managed_fleet_list_is_expected_parity_surface() { # @test
-    local managed
-    managed=$(bake_managed_containers)
-    assert_equals \
-        "github-runner web-shell wordpress debian vector jekyll ansible sslh openvpn php openresty terraform opentofu postgres tor" \
-        "$managed" \
-        "bake-managed containers"
-}
-
 github_runner_parity_no_real_suffix_omits_upstream_version() { # @test
     _assert_container_parity github-runner
 }

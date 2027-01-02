@@ -8,13 +8,7 @@ Enterprise-grade Terraform container with comprehensive DevOps tooling for multi
 
 ## Verify this image
 
-Every build ships a Sigstore-signed SBOM and a full Trivy scan — verify them yourself, no login required:
-
-```bash
-gh attestation verify oci://ghcr.io/oorabona/terraform:latest --owner oorabona
-```
-
-Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, upstream dependency tracking) → <https://oorabona.github.io/docker-containers/verify-images/>
+The page of this image on the [dashboard](https://oorabona.github.io/docker-containers/container/terraform/) shows its packages and scan results. When the image has a signed SBOM, the page also gives the command that checks it. How to run these checks → <https://oorabona.github.io/docker-containers/verify-images/>
 
 ## Quick Start
 
@@ -99,14 +93,14 @@ Includes all cloud CLIs. Recommended for:
 ### Image Tags
 
 ```
-ghcr.io/oorabona/terraform:{version}-{flavor}
+ghcr.io/oorabona/terraform:{version}-alpine-{flavor}
 ```
 
 Examples:
-- `latest` or `latest-full` - Latest Terraform, all clouds
+- `latest` - Latest Terraform, all clouds
 - `latest-base` - Latest Terraform, no cloud CLIs
 - `latest-aws` - Latest Terraform with AWS CLI
-- `1.10.3-azure` - Terraform 1.10.3 with Azure CLI
+- `<version>-alpine-azure` - That Terraform version with Azure CLI
 
 ## Tools Reference
 

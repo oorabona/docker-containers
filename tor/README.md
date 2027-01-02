@@ -18,17 +18,11 @@ The Tor Docker landscape already has several images, each making a different tra
 | [dockur/tor](https://github.com/dockur/tor) | Full feature breadth — relay, exit, bridge, hidden-service, Lyrebird, Nyx | No SBOM/CVE scanning; ships `PASSWORD=password` as a control-port default, and its own compose example maps that port to the host |
 | [leplusorg/docker-tor](https://github.com/leplusorg/docker-tor) | Clear supply-chain documentation | Deliberately SOCKS5-only — no relay, bridge, or hidden-service support |
 
-This image is the combination none of them cover: dockur's feature breadth, wrapped in this fleet's supply-chain pipeline (multi-arch builds, a Sigstore-attested SBOM, a Trivy scan on every image, daily upstream version tracking) — with a control port that is loopback-bound and cookie-authenticated by default, never a shipped password.
+This image is the combination none of them cover: dockur's feature breadth, wrapped in this fleet's supply-chain pipeline (multi-arch builds, an SBOM signed via Sigstore when the signature succeeds, an advisory Trivy scan, daily upstream version tracking) — with a control port that is loopback-bound and cookie-authenticated by default, never a shipped password.
 
 ## Verify this image
 
-Every build ships a Sigstore-signed SBOM and a full Trivy scan — verify them yourself, no login required:
-
-```bash
-gh attestation verify oci://ghcr.io/oorabona/tor:latest --owner oorabona
-```
-
-Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, upstream dependency tracking) → <https://oorabona.github.io/docker-containers/verify-images/>
+The page of this image on the [dashboard](https://oorabona.github.io/docker-containers/container/tor/) shows its packages and scan results. When the image has a signed SBOM, the page also gives the command that checks it. How to run these checks → <https://oorabona.github.io/docker-containers/verify-images/>
 
 ## Platforms
 
@@ -37,8 +31,8 @@ Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, 
 
 ## Tags
 
-- `latest`, `0.4.9.11-alpine` - Tor + Lyrebird
-- `latest-monitoring`, `0.4.9.11-alpine-monitoring` - Tor + Lyrebird + Nyx + py3-stem
+- `latest`, `<version>-alpine` (for example `0.4.9.18-alpine`) - Tor + Lyrebird
+- `latest-monitoring`, `<version>-alpine-monitoring` - Tor + Lyrebird + Nyx + py3-stem
 
 **Lyrebird** is the Tor Project's pluggable-transport binary, the maintained successor to `obfs4proxy`. It disguises Tor traffic as something else — plain-looking TLS, depending on the transport — so a bridge stays usable on networks where Tor's normal traffic pattern is blocked or fingerprinted. It's installed in every tag; it does nothing unless a mounted torrc sets a `ClientTransportPlugin` or `ServerTransportPlugin` line.
 
@@ -47,6 +41,10 @@ Full walkthrough (SBOM payload, Trivy findings, multi-arch manifest inspection, 
 ## Versioning
 
 Tor, Lyrebird, and Nyx are installed from Alpine packages. The image records the actual installed package versions in `/usr/local/share/tor/package-versions.env`.
+
+**Only the current Tor version is kept**, in both flavors. Alpine's repositories carry one Tor version at a time, so an older version cannot be rebuilt with the operating system's security updates. The build fails when it installs a Tor that is not the one in the tag.
+
+A new version is proposed once Alpine has packaged it for amd64 and arm64, usually a few hours to a few days after the Tor Project's release; a Tor release that Alpine skips is skipped here too. Merging the proposal replaces the previous version and starts the publication on GHCR, then Docker Hub. From that merge on, the daily registry cleanup can delete the previous version's tags without notice. Use `latest` or `latest-monitoring` to follow Tor's updates; to stay on one exact image, mirror it to your own registry.
 
 Lyrebird and Nyx remain tracked against upstream releases as an advisory traceability signal. A PR such as `LYREBIRD_VERSION: 0.8.1 -> 0.9.0` means upstream released a new version and Alpine should be checked; merging that PR updates the declared signal, but the running image changes only after Alpine repackages and the image is rebuilt.
 

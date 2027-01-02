@@ -268,18 +268,6 @@ done
 DASHBOARD_PAGE="${SITE_DIR}/index.html"
 [[ -f "${DASHBOARD_PAGE}" ]] || fail 'required rendered dashboard page is missing: index.html'
 
-# The card include is not reached by the container-page fixture: it needs a
-# direct guard so confirmed GHCR evidence cannot be hidden by absent mirror
-# metadata. Unconfirmed cards retain their explicit unavailable branch.
-CARD_TEMPLATE="$(dirname "$0")/../docs/site/_includes/container-card.html"
-expected_confirmed_card_condition='{% if include.current_version_confirmed == true and include.ghcr_image %}'
-grep -Fqx "    ${expected_confirmed_card_condition}" "${CARD_TEMPLATE}" \
-  || fail 'confirmed cards must render their GHCR pull command without Docker Hub metadata'
-grep -Fqx '    {% elsif include.current_version_confirmed != true %}' "${CARD_TEMPLATE}" \
-  || fail 'unconfirmed cards must retain their explicit unavailable branch'
-grep -Fq '<p>Publication information is unavailable; no pull reference is shown.</p>' "${CARD_TEMPLATE}" \
-  || fail 'unconfirmed cards must retain the unavailable publication message'
-
 registry_button_count=$(python3 "${EXTRACTOR}" count --class registry-btn "${DASHBOARD_PAGE}") \
   || fail "could not count elements whose class list contains \"registry-btn\" in ${DASHBOARD_PAGE}"
 [[ ${registry_button_count} -eq 0 ]] \
@@ -321,7 +309,8 @@ const pullInput = {
   select: function () {}
 };
 const pullSection = {
-  dataset: { ghcrBase: 'ghcr.io/oorabona/confirmed-image', defaultTag: 'confirmed-tag' }
+  dataset: { ghcrBase: 'ghcr.io/oorabona/confirmed-image', defaultTag: 'confirmed-tag' },
+  querySelector: function (selector) { return selector === '.pull-input' ? pullInput : {}; }
 };
 const card = {
   dataset: { container: 'confirmed-image' },
@@ -369,7 +358,8 @@ const pullInput = {
   select: function () {}
 };
 const pullSection = {
-  dataset: { ghcrBase: 'ghcr.io/oorabona/confirmed-image', defaultTag: 'confirmed-tag' }
+  dataset: { ghcrBase: 'ghcr.io/oorabona/confirmed-image', defaultTag: 'confirmed-tag' },
+  querySelector: function (selector) { return selector === '.pull-input' ? pullInput : {}; }
 };
 const card = {
   dataset: { container: 'confirmed-image' },
@@ -451,6 +441,125 @@ console.log('PASS: theme manager continues when storage errors');
 NODE
 
 echo 'PASS: dashboard registry controls are absent'
+
+# The command that checks a signature is given by digest, on the page of an image
+# and as the one example of the guide. Every other text sends to them.
+python3 - "${SITE_DIR}" "${WITH_CONTAINERS}" <<'PY' || fail 'a page gives a wrong verification command'
+import json
+import pathlib
+import re
+import sys
+
+import html5lib
+
+site = pathlib.Path(sys.argv[1])
+by_digest = re.compile(
+    r"gh attestation verify oci://ghcr\.io/[a-z0-9./_-]+(<container>)?@sha256:([a-f0-9]{64}|<digest>)"
+    r" --repo [a-z0-9-]+/docker-containers --predicate-type https://spdx\.dev/Document/v2\.3"
+)
+VERIFY = "gh attestation verify oci:"
+
+# An image can have no document, or one that is not usable, and the next build can
+# fail to sign too. These sentences are read on a pull request only: the real site
+# also holds the README files, and a sentence there must not stop its deployment.
+deploying = sys.argv[2] == "true"
+assured = re.compile(
+    r"\b(?:no|without) (?:login|auth\w*)\b"
+    r"|\b(?:every|each) (?:build|image|artifact|one) (?:ships|produces|is signed|signed)[^.]*"
+    r"|\bthere is none for it\b|\bbuild of the image makes\b|\bone is made when\b"
+    r"|\bsigned with Sigstore, and shipped\b|\band a signed SBOM\b|\bSBOM per build\b",
+    re.I,
+)
+
+
+def refuse(path, claim):
+    sys.exit(f"{path.relative_to(site)}: {claim}")
+
+
+def ids(element):
+    return {e.get("id") for e in element.iter()} - {None}
+
+
+def links(element):
+    return [e.get("href", "") for e in element.iter("a")]
+
+
+def strings(value):
+    """The strings of an attribute: itself, or those of the JSON that it holds."""
+    if isinstance(value, str):
+        return [value]
+    return [s for v in (value.values() if isinstance(value, dict) else value if isinstance(value, list) else []) for s in strings(v)]
+
+
+def given(element):
+    """Each text that gives the command: the smallest element around it, and what a
+    button copies or a script shows, which are attributes."""
+    found = []
+    for e in element.iter():
+        text = "".join(e.itertext())
+        if VERIFY in text and not any(VERIFY in "".join(child.itertext()) for child in e):
+            found.append(" ".join(text.split()).removeprefix("$ "))
+        for value in e.attrib.values():
+            if VERIFY in value:
+                found += [s for s in strings(json.loads(value) if value[0] in "[{" else value) if VERIFY in s]
+    return found
+
+
+guide = html5lib.parse((site / "verify-images/index.html").read_text(encoding="utf-8"), namespaceHTMLElements=False)
+# The two articles that used to give a command
+articles = ("zero-touch-docker-sbom-sigstore-upstream-tracking", "docker-catalog-supply-chain-anatomy")
+
+for path in sorted(site.rglob("*.html")):
+    page = html5lib.parse(path.read_text(encoding="utf-8"), namespaceHTMLElements=False)
+    words = " ".join("".join(page.itertext()).split())
+    commands = given(page)
+    if any("cosign verify" in text for text in (words, *(value for e in page.iter() for value in e.attrib.values()))):
+        refuse(path, "gives `cosign verify`")
+    for command in commands:
+        if not by_digest.fullmatch(command):
+            refuse(path, f"gives a verification command that is not by digest with its document type: {command[:300]}")
+    if path.parent.name in articles:
+        if not any("/verify-images/" in href for article in page.iter("article") for href in links(article)):
+            refuse(path, "the article does not send to the guide")
+    for href in links(page):
+        address, _, fragment = href.partition("#")
+        if fragment and address.endswith("/verify-images/") and fragment not in ids(guide):
+            refuse(path, f"sends to a part of the guide that does not exist: {href}")
+    # Tooltips and descriptions are read too.
+    spoken = " ".join([words, *(e.get(name, "") for e in page.iter() for name in ("title", "content"))])
+    assurance = None if deploying else assured.search(spoken)
+    if assurance:
+        refuse(path, f"gives an assurance that is not true of every image: {assurance[0]}")
+    place = path.relative_to(site).parts[0]
+    if commands and place not in ("container", "verify-images"):
+        refuse(path, "gives a verification command instead of a link to the guide")
+    if place == "verify-images":
+        example = next((e for e in page.iter() if e.get("id") == "verify-example"), None)
+        if example is None or commands != given(example) or words.count(VERIFY) != 1:
+            refuse(path, f"gives {len(commands)} verification commands instead of one example")
+        shown, copied = " ".join("".join(example.find("pre").itertext()).split()), example.get("data-copy")
+        if copied is None:
+            # Without any signed image, the form of the command, which cannot be run
+            if "<digest>" not in shown or example.find(".//button") is not None:
+                refuse(path, "offers to copy an example that is not a command")
+        elif shown != "$ " + copied or "<digest>" in copied:
+            refuse(path, "the example copied is not the example shown")
+        # The reference is hidden while the walkthrough is shown: only the address
+        # of the page opens it.
+        walkthrough = next(e for e in page.iter() if "verify-walkthrough" in e.get("class", "").split())
+        if not any(href.endswith("/verify-images/#verifying-the-sbom-attestation") for href in links(walkthrough)):
+            refuse(path, "the walkthrough does not open the reference on its example")
+        if any(href.startswith("#") and href[1:] not in ids(walkthrough) for href in links(walkthrough)):
+            refuse(path, "the walkthrough sends to a part of the page that is hidden")
+        # What a reader sees: the structured data of the page does not count.
+        prose = [" ".join("".join(e.itertext()).split()) for e in page.iter() if e.tag in ("li", "p")]
+        for limit in ("needs a gh that is signed in", "packages are those of the amd64 image", "An image can have no signature"):
+            if not any(limit in sentence for sentence in prose):
+                refuse(path, f"does not say: {limit}")
+    for element in page.iter():
+        if element.get("id") == "readme" and (given(element) or "gh attestation verify" in "".join(element.itertext())):
+            refuse(path, "the README gives a verification command")
+PY
 
 if [[ ${WITH_CONTAINERS} == true ]]; then
   # docs/site/_data/containers.yml is generated and gitignored, so the required

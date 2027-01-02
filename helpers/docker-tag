@@ -57,10 +57,10 @@ function docker-tag-matching-tags() {
     return 3
   fi
 
-  # Parse before filtering so invalid/partial registry output cannot be
-  # mistaken for a successful empty match set.
+  # Parse before filtering so invalid, partial or empty registry output cannot
+  # be mistaken for a successful empty match set.
   all_tags=$(printf '%s' "$raw" | \
-    jq -r 'if ((.Tags | type) == "array" and all(.Tags[]; type == "string")) then .Tags[] else error("Tags must be an array of strings") end' 2>/dev/null)
+    jq -rs 'if (length == 1 and (.[0].Tags | type) == "array" and all(.[0].Tags[]; type == "string")) then .[0].Tags[] else error("Tags must be an array of strings") end' 2>/dev/null)
   rc=$?
   if [ "$rc" -ne 0 ]; then
     return 3

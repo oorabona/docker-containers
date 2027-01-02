@@ -1,0 +1,104 @@
+{%- comment -%}
+  What GHCR and GitHub say about one image: the rows of its Provenance section.
+  Every value comes from `include.image`, which the site generator filled from the
+  index that the tag served. What is not known is not shown.
+{%- endcomment -%}
+{%- assign _ev = include.image -%}
+            <dl class="evidence-list">
+              {%- if _ev.build_commit -%}
+              <div class="evidence-row">
+                <dt>Build commit</dt>
+                <dd><code class="hash" title="{{ _ev.build_commit | escape }}">{{ _ev.build_commit | slice: 0, 7 | escape }}</code></dd>
+              </div>
+              {%- endif -%}
+              {%- if _ev.last_build_iso -%}
+              <div class="evidence-row">
+                <dt>Image created</dt>
+                <dd>{{ _ev.last_build_iso | date: "%Y-%m-%d %H:%M UTC" }}</dd>
+              </div>
+              {%- endif -%}
+              {%- if _ev.multi_arch_index_digest -%}
+              <div class="evidence-row">
+                <dt>Index digest</dt>
+                <dd>
+                  <code class="hash hash-long">{{ _ev.multi_arch_index_digest | escape }}</code>
+                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy index digest" aria-label="Copy index digest" data-copy="{{ _ev.multi_arch_index_digest | escape }}">⧉</button>
+                </dd>
+              </div>
+              {%- endif -%}
+              {%- if _ev.manifest_digest_amd64 -%}
+              <div class="evidence-row">
+                <dt>Manifest digest (amd64)</dt>
+                <dd>
+                  <code class="hash hash-long">{{ _ev.manifest_digest_amd64 | escape }}</code>
+                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy amd64 manifest digest" aria-label="Copy amd64 manifest digest" data-copy="{{ _ev.manifest_digest_amd64 | escape }}">⧉</button>
+                </dd>
+              </div>
+              {%- endif -%}
+              {%- if _ev.manifest_digest_arm64 -%}
+              <div class="evidence-row">
+                <dt>Manifest digest (arm64)</dt>
+                <dd>
+                  <code class="hash hash-long">{{ _ev.manifest_digest_arm64 | escape }}</code>
+                  <button class="provenance-copy-btn" type="button" data-aria-label="Copy arm64 manifest digest" aria-label="Copy arm64 manifest digest" data-copy="{{ _ev.manifest_digest_arm64 | escape }}">⧉</button>
+                </dd>
+              </div>
+              {%- endif -%}
+              <div class="evidence-row">
+                <dt>SBOM attestation</dt>
+                {%- if _ev.attestation_url -%}
+                <dd>
+                  <a href="{{ _ev.attestation_url | escape }}" rel="noopener noreferrer" target="_blank">
+                    {%- if _ev.attestation_id -%}<code class="hash">{{ _ev.attestation_id | escape }}</code>{%- else -%}View on GitHub{%- endif -%}
+                  </a>
+                </dd>
+                {%- else -%}
+                <dd class="evidence-empty">none for this image</dd>
+                {%- endif -%}
+              </div>
+              <div class="evidence-row">
+                <dt>Trivy evidence</dt>
+                {%- if _ev.trivy_summary.display_source == "code-scanning" -%}
+                <dd>Code Scanning fetched {{ _ev.trivy_summary.as_of | date: "%Y-%m-%d %H:%M UTC" }}</dd>
+                {%- elsif _ev.trivy_summary.display_source == "scan-record" -%}
+                <dd>Recorded scan {{ _ev.trivy_summary.as_of | date: "%Y-%m-%d %H:%M UTC" }}</dd>
+                {%- elsif _ev.trivy_summary.display_source == "unavailable" -%}
+                <dd class="evidence-empty">evidence unavailable</dd>
+                {%- else -%}
+                <dd class="evidence-empty">evidence not recorded</dd>
+                {%- endif -%}
+              </div>
+              {%- if _ev.base_images.size > 0 -%}
+              <div class="evidence-row">
+                <dt>Images used</dt>
+                <dd>
+                  {%- for _ev_base in _ev.base_images -%}
+                  <div><code class="hash hash-long">{{ _ev_base.ref | escape }}@{{ _ev_base.digest | escape }}</code></div>
+                  {%- endfor -%}
+                </dd>
+              </div>
+              {%- elsif _ev.base_image_digest -%}
+              <div class="evidence-row">
+                <dt>Base image digest</dt>
+                <dd><code class="hash hash-long">{{ _ev.base_image_digest | escape }}</code></dd>
+              </div>
+              {%- endif -%}
+              {%- if _ev.verify_command -%}
+              <div class="evidence-row">
+                <dt>Verify</dt>
+                <dd class="provenance-verify-cmd">
+                  <code class="hash provenance-cmd">{{ _ev.verify_command | escape }}</code>
+                  <button type="button" class="provenance-copy-btn" data-copy="{{ _ev.verify_command | escape }}" data-aria-label="Copy verify command" aria-label="Copy verify command">⧉</button>
+                  <a href="{{ '/verify-images/' | relative_url }}" class="provenance-verify-link"
+                     title="What the command needs and what it proves">guide →</a>
+                </dd>
+              </div>
+              {%- endif -%}
+            </dl>
+            <footer class="provenance-footer">
+              <p>Read from GHCR{% if _ev.image_platform %}; build details and packages are those of the {{ _ev.image_platform | escape }} image{% endif %}.</p>
+              <a href="{{ '/verify-images/' | relative_url }}" class="trust-badge trust-badge--verify"
+                 title="Reproduce these checks yourself — verification guide">
+                🔍 REPRODUCE THESE CHECKS LOCALLY
+              </a>
+            </footer>

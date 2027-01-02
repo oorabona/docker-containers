@@ -1,12 +1,12 @@
 ---
 layout: post
 title: "Anatomy of a Docker Image Catalog: SBOM, Sigstore, Multi-Arch, Hub-429-Proof CI"
-description: "How ten Docker images are built, signed, scanned, multi-arch'd, and monitored daily — with shell scripts, GitHub Actions, and a Jekyll dashboard. Every trust signal verifiable from your terminal."
+description: "How ten Docker images are built, signed, scanned, multi-arch'd, and monitored daily — with shell scripts, GitHub Actions, and a Jekyll dashboard. The trust signals can be checked from your terminal."
 date: 2026-05-14 10:00:00 +0000
 tags: [supply-chain, sbom, sigstore, trivy, ghcr, docker, ci, web-components, csp]
 ---
 
-Two weeks ago, I shipped a row of badges across every container card on this dashboard: a green tick for the SBOM attestation, a Trivy "scanned" indicator, an `amd64 + arm64` chip, and a "7/7 deps tracked daily" link. Each badge points to a real artifact you can verify yourself — no vanity images, no `<img src="https://shields.io/...">` placeholders.
+Two weeks ago, I shipped a row of badges across every container card on this dashboard: a green tick for the SBOM attestation, a Trivy "scanned" indicator, an `amd64 + arm64` chip, and a "7/7 deps tracked daily" link. The badges point to things you can check yourself — no vanity images, no `<img src="https://shields.io/...">` placeholders.
 
 This is the post about what's underneath those badges. Specifically: how a Docker image catalog ends up with SBOM-attested, Sigstore-signed, Trivy-scanned, multi-arch, daily-upstream-monitored images for ten different open-source projects, on a Jekyll dashboard generated from build lineage, with a strict CSP and zero JavaScript framework runtime.
 
@@ -18,8 +18,8 @@ The dashboard at [oorabona.github.io/docker-containers](https://oorabona.github.
 
 - The current upstream version + how many days since last rebuild
 - Image sizes (amd64 + arm64) for the default variant
-- A **trust strip** of badges, every one clickable, every one resolving to a verifiable artifact:
-  - **📋 SBOM attested** → GitHub's [attestation viewer](https://github.com/oorabona/docker-containers/attestations) showing the Sigstore-signed SPDX bundle
+- A **trust strip** of badges that link to what they are about:
+  - **📋 SBOM attested** → GitHub's [attestation viewer](https://github.com/oorabona/docker-containers/attestations) showing the Sigstore-signed SPDX bundle, when the image has one
   - **🛡 Trivy: 0 CRITICAL · scanned 2026-05-12** → an in-page anchor that scrolls to the Security Scan section with severity counts and top advisories
   - **🏗 amd64 + arm64** → the GHCR package page where you can read the manifest list yourself
   - **🔗 7/7 deps tracked daily** → the upstream-monitor workflow that opens auto-PRs when new versions ship
@@ -137,7 +137,7 @@ Each job is small enough to read in one screen. `detect-containers` decides what
 
 This is the "Two-ARG pattern" that documentation calls out repeatedly. It only works if the verification step before the build correctly resolves tag templates. (Two months of latent silence in this verification step is what surfaced as a Hub 429 in the [post-mortem two days ago](/2026/05/12/docker-hub-429-latent-ci-bug-cache-architecture/). Read that one for the bug story; this post is about the steady state.)
 
-Once the build succeeds, **two attestations** are produced inline:
+Once the build succeeds, two advisory steps run inline. An image can be published without their result:
 
 - `actions/attest-sbom@v4.1.0` takes a `syft`-generated SPDX JSON and signs it with the workflow identity using Sigstore's keyless flow. The attestation lives at a stable URL: `https://github.com/oorabona/docker-containers/attestations/<id>`. This is the link the SBOM badge on the dashboard points to. It is publicly viewable. It includes the subject digest — the immutable image SHA — which means the attestation only covers the exact bits we pushed.
 - `github/codeql-action/upload-sarif@v4` takes a `trivy` SARIF report and uploads it to Code Scanning. (Caveat: the current Trivy step is configured for `severity: CRITICAL` only, which means non-CRITICAL findings don't reach the dashboard's severity grid. This is open as [issue #332](https://github.com/oorabona/docker-containers/issues/332) — the dashboard's data layer is ready to surface all severities the day the SARIF filter widens.)

@@ -144,7 +144,7 @@ Either way, the *attack surface* is deliberate. No admin compromise can install 
 
 ## What breaks with `DISALLOW_FILE_MODS`
 
-- **WordPress auto-update** — the built-in updater is disabled. You must bump the image tag and redeploy. Since our image is auto-rebuilt when a WP release ships (with SBOM + attestation), `docker pull` replaces it.
+- **WordPress auto-update** — the built-in updater is disabled. You must bump the image tag and redeploy. Since our image is auto-rebuilt when a WP release ships, `docker pull` replaces it.
 - **Plugin/theme auto-updates** — same story. Bake new versions into the derived image or update your mounted volume.
 - **Plugin installer UI** — gone. The admin sidebar doesn't even show "Add New" under Plugins.
 - **Theme customizer > "Install Theme"** — gone. Use FTP on the dev box, commit the theme, redeploy.
@@ -183,7 +183,7 @@ The `wordpress` user has passwordless sudo for `/usr/local/bin/wp` only. No othe
 | `bitnami/wordpress` | ~900 MB | MariaDB + phpMyAdmin + everything | **allowed** |
 | `oorabona/wordpress` | **237 MB** | SQLite plugin, WP-CLI, no DB | **blocked** |
 
-Ours is the smallest and the most locked down. It's also the only one that ships an SBOM and Sigstore attestation out of the box.
+Ours is the smallest and the most locked down. The pipeline also signs an SBOM of the image via Sigstore; an image can have none.
 
 ## TL;DR
 

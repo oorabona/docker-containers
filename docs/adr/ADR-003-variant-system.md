@@ -13,13 +13,17 @@ Use a single Dockerfile with build-arg-driven variants, configured declaratively
 
 ```yaml
 base_suffix: "-alpine"
-variants:
-  vector:
-    flavor: vector
-    description: "PostgreSQL with pgvector"
-  full:
-    flavor: full
-    description: "PostgreSQL with all extensions"
+versions:
+  - tag: "17"
+    variants:
+      - name: vector
+        suffix: "-vector"
+        flavor: vector
+        description: "PostgreSQL with pgvector"
+      - name: full
+        suffix: "-full"
+        flavor: full
+        description: "PostgreSQL with all extensions"
 ```
 
 The variant system (`helpers/variant-utils.sh`) provides:

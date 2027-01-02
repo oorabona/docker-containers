@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load "../fixtures/site-services/site"
+
 setup() {
     TEST_DIR=$(mktemp -d)
     ORIG_DIR="$PWD"
@@ -8,6 +10,7 @@ setup() {
     source "$ORIG_DIR/helpers/logging.sh" 2>/dev/null || true
     source "$ORIG_DIR/helpers/variant-utils.sh" 2>/dev/null || true
     source "$ORIG_DIR/helpers/version-utils.sh" 2>/dev/null || true
+    source "$ORIG_DIR/helpers/published-image.sh"
     source "$ORIG_DIR/generate-dashboard.sh" 2>/dev/null || true
     source "$ORIG_DIR/helpers/trivy-utils.sh" 2>/dev/null || true
     eval "$(declare -f get_container_versions | sed '1s/get_container_versions/_real_get_container_versions/')"
@@ -25,19 +28,9 @@ setup() {
     get_container_build_status()         { echo "success"; }
     populate_container_build_status_cache() { :; }
     get_dockerhub_stats()                { echo "pulls:120 stars:3"; }
-    get_ghcr_sizes()                     { echo ""; }
-    ghcr_get_manifest_sizes()            { echo ""; }
-    get_build_lineage_field()            { echo "unknown"; }
-    get_build_lineage_args_json()        { echo "[]"; }
+    mock_published_images
     has_variants()                       { return 1; }
-    get_sbom_summary()                   { echo "{}"; }
-    get_sbom_packages()                  { echo "{}"; }
-    get_changelog()                      { echo "{}"; }
-    get_build_history()                  { echo "[]"; }
-    resolve_variant_lineage_file()       { echo ""; }
     build_trivy_category()               { echo "alpha:1.0.0"; }
-    get_attestation_id()                 { return 1; }
-    get_attestation_url()                { echo ""; }
     get_trivy_summary()                  { echo "{}"; }
     generate_container_page()            { :; }
     fetch_recent_activity()              { echo "recent_activity: []"; }

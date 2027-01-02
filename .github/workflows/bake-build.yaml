@@ -141,6 +141,19 @@ jobs:
             exit 1
           fi
 
+          # Every image carries a build record that holds its build arguments.
+          bad=$(jq -r '
+            .target | to_entries[]
+            | select([.value.attest[]?
+                | if type == "string" then (split(",") | map(split("=") | {(.[0]): .[1]}) | add) else . end
+                | select(.type == "provenance" and .mode == "max")] | length != 1)
+            | .key
+          ' bake-resolved.json)
+          if [[ -n "$bad" ]]; then
+            echo "::error::assertion failed: targets without a build record in mode max: $bad"
+            exit 1
+          fi
+
           # 3. no unexpanded @@ markers anywhere in the resolved output
           if grep -q '@@' bake-resolved.json; then
             echo "::error::assertion failed: unexpanded @@ marker found in bake-resolved.json"
@@ -240,14 +253,13 @@ jobs:
           set -euo pipefail
           # For each container in the build set that ships a prepare-build-context.sh,
           # invoke it now (before bake) so any downloaded artifacts are present.
-          # Currently only github-runner requires this (runner.tar.gz COPY in Dockerfile).
+          # Currently only github-runner requires this (its Dockerfile mounts the archive).
           # The version is sourced from the --cells plan for that container.
           #
           # LATEST-ONLY INVARIANT: the bake dispatch builds the latest version only
           # (generator default; --all-retained is rejected as input above).  Each
-          # container therefore has a single version in the cell plan, so the
-          # per-container prepare-build-context.sh fetch is always correct.
-          # Multi-version retained rebuilds are out of scope for this pipeline.
+          # container therefore has a single version in the cell plan, so one
+          # prepare-build-context.sh fetch per container is enough.
           chmod +x scripts/generate-bake-hcl.sh
           # shellcheck disable=SC2086
           cells_json=$(./scripts/generate-bake-hcl.sh --cells ${CONTAINERS} 2>/dev/null)
