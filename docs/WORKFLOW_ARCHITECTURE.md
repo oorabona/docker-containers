@@ -178,6 +178,17 @@ PostgreSQL image on its runner, without publishing it.
 
 For a passing problem, choose "Re-run failed jobs": the lists are computed again. Otherwise fix the extension.
 
+#### PostgreSQL is held back
+
+On `master`, `merge-extension-manifests` is red when an extension image that PostgreSQL would take was not built from
+the Dockerfile and the source repository of the commit. Its log has one of these messages, or both:
+
+| Message | What to do |
+|---------|------------|
+| `PostgreSQL is held back: not built from the recipe of this commit: <images>` | Another run wrote these images after the builds, or they could not be read before the builds. Start a new run on `master`, or wait for the next push that builds images: it builds them again |
+| `PostgreSQL is held back: cannot read <images>` | The registry did not answer twice. Choose "Re-run failed jobs" |
+| `PostgreSQL is held back: cannot read the recipe of <extension>` | Restore its Dockerfile or its `repo` in `postgres/extensions/config.yaml`, or remove the extension from this file |
+
 #### Tests before publication (bake images)
 
 `scripts/test-pushed-images.sh` pulls each image by the digest that the build pushed, and runs
@@ -204,6 +215,8 @@ What to do when an image is not published:
 "Re-run failed jobs" also refuses to publish when the branch or tag of the run has moved, or cannot be
 read. The merge reads it once, before it publishes. Outside pull requests and dry runs, `build-and-push` and
 `create-manifest` read it once, when they start, and stop before they write to a registry.
+`plan-extension-legs` reads it too, before any extension is built, also with `rebuild=sync`. It runs again only with
+"Re-run all jobs", or when it failed.
 A branch that moves after it was read does not stop a job. The copy of `rebuild=sync` does not read it.
 When `build-and-push` or `create-manifest` fails at its checkout in a re-run, as for a Git tag that moved or was
 deleted, its log says to start a new run in that case.
@@ -289,6 +302,7 @@ All located in `.github/actions/`:
 |--------|---------|
 | `build-container.sh` | Orchestrates Docker Buildx builds, cache, build args, lineage |
 | `build-extensions.sh` | Builds PostgreSQL extension images |
+| `extension-recipes.sh` | Finds the published extension images that were not built from the recipe of the commit |
 | `push-container.sh` | Pushes images to GHCR and Docker Hub |
 | `test-pushed-images.sh` | Starts and tests the images a bake build pushed, before their publication |
 | `bake-merge-manifests.sh` | Publishes the final tags of the bake images that passed their test |

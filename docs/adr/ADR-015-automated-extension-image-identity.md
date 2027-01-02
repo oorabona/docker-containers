@@ -1,6 +1,6 @@
 # ADR-015: Automated (content-addressed) postgres extension image identity
 
-- **Status:** Accepted (design); implementation deferred
+- **Status:** Accepted (design); implementation deferred, except the recipe label (see the note of 2027-01-02)
 - **Date:** 2026-06-22
 - **Tracking:** [#801](https://github.com/oorabona/docker-containers/issues/801)
 - **Relates:** ADR-014 (dependency & supply-chain strategy), ADR-002 (smart rebuild detection)
@@ -60,6 +60,17 @@ Reuse: the identity-suffix **threading** through `ext_image_name` / `ext_ref_res
 5. Move `PGRX_VERSION` into config (a hashed input); strip `build_date`/timestamps from the output layer.
 6. The **periodic rebuild backstop** + the existing base-digest-drift cover residual apk drift.
 
+## Note of 2027-01-02: the recipe is a label, not a part of the name
+
+An edited Dockerfile or source repository is now picked up on its own, without this plan. The image names keep their
+form. Each extension image has the label `io.github.oorabona.extension.recipe`, a hash of the bytes of its Dockerfile
+and of its declared repository, and `scripts/extension-recipes.sh` compares it with the commit before the builds and
+after the merge of a run on `master` (#2597).
+
+The label covers less than the declared-input record of step 1. It leaves out the source commit behind a tag, the base
+image, the Alpine packages, `build_deps` and the retained older versions of an extension. As the name is shared, two
+runs can still write one over the other: when that happens before the check after the merge, PostgreSQL is held back.
+
 ## Precondition: `build_deps` is not yet an authoritative input
 
 Step 1 of the plan hashes "normalized `build_deps`" among its declared inputs. That
@@ -93,13 +104,12 @@ drift again — which is the condition this section documents.
 
 **Ordering.** Take the identity change first: hash the expanded Dockerfile, source
 identity, resolved version, PG major and the build arguments actually consumed, with
-`build_deps` omitted. That alone gives automatic rebuild on any recipe change, which
+`build_deps` omitted. That alone gives automatic rebuild on a change of any of them, which
 the ordinary prefilter does not (it decides on tag presence — `_image_needs_build`
 in `scripts/build-extensions.sh` — against a tag carrying no recipe input:
 `ghcr.io/<owner>/ext-<name>:pg<major>-<version>`, from `ext_image_name`; the
-main-container `compute_build_digest` is never called for extension images). `FORCE`
-and an absent tag or architecture still build, so a maintainer is not without
-recourse today; what is missing is that an edited recipe is picked up on its own.
+main-container `compute_build_digest` is never called for extension images). `FORCE`,
+an absent tag or architecture, and on `master` another recipe label still build.
 Make `build_deps` authoritative and enforced afterwards, and only then hash it.
 
 ## Consequences

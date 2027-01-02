@@ -9,6 +9,7 @@
 #   fails        the calls that fail: patterns, one per line
 #   cut          the page after which a paged answer stops with an error
 #   jobs.json    the jobs of the run
+#   runs.json    the earlier runs: [{databaseId, headSha}]
 #   results/     the result files of the run
 
 # setup_gh_issues: installs the stand-in, with no issue and no result.
@@ -17,6 +18,7 @@ setup_gh_issues() {
     mkdir -p "$GH_STORE/bin" "$GH_STORE/results"
     echo '[]' > "$GH_STORE/issues.json"
     echo '[]' > "$GH_STORE/jobs.json"
+    echo '[]' > "$GH_STORE/runs.json"
     : > "$GH_STORE/calls"
     : > "$GH_STORE/fails"
     : > "$GH_STORE/cut"
@@ -82,6 +84,7 @@ case "$command" in
     "issue comment") change 'map(if .number == $number then .comments += [$body] else . end)' ;;
     "issue close") change 'map(if .number == $number then .state = "closed" else . end)' ;;
     "label create" | "pr view") ;;
+    "run list") jq -rc "$filter" "$GH_STORE/runs.json" ;;
     "run view") jq -c '{jobs: .}' "$GH_STORE/jobs.json" | jq -rc "$filter" ;;
     "run download") mkdir -p "$directory" && cp -r "$GH_STORE/results" "$directory/" ;;
     *) echo "unexpected gh call: $call" >&2; exit 64 ;;

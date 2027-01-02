@@ -452,13 +452,26 @@ jobs:
       needs.detect-containers.outputs.count > 0 &&
       needs.detect-containers.outputs.extension_builds != '[]' &&
       github.event.inputs.skip_extensions != 'true' && inputs.skip_extensions != true && inputs.skip_extensions != 'true'
+    permissions: { contents: read, packages: read }
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       majors: ${{ steps.plan.outputs.majors }}
+      container_scopes: ${{ steps.recipes.outputs.container_scopes || needs.detect-containers.outputs.container_scopes }}
+      # The extensions whose published image has another recipe than this commit.
+      stale_extensions: ${{ steps.recipes.outputs.stale_extensions }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A re-run keeps the commit of its first attempt: it must not write its extensions
+      # over newer ones.
+      - name: Refuse a re-run whose branch or tag moved
+        if: github.event_name != 'pull_request' && env.DRY_RUN != 'true'
+        shell: bash
+        run: |
+          source ./scripts/bake-merge-manifests.sh
+          _require_current_ref
 
       - name: Install yq
         uses: ./.github/actions/retry-run
@@ -484,6 +497,30 @@ jobs:
           [[ "$majors" == "[]" ]] && majors='[""]'
           echo "Extension legs: $majors"
           echo "majors=$majors" >> "$GITHUB_OUTPUT"
+          echo "versions_map=$versions_map" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to container registries
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.rebuild != 'sync' && env.DRY_RUN != 'true'
+        continue-on-error: true  # then no image can be read, and the next step says so
+        timeout-minutes: 2
+        uses: ./.github/actions/docker-login
+        with:
+          ghcr_username: ${{ github.actor }}
+          ghcr_password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add the extensions whose published image has another recipe
+        id: recipes
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.rebuild != 'sync' && env.DRY_RUN != 'true'
+        # A red or stopped job would start no build. The merge job checks the result.
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          VERSIONS_MAP: ${{ steps.plan.outputs.versions_map }}
+          SCOPE_EXTENSIONS: ${{ github.event.inputs.scope_extensions || inputs.scope_extensions }}
+          CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
+          FORCE_EXTENSION_BUILDS: ${{ needs.detect-containers.outputs.force_extension_builds }}
+          REBUILD: ${{ env.REBUILD_MODE }}
+        run: scripts/extension-recipes.sh plan
 
   # Build and push PostgreSQL extension images if postgres is in the build list.
   # Runs as an arch x PostgreSQL-major matrix (amd64 + arm64) on native runners so
@@ -621,9 +658,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCOPE_VERSIONS: ${{ github.event.inputs.scope_versions || inputs.scope_versions }}
           SCOPE_EXTENSIONS: ${{ github.event.inputs.scope_extensions || inputs.scope_extensions }}
-          CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
+          CONTAINER_SCOPES: ${{ needs.plan-extension-legs.outputs.container_scopes }}
           REBUILD: ${{ env.REBUILD_MODE }}
           FORCE_EXTENSION_BUILDS: ${{ needs.detect-containers.outputs.force_extension_builds }}
+          STALE_EXTENSIONS: ${{ needs.plan-extension-legs.outputs.stale_extensions }}
           VERSIONS_MAP: ${{ steps.ext-versions.outputs.versions_map }}
           # USE_BASE_CACHE mirrors the use_base_cache gate in build-container: true only for
           # non-fork push/dispatch events (where GHCR write access and sync-base-images ran).
@@ -825,7 +863,7 @@ jobs:
   # the versionset artifact end-to-end.
   merge-extension-manifests:
     name: Merge Extension Manifests (multi-arch)
-    needs: [detect-containers, build-extensions, sync-base-images]
+    needs: [detect-containers, plan-extension-legs, build-extensions, sync-base-images]
     outputs:
       published_extension_digests: ${{ steps.published-extension-digests.outputs.value }}
     if: |
@@ -925,7 +963,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCOPE_VERSIONS: ${{ github.event.inputs.scope_versions || inputs.scope_versions }}
           SCOPE_EXTENSIONS: ${{ github.event.inputs.scope_extensions || inputs.scope_extensions }}
-          CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
+          CONTAINER_SCOPES: ${{ needs.plan-extension-legs.outputs.container_scopes }}
           VERSIONS_MAP: ${{ steps.ext-versions.outputs.versions_map }}
           REPO_OWNER: ${{ github.repository_owner }}
           # must match the suffix used by the build-extensions stage A leg so
@@ -936,6 +974,7 @@ jobs:
           # knows to skip canonical-first reuse and merge from freshly-built PR-scoped tags.
           REBUILD: ${{ env.REBUILD_MODE }}
           FORCE_EXTENSION_BUILDS: ${{ needs.detect-containers.outputs.force_extension_builds }}
+          STALE_EXTENSIONS: ${{ needs.plan-extension-legs.outputs.stale_extensions }}
         run: |
           chmod +x scripts/build-extensions.sh helpers/extension-utils.sh
 
@@ -991,6 +1030,16 @@ jobs:
               fi
             done
           done
+
+      - name: Require the recipe of this commit in the published extensions
+        if: steps.ext-versions.outputs.containers != '' && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.rebuild != 'sync' && env.DRY_RUN != 'true'
+        env:
+          VERSIONS_MAP: ${{ steps.ext-versions.outputs.versions_map }}
+          SCOPE_EXTENSIONS: ${{ github.event.inputs.scope_extensions || inputs.scope_extensions }}
+          CONTAINER_SCOPES: ${{ needs.detect-containers.outputs.container_scopes }}
+          FORCE_EXTENSION_BUILDS: ${{ needs.detect-containers.outputs.force_extension_builds }}
+          REBUILD: ${{ env.REBUILD_MODE }}
+        run: scripts/extension-recipes.sh verify
 
       - name: Emit published extension digest set
         id: published-extension-digests

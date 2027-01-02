@@ -102,6 +102,12 @@ build_ext_image() {
     local local_tag
     local_tag=$(ext_local_image_name "$ext_name" "$pg_major")
 
+    local recipe
+    if ! recipe=$(ext_recipe "$dockerfile" "$ext_repo"); then
+        log_error "$ext_name: cannot read $dockerfile or the repository that the configuration declares"
+        return 2
+    fi
+
     log_info "Building $ext_name $ext_version for PostgreSQL $pg_major (REMOTE_CR=${REMOTE_CR})"
 
     if [[ -n "${BUILD_PLATFORM:-}" ]]; then
@@ -195,6 +201,7 @@ build_ext_image() {
             --build-arg MAJOR_VERSION="$pg_major" \
             --build-arg EXT_VERSION="$ext_version" \
             --build-arg EXT_REPO="$ext_repo" \
+            --label "${EXT_RECIPE_LABEL}=${recipe}" \
             "$context_dir"; then
             log_error "Docker buildx build failed for $ext_name $ext_version (pg${pg_major})"
             return 1  # ambiguous build-phase failure
@@ -225,6 +232,7 @@ build_ext_image() {
         --build-arg MAJOR_VERSION="$pg_major" \
         --build-arg EXT_VERSION="$ext_version" \
         --build-arg EXT_REPO="$ext_repo" \
+        --label "${EXT_RECIPE_LABEL}=${recipe}" \
         "$context_dir"; then
         log_error "Docker build failed for $ext_name $ext_version (pg${pg_major})"
         return 1
@@ -1263,8 +1271,10 @@ build_tag_push_extensions() {
     local config_file="$1" major_ver="$2" container_dir="$3" do_push="$4"
     shift 4
 
-    local failed=()
+    local failed=() run_force="$FORCE" FORCE
     for ext in "$@"; do
+        FORCE="$run_force"
+        ! _is_stale "$ext" || FORCE=true
         echo ""
         log_info "Processing: $ext"
 
@@ -1700,6 +1710,13 @@ _resolve_cached() {
     return 0
 }
 
+# Whether STALE_EXTENSIONS, a comma-separated list, names an extension: its published
+# image was not built from the recipe of this commit, so it is built and merged as with
+# --force.
+_is_stale() {
+    [[ ",${STALE_EXTENSIONS:-}," == *",$1,"* ]]
+}
+
 # _image_needs_build <image>
 # Returns 0 (build) or 1 (skip) for a single image tag based on LOCAL_ONLY,
 # FORCE, docker inspect, and registry presence.
@@ -1858,14 +1875,14 @@ _image_present_3state() {
 # For extensions with a multi-version set, returns 0 if ANY version needs build.
 #
 # Prefilter key: version + scope (PR suffix or empty for push/dispatch), NOT
-# build-input content.  A same-version change to a Dockerfile or toolchain
-# without a version bump will reuse the already-built image — this applies on
-# master too, not only on PRs.  To force a rebuild after such a change, set
-# REBUILD=force (or FORCE=true); the FORCE branch above skips this check entirely.
-# This is intentional: rebuilding the entire retained version window on every
-# commit would defeat the purpose of the prefilter.
+# build-input content.  An image built from another Dockerfile, source repository or
+# toolchain is reused, unless FORCE=true or STALE_EXTENSIONS names the extension: both
+# build its whole retained version window.  On master, scripts/extension-recipes.sh
+# gives STALE_EXTENSIONS, from the Dockerfile and the repository only.
 _should_build_extension() {
     local ext="$1" config_file="$2" major_ver="$3" container_dir="$4"
+    local FORCE="$FORCE"
+    ! _is_stale "$ext" || FORCE=true
     local dockerfile="$container_dir/extensions/build/${ext}.Dockerfile"
 
     if [[ ! -f "$dockerfile" ]]; then
@@ -2455,10 +2472,12 @@ finalize_multiarch_manifests() {
         fi
     fi
 
-    local _failed=false
+    local _failed=false run_force="${FORCE:-false}" FORCE
     local ext
     while IFS= read -r ext; do
         [[ -z "$ext" ]] && continue
+        FORCE="$run_force"
+        ! _is_stale "$ext" || FORCE=true
 
         local dockerfile="$container_dir/extensions/build/${ext}.Dockerfile"
         [[ ! -f "$dockerfile" ]] && continue

@@ -64,6 +64,10 @@ def upload(options, artifacts):
 
 
 def download(options, artifacts):
+    if "pattern" in options:  # with merge-multiple: the files of each artifact, side by side
+        for source in artifacts.glob(options["pattern"]):
+            shutil.copytree(source, options["path"], dirs_exist_ok=True)
+        return True
     source = artifacts / options["name"]
     if not source.is_dir():
         print(f"artifact {options['name']} not found", file=sys.stderr)
