@@ -1,8 +1,9 @@
 #!/usr/bin/env bats
 
-# PostgreSQL is published with the extension recipes of its commit, or not at all. The
-# runs are those of tests/extension_run.bash: the jobs of auto-build.yaml play against a
-# registry that keeps labels and digests. Each test starts after a green first push.
+# PostgreSQL is published with the recipe of its commit for the configured version of each
+# extension, or not at all. The runs are those of tests/extension_run.bash: the jobs of
+# auto-build.yaml play against a registry that keeps labels and digests. Each test starts
+# after a green first push.
 
 load "../test_helper"
 load "../gh_issues"
@@ -34,6 +35,10 @@ _from() {
 }
 
 HYPOPG=$'hypopg:pg17-1.0.0-amd64\nhypopg:pg17-1.0.0-arm64\nhypopg:pg18-1.0.0-amd64\nhypopg:pg18-1.0.0-arm64'
+PGVECTOR=$'pgvector:pg17-2.0.0-amd64\npgvector:pg17-2.0.0-arm64\npgvector:pg17-2.1.0-amd64\npgvector:pg17-2.1.0-arm64\npgvector:pg18-2.0.0-amd64\npgvector:pg18-2.0.0-arm64\npgvector:pg18-2.1.0-amd64\npgvector:pg18-2.1.0-arm64'
+# What `lists` gives when PostgreSQL is held back: alone, and beside sslh.
+HELD_BACK='success [] [] []'
+ONLY_SSLH='success ["sslh"] [] []'
 # A file of PostgreSQL that is not in an extension, and one of another container.
 POSTGRES=postgres/Dockerfile.template
 OTHER=sslh/Dockerfile
@@ -44,7 +49,7 @@ OTHER=sslh/Dockerfile
     push_commit
     run_workflow
     [ "$(extension_results)" = 'success failure skipped' ]
-    [ "$(listed)" = '' ]
+    [ "$(lists)" = "$HELD_BACK" ]
 
     : > "$WORLD/no-build"
     push_commit "$OTHER"
@@ -66,7 +71,7 @@ OTHER=sslh/Dockerfile
     echo 'hypopg:pg17.*arm64' > "$WORLD/no-build"
     push_commit
     run_workflow
-    [ "$(listed)" = '' ]
+    [ "$(lists)" = "$HELD_BACK" ]
 
     : > "$WORLD/no-build"
     push_commit "$OTHER"
@@ -106,7 +111,7 @@ OTHER=sslh/Dockerfile
     push_commit
     run_workflow
     [ "$(extension_results)" = 'success success failure' ]
-    [ "$(listed)" = '' ]
+    [ "$(lists)" = "$HELD_BACK" ]
     : > "$WORLD/no-index"
     push_commit "$OTHER"
     run_workflow
@@ -129,6 +134,9 @@ OTHER=sslh/Dockerfile
 @test "an earlier recipe on one architecture of one version is built again with its index, and the other extensions are reused" {
     earlier hypopg 17 amd64
     index hypopg 17
+    # The older version that pgvector keeps is not read.
+    OF_VERSION=2.0.0 earlier pgvector 17 amd64 arm64
+    OF_VERSION=2.0.0 index pgvector 17
     push_commit "$POSTGRES"
     run_workflow
     [ "$(extension_results)" = 'success success success' ]
@@ -136,20 +144,30 @@ OTHER=sslh/Dockerfile
     [ "$(built)" = "$HYPOPG" ]
     [ "$(written)" = $'hypopg:pg17-1.0.0\nhypopg:pg17-1.0.0-amd64\nhypopg:pg17-1.0.0-arm64\nhypopg:pg18-1.0.0\nhypopg:pg18-1.0.0-amd64\nhypopg:pg18-1.0.0-arm64' ]
     [ "$(received hypopg)" = "$(_from '# recipe first HypoPG/hypopg')" ]
+    [ "$(received pgvector 2.0.0)" = $'pg18 amd64: # recipe first pgvector/pgvector\npg18 arm64: # recipe first pgvector/pgvector\npg17 amd64: # recipe earlier \npg17 arm64: # recipe earlier ' ]
 }
 
 @test "a push that changes one extension also builds and merges the one that has an earlier recipe" {
+    # A third extension, whose images are good.
+    yq -i '.extensions.pg_ivm.version = "3.0.0" | .extensions.pg_ivm.repo = "sraoss/pg_ivm"' postgres/extensions/config.yaml
+    push_commit
+    run_workflow
+    [ "$(received pg_ivm | wc -l)" -eq 4 ]
     earlier hypopg 17 amd64 arm64
     index hypopg 17
     recipe pgvector second
     push_commit
     run_workflow
     [ "$(extension_results)" = 'success success success' ]
-    [ "$(built)" = "$HYPOPG"$'\npgvector:pg17-2.0.0-amd64\npgvector:pg17-2.0.0-arm64\npgvector:pg17-2.1.0-amd64\npgvector:pg17-2.1.0-arm64\npgvector:pg18-2.0.0-amd64\npgvector:pg18-2.0.0-arm64\npgvector:pg18-2.1.0-amd64\npgvector:pg18-2.1.0-arm64' ]
+    [ "$(built)" = "$HYPOPG"$'\n'"$PGVECTOR" ]
     [ "$(written | grep -v -e amd64 -e arm64)" = $'hypopg:pg17-1.0.0\nhypopg:pg18-1.0.0\npgvector:pg17-2.0.0\npgvector:pg17-2.1.0\npgvector:pg18-2.0.0\npgvector:pg18-2.1.0' ]
     [ "$(received hypopg)" = "$(_from '# recipe first HypoPG/hypopg')" ]
     [ "$(received pgvector)" = "$(_from '# recipe second pgvector/pgvector')" ]
     [ "$(received pgvector 2.0.0)" = "$(_from '# recipe second pgvector/pgvector')" ]
+    [[ "$(labels pgvector)" =~ ^[0-9a-f]{16}$ ]]
+    [ "$(labels pgvector 2.0.0)" = "$(labels pgvector)" ]
+    # The push already has pgvector built again: its labels are read after the merge only.
+    [ "$(read_labels before)" = $'hypopg:pg17-1.0.0\nhypopg:pg18-1.0.0\npg_ivm:pg17-3.0.0\npg_ivm:pg18-3.0.0' ]
 }
 
 @test "beside an extension that has an earlier recipe, a missing older version of another one is built" {
@@ -169,13 +187,13 @@ OTHER=sslh/Dockerfile
     push_commit "$OTHER"
     run_workflow
     [ "$(extension_results)" = 'success failure skipped' ]
-    [ "$(listed)" = sslh ]
+    [ "$(lists)" = "$ONLY_SSLH" ]
 
     push_commit "$OTHER"
     run_workflow
     [ "$(extension_results)" = 'success success failure' ]
     said merge-extension-manifests '::error::PostgreSQL is held back: cannot read the recipe of hypopg'
-    [ "$(listed)" = sslh ]
+    [ "$(lists)" = "$ONLY_SSLH" ]
 }
 
 @test "a build without a readable source repository stops, and labels no image" {
@@ -192,29 +210,51 @@ OTHER=sslh/Dockerfile
     [ "$(extension_results)" = 'success success failure' ]
     said merge-extension-manifests '::error::PostgreSQL is held back: not built from the recipe of this commit: ghcr.io/me/ext-hypopg:pg18-1.0.0'
     if said merge-extension-manifests 'PostgreSQL is held back: cannot read'; then return 1; fi
-    [ "$(listed)" = '' ]
+    [ "$(lists)" = "$HELD_BACK" ]
 
     push_commit "$OTHER"
     run_workflow
     [ "$(listed)" = $'postgres\nsslh' ]
     [ "$(received hypopg)" = "$(_from '# recipe first HypoPG/hypopg')" ]
+
+    # The same for an extension that the push changes.
+    recipe hypopg second
+    push_commit
+    IN_BETWEEN='earlier hypopg 18 arm64' run_workflow
+    [ "$(step merge-extension-manifests 'Merge per-arch manifests and write versionset artifacts')" = success ]
+    [ "$(extension_results)" = 'success success failure' ]
+    said merge-extension-manifests '::error::PostgreSQL is held back: not built from the recipe of this commit: ghcr.io/me/ext-hypopg:pg18-1.0.0'
+    [ "$(lists)" = "$HELD_BACK" ]
 }
 
-@test "an earlier recipe written under the name of one architecture only changes nothing" {
+@test "an earlier recipe written under the name of one architecture only changes nothing, and does not come back when the index is missing" {
     earlier hypopg 18 amd64
     push_commit "$POSTGRES"
     run_workflow
     [ "$(built)" = '' ]
     [ "$(listed)" = postgres ]
     [ "$(received hypopg)" = "$(_from '# recipe first HypoPG/hypopg')" ]
+
+    rm "$WORLD/registry/tags/ghcr.io_me_ext-hypopg:pg18-1.0.0"
+    push_commit "$POSTGRES"
+    run_workflow
+    [ "$(built)" = "$HYPOPG" ]
+    [ "$(listed)" = postgres ]
+    [ "$(received hypopg)" = "$(_from '# recipe first HypoPG/hypopg')" ]
 }
 
 @test "an older run whose jobs are all run again builds and writes no extension, even with rebuild=force" {
-    local first
+    local first forced rebuild
     recipe hypopg second
     push_commit "$OTHER"
     run_workflow
     first="$RUN"
+    # These build every extension: no label is read before.
+    for rebuild in all force; do
+        EVENT=workflow_dispatch INPUTS="{\"rebuild\":\"$rebuild\"}" CANCELLED_AFTER=plan-extension-legs run_workflow
+        [ "$rebuild ${RESULT[plan-extension-legs]} $(read_labels before)" = "$rebuild success " ]
+    done
+    forced="$RUN"
     recipe hypopg third
     push_commit
     run_workflow
@@ -225,30 +265,35 @@ OTHER=sslh/Dockerfile
     [ "$(extension_results)" = 'failure skipped skipped' ]
     said plan-extension-legs 'Start a new run.'
     [ "$(legs)$(built)$(written)" = '' ]
+    [ "$(lists)" = "$ONLY_SSLH" ]
 
-    EVENT=workflow_dispatch INPUTS='{"rebuild":"force"}' AGAIN="$first" run_workflow
+    EVENT=workflow_dispatch INPUTS='{"rebuild":"force"}' AGAIN="$forced" run_workflow
     [ "$(extension_results)" = 'failure skipped skipped' ]
+    said plan-extension-legs 'Start a new run.'
     [ "$(legs)$(built)$(written)" = '' ]
-    [ "$(listed)" = sslh ]
+    [ "$(lists)" = "$ONLY_SSLH" ]
 }
 
 @test "a second attempt after a move of the branch or tag is refused, except for a pull request and a dry run" {
-    local event inputs ref expected
+    local event inputs ref expected reads
     push_commit "$POSTGRES"
     push_commit "$POSTGRES"
     git push -q origin HEAD:refs/heads/side HEAD:refs/tags/v1
     git checkout -q HEAD~1
-    while read -r event inputs ref expected; do
-        EVENT="$event" INPUTS="$inputs" REF="$ref" AGAIN=200 CANCELLED_AFTER=plan-extension-legs run_workflow
+    while read -r event inputs ref expected reads; do
+        rm -f "$WORLD/git-calls"
+        GIT_TRACE="$WORLD/git-calls" EVENT="$event" INPUTS="$inputs" REF="$ref" AGAIN=200 CANCELLED_AFTER=plan-extension-legs run_workflow
         [ "$event $inputs $ref ${RESULT[plan-extension-legs]}" = "$event $inputs $ref $expected" ]
+        # Of a push, the detection also reads the tag of the checkpoint.
+        [ "$event $inputs $ref $(grep -c 'run_command:.*upload-pack' "$WORLD/git-calls")" = "$event $inputs $ref $reads" ]
     done <<'CASES'
-push {} refs/heads/master failure
-workflow_dispatch {"rebuild":"force"} refs/heads/master failure
-workflow_dispatch {"rebuild":"sync"} refs/heads/master failure
-workflow_dispatch {"container":"postgres"} refs/heads/side failure
-workflow_dispatch {"container":"postgres"} refs/tags/v1 failure
-pull_request {} refs/pull/7/merge success
-workflow_dispatch {"container":"postgres","dry_run":true} refs/heads/master success
+push {} refs/heads/master failure 2
+workflow_dispatch {"rebuild":"force"} refs/heads/master failure 1
+workflow_dispatch {"rebuild":"sync"} refs/heads/master failure 1
+workflow_dispatch {"container":"postgres"} refs/heads/side failure 1
+workflow_dispatch {"container":"postgres"} refs/tags/v1 failure 1
+pull_request {} refs/pull/7/merge success 0
+workflow_dispatch {"container":"postgres","dry_run":true} refs/heads/master success 0
 CASES
 }
 
@@ -272,7 +317,7 @@ CASES
     echo 'hypopg:pg17.*arm64' > "$WORLD/no-build"
     push_commit
     run_workflow
-    [ "$(listed)" = '' ]
+    [ "$(lists)" = "$HELD_BACK" ]
     : > "$WORLD/no-build"
     AGAIN="$RUN" run_workflow
     [ "$(built)" = "$HYPOPG" ]
@@ -289,7 +334,7 @@ CASES
     [ "$(step merge-extension-manifests 'Merge per-arch manifests and write versionset artifacts')" = success ]
     said merge-extension-manifests '::error::PostgreSQL is held back: cannot read ghcr.io/me/ext-hypopg:pg18-1.0.0'
     if said merge-extension-manifests 'PostgreSQL is held back: not built'; then return 1; fi
-    [ "$(listed)" = '' ]
+    [ "$(lists)" = "$HELD_BACK" ]
 }
 
 @test "an index that the registry does not give before the builds is a warning, and the earlier recipe is built" {
@@ -379,6 +424,7 @@ hypopg,pgvector|{"linux/amd64":$image,"linux/arm64":$other}
 hypopg,pgvector|{"linux/amd64":$image}
 hypopg,pgvector|{"linux/amd64":$image,"linux/arm64":{"config":{}}}
 hypopg,pgvector|{"linux/amd64":$image,"linux/arm64":{}}
+hypopg,pgvector|{"linux/amd64":{"config":{}},"linux/arm64":{"config":{}}}
 hypopg,pgvector|$image
 |{}
 |null
@@ -397,6 +443,15 @@ CASES
     [[ "$output" != *'cannot read'* ]]
 }
 
+@test "an image built on a workstation has the label of the published one" {
+    local published
+    published=$(docker buildx imagetools inspect --format '{{json .Image}}' ghcr.io/me/ext-hypopg:pg18-1.0.0 \
+        | jq -r '."linux/amd64".config.Labels["io.github.oorabona.extension.recipe"]')
+    [[ "$published" =~ ^[0-9a-f]{16}$ ]]
+    GITHUB_REPOSITORY_OWNER=me scripts/build-extensions.sh postgres --major-version 18 --extension hypopg --local-only
+    [ "$(jq -r '.labels["io.github.oorabona.extension.recipe"]' "$WORLD/local/ghcr.io_me_ext-hypopg:pg18-1.0.0")" = "$published" ]
+}
+
 @test "an extension is not read for a PostgreSQL version that it does not support" {
     earlier hypopg 18 amd64 arm64
     index hypopg 18
@@ -410,7 +465,7 @@ CASES
 }
 
 @test "a pull request, a dry run, a sync and a run on another branch read no recipe and build what they are asked to" {
-    local event inputs ref pgvector
+    local event inputs ref
     earlier hypopg 17 amd64 arm64
     index hypopg 17
     recipe pgvector second
@@ -419,22 +474,28 @@ CASES
 
     EVENT=pull_request REF=refs/pull/7/merge run_workflow
     [ "$(extension_results)" = 'success success success' ]
-    pgvector=$(built)
-    [ "$(grep -c '^pgvector.*-pr7$' <<< "$pgvector") $(grep -vc '^pgvector.*-pr7$' <<< "$pgvector")" = '8 0' ]
+    [ "$(built)" = "$(sed 's/$/-pr7/' <<< "$PGVECTOR")" ]
     [ "$(read_labels)" = '' ]
 
     # The detection asks for pgvector. Its images of the same version exist.
     REF=refs/heads/main run_workflow
     [ "$(extension_results)" = 'success success success' ]
-    [ "$(built)" = "${pgvector//-pr7/}" ]
+    [ "$(built)" = "$PGVECTOR" ]
     [ "$(read_labels)" = '' ]
+
+    # The image that a dry run finds missing is not written.
+    mv "$WORLD/registry/tags/ghcr.io_me_ext-hypopg:pg18-1.0.0-arm64" "$WORLD/away"
+    EVENT=workflow_dispatch INPUTS='{"container":"postgres","dry_run":true}' run_workflow
+    [ "${RESULT[plan-extension-legs]} ${RESULT[build-extensions]}" = 'success success' ]
+    said build-extensions-arm64-18 'docker push ghcr.io/me/ext-hypopg:pg18-1.0.0-arm64'
+    [ "$(built)$(written)$(read_labels)" = '' ]
+    mv "$WORLD/away" "$WORLD/registry/tags/ghcr.io_me_ext-hypopg:pg18-1.0.0-arm64"
 
     while read -r event inputs ref; do
         EVENT="$event" INPUTS="$inputs" REF="$ref" run_workflow
         [ "$inputs ${RESULT[plan-extension-legs]} ${RESULT[build-extensions]}" = "$inputs success success" ]
         [ "$inputs $(built)$(read_labels)" = "$inputs " ]
     done <<'CASES'
-workflow_dispatch {"container":"postgres","dry_run":true} refs/heads/master
 workflow_dispatch {"container":"postgres","rebuild":"sync"} refs/heads/master
 workflow_dispatch {"container":"postgres"} refs/heads/side
 CASES
@@ -447,6 +508,12 @@ CASES
     EVENT=workflow_dispatch INPUTS='{"container":"postgres","skip_extensions":true}' run_workflow
     [ "$(extension_results)" = 'skipped skipped skipped' ]
     [ "$(listed)" = postgres ]
+    [ "$(read_labels)" = '' ]
+
+    # The weekly run of system updates.
+    EVENT=workflow_dispatch INPUTS='{"rebuild":"all","build_all_retained":true,"skip_extensions":true,"scope":"linux"}' run_workflow
+    [ "$(extension_results)" = 'skipped skipped skipped' ]
+    [ "$(listed)" = $'postgres\nsslh' ]
     [ "$(read_labels)" = '' ]
 
     run_workflow
@@ -468,10 +535,12 @@ CASES
     [ "$(read_labels)" = $'hypopg:pg17-1.0.0\nhypopg:pg18-1.0.0' ]
     [ "$(listed)" = postgres ]
 
-    # pgvector still has its earlier recipe.
+    # pgvector still has its earlier recipe, and hypopg has one again.
+    earlier hypopg 17 amd64 arm64
+    index hypopg 17
     EVENT=workflow_dispatch INPUTS='{"container_scopes":"{\"postgres\":{\"extensions\":\"hypopg\"}}"}' run_workflow
     [ "$(extension_results)" = 'success success success' ]
-    [ "$(built)" = '' ]
+    [ "$(built)" = "$HYPOPG" ]
     [ "$(read_labels)" = $'hypopg:pg17-1.0.0\nhypopg:pg18-1.0.0' ]
     [ "$(listed)" = postgres ]
 }
@@ -497,5 +566,5 @@ CASES
     said merge-extension-manifests '::error::PostgreSQL is held back: not built from the recipe of this commit: ghcr.io/me/ext-hypopg:pg17-1.0.0'
     # The image of the earlier recipe is the second one of its name.
     [ "$(built | uniq)" = $'hypopg:pg17-1.0.0-amd64\nhypopg:pg17-1.0.0-arm64' ]
-    [ "$(listed)" = '' ]
+    [ "$(lists)" = "$HELD_BACK" ]
 }

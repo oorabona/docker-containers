@@ -19,7 +19,7 @@
 #              file is there
 #   no-login   the registry refuses the sign-in, when this file is there
 # It writes there the files builds, writes and reads: the images built, the names written
-# and the images whose labels were read.
+# and the images whose labels were read. reads-before has those read by the plan.
 
 # setup_extension_world <folder>: makes the repository and runs a first push, which
 # builds everything.
@@ -121,13 +121,14 @@ case "$command" in
         echo '{}'
         ;;
     "image inspect") [[ -f "$WORLD/local/${ref//\//_}" ]] ;;
-    "buildx build")
+    "buildx build" | build)
         echo "$tag" >> "$WORLD/builds"
         ! matches no-build "$tag" || { echo "this image is not built: $tag" >&2; exit 1; }
         jq -cn --arg from "$(grep "^# recipe " "$file") $repository" --arg arch "${platform#*/}" --arg label "$label" \
             '{from: $from, arch: $arch, labels: (if $label == "" then {} else {($label | split("=")[0]): ($label | split("=")[1])} end)}' \
             > "$WORLD/local/${tag//\//_}"
         ;;
+    tag) cp "$WORLD/local/${ref//\//_}" "$WORLD/local/${others[1]//\//_}" ;;
     push)
         echo "$ref" >> "$WORLD/writes"
         keep < "$WORLD/local/${ref//\//_}" > "$tags/${ref//\//_}"
@@ -174,9 +175,9 @@ esac
 DOCKER
 }
 
-# recipe <extension> <word>: gives its Dockerfile another second line.
+# recipe <extension> <word>: gives its Dockerfile another line, just above the last one.
 recipe() {
-    sed -i -e '/^# recipe /d' -e "1a # recipe $2" "postgres/extensions/build/$1.Dockerfile"
+    sed -i -e '/^# recipe /d' -e "\$i # recipe $2" "postgres/extensions/build/$1.Dockerfile"
 }
 
 # push_commit [<file to change>...]: commits what changed and pushes it to master.
@@ -248,6 +249,7 @@ run_workflow() {
     _play detect-containers
     RESULT[sync-base-images]=success OUTPUTS[sync-base-images]='{}'
     _play plan-extension-legs
+    cp "$WORLD/reads" "$WORLD/reads-before"
     [[ "${CANCELLED_AFTER:-}" != plan-extension-legs ]] || return 0
     legs=$(_legs build-extensions) || return 1
     while read -r leg; do
@@ -285,6 +287,14 @@ listed() {
     jq -r '[.bake_builds, .matrix_builds | strings | select(. != "") | fromjson[].container] | unique[]' <<< "${OUTPUTS[select-builds]}"
 }
 
+# lists: how the job of the lists ended, and the containers of each of its three lists:
+# bake_builds, matrix_builds and bake_final_builds.
+lists() {
+    jq -r --arg result "${RESULT[select-builds]}" '[$result, (.bake_builds, .matrix_builds, .bake_final_builds
+        | if (. // "") == "" then "no list" else fromjson | map(if type == "object" then .container else . end) | unique | tojson end)] | join(" ")' \
+        <<< "${OUTPUTS[select-builds]}"
+}
+
 # extension_results: the results of the plan, of the builds and of the merge.
 extension_results() {
     echo "${RESULT[plan-extension-legs]} ${RESULT[build-extensions]} ${RESULT[merge-extension-manifests]}"
@@ -307,6 +317,7 @@ legs() {
 }
 
 # built, written and read_labels: the images of the run, without the registry.
+# "read_labels before" has only those that the plan read.
 built() {
     sed 's|^ghcr.io/me/ext-||' "$WORLD/builds" | sort
 }
@@ -315,14 +326,15 @@ written() {
 }
 
 read_labels() {
-    sed 's|^ghcr.io/me/ext-||' "$WORLD/reads" | sort -u
+    sed 's|^ghcr.io/me/ext-||' "$WORLD/reads${1:+-$1}" | sort -u
 }
 
 # earlier <extension> <PostgreSQL version> <architecture>...: writes an image of an earlier
-# recipe under the name of each architecture, as an older run does.
+# recipe under the name of each architecture, as an older run does. OF_VERSION, for
+# `index` too, is another version than the configured one.
 earlier() {
     local name arch
-    name="ghcr.io/me/ext-$1:pg$2-$(yq ".extensions.$1.version" postgres/extensions/config.yaml)"
+    name="ghcr.io/me/ext-$1:pg$2-${OF_VERSION:-$(yq ".extensions.$1.version" postgres/extensions/config.yaml)}"
     echo '# recipe earlier' > "$WORLD/earlier"
     for arch in "${@:3}"; do
         docker buildx build --platform "linux/$arch" -f "$WORLD/earlier" -t "$name-$arch" \
@@ -334,19 +346,29 @@ earlier() {
 # index <extension> <PostgreSQL version>: writes the index of its two architectures.
 index() {
     local name
-    name="ghcr.io/me/ext-$1:pg$2-$(yq ".extensions.$1.version" postgres/extensions/config.yaml)"
+    name="ghcr.io/me/ext-$1:pg$2-${OF_VERSION:-$(yq ".extensions.$1.version" postgres/extensions/config.yaml)}"
     docker buildx imagetools create -t "$name" "$name-amd64" "$name-arm64"
 }
 
-# received <extension> [<version>]: what the images that the merge gives to PostgreSQL
-# were built from, one line per PostgreSQL version and architecture.
-received() {
-    local major digest part version="${2:-}"
+# _given <extension> <version or nothing> <filter>: what jq gives for each image that the
+# merge gives to PostgreSQL, by PostgreSQL version and architecture.
+_given() {
+    local major digest part version="$2"
     [[ -n "$version" ]] || version=$(yq ".extensions.$1.version" postgres/extensions/config.yaml)
     for major in 18 17; do
         digest=$(jq -r --arg version "$version" '.version_digests[$version]' "$WORLD/runs/$RUN/artifacts/ext-lineage-$RUN/ext-$1-pg$major-versionset.json") || return 1
         for part in $(jq -r '.manifests[].digest' "$WORLD/registry/blobs/$digest"); do
-            jq -r --arg major "$major" '"pg\($major) \(.arch): \(.from)"' "$WORLD/registry/blobs/$part"
+            jq -r --arg major "$major" "$3" "$WORLD/registry/blobs/$part"
         done
     done
+}
+
+# received <extension> [<version>]: what these images were built from, one line for each.
+received() {
+    _given "$1" "${2:-}" '"pg\($major) \(.arch): \(.from)"'
+}
+
+# labels <extension> [<version>]: the different labels of these images.
+labels() {
+    _given "$1" "${2:-}" '.labels["io.github.oorabona.extension.recipe"] // "none"' | sort -u
 }
