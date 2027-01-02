@@ -214,6 +214,7 @@ _matrix_checkout() {
 #!/usr/bin/env bash
 [[ "$1 $2 $3" != push* && "$1 $2 $3" != "buildx imagetools create" ]] || echo "$*" >> "$TRIED"
 case "$1 $2 $3" in
+    login*) cat > /dev/null ;; # the sign-in is red when nobody reads its password
     push*)
         echo "push $2" >> "$WRITES"
         echo "$2" >> "$REGISTRY"
