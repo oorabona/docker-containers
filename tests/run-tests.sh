@@ -114,6 +114,26 @@ _bats_with_retry() {
 # Run tests
 run_tests() {
     local test_pattern="${1:-}"
+    local shard="${2:-}"
+    local -a files=("$SCRIPT_DIR/unit/"*.bats)
+
+    if [[ -n "$test_pattern" ]]; then
+        files=("$SCRIPT_DIR/unit/"*"$test_pattern"*.bats)
+    fi
+    if [[ -n "$shard" ]]; then
+        # Every shard deals the same sorted list, so each file is in exactly one.
+        local part="${shard%/*}" total="${shard#*/}" i
+        local -a mine=()
+        for ((i = part - 1; i < ${#files[@]}; i += total)); do
+            mine+=("${files[i]}")
+        done
+        if [[ ${#mine[@]} -eq 0 ]]; then
+            log_error "shard $shard has no test file (${#files[@]} files in all)"
+            return 1
+        fi
+        files=("${mine[@]}")
+        log_info "Shard $shard: ${#files[@]} test files"
+    fi
 
     cd "$PROJECT_ROOT"
 
@@ -145,11 +165,10 @@ run_tests() {
 
     if [[ -n "$test_pattern" ]]; then
         log_info "Running tests matching: $test_pattern"
-        _bats_with_retry --tap --jobs 4 ${output_flag[@]+"${output_flag[@]}"} "$SCRIPT_DIR/unit/"*"$test_pattern"*.bats
-    else
+    elif [[ -z "$shard" ]]; then
         log_info "Running all unit tests..."
-        _bats_with_retry --tap --jobs 4 ${output_flag[@]+"${output_flag[@]}"} "$SCRIPT_DIR/unit/"*.bats
     fi
+    _bats_with_retry --tap --jobs 4 ${output_flag[@]+"${output_flag[@]}"} "${files[@]}"
 }
 
 # Show usage
@@ -160,11 +179,13 @@ show_usage() {
     echo "  -h, --help     Show this help message"
     echo "  -v, --verbose  Run with verbose output"
     echo "  -i, --install  Install bats dependencies only"
+    echo "  --shard K/N    Run only part K of the test files split in N parts"
     echo ""
     echo "Examples:"
     echo "  $0              Run all tests"
     echo "  $0 logging      Run tests matching 'logging'"
     echo "  $0 build        Run tests matching 'build'"
+    echo "  $0 --shard 1/3  Run the first third of the test files"
     echo "  $0 -i           Install bats only"
 }
 
@@ -173,6 +194,7 @@ main() {
     local verbose=false
     local install_only=false
     local test_pattern=""
+    local shard=""
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -187,6 +209,14 @@ main() {
             -i|--install)
                 install_only=true
                 shift
+                ;;
+            --shard)
+                shard="${2:-}"
+                if [[ ! "$shard" =~ ^[1-9][0-9]?/[1-9][0-9]?$ ]] || ((${shard%/*} > ${shard#*/})); then
+                    log_error "--shard needs K/N with K from 1 to N, got '$shard'"
+                    exit 2
+                fi
+                shift 2
                 ;;
             *)
                 test_pattern="$1"
@@ -203,9 +233,9 @@ main() {
     fi
 
     if [[ "$verbose" == "true" ]]; then
-        run_tests "$test_pattern" 2>&1
+        run_tests "$test_pattern" "$shard" 2>&1
     else
-        run_tests "$test_pattern"
+        run_tests "$test_pattern" "$shard"
     fi
 }
 
