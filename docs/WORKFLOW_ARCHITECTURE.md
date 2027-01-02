@@ -180,8 +180,10 @@ For a passing problem, choose "Re-run failed jobs": the lists are computed again
 
 #### PostgreSQL is held back
 
-On `master`, `merge-extension-manifests` is red when an extension image that PostgreSQL would take was not built from
-the Dockerfile and the source repository of the commit. Its log has one of these messages, or both:
+On `master`, `merge-extension-manifests` checks the published image of each extension that the run covers, at its
+configured version. It is red when one of them was not built from the Dockerfile and the source repository of the
+commit, or cannot be read. The older versions that an extension keeps are not read: PostgreSQL can take one that an
+earlier recipe built. Its log has one or more of these messages:
 
 | Message | What to do |
 |---------|------------|
@@ -303,7 +305,7 @@ All located in `.github/actions/`:
 |--------|---------|
 | `build-container.sh` | Orchestrates Docker Buildx builds, cache, build args, lineage |
 | `build-extensions.sh` | Builds PostgreSQL extension images |
-| `extension-recipes.sh` | Finds the published extension images that were not built from the recipe of the commit |
+| `extension-recipes.sh` | Finds the extensions whose published image, at the configured version, was not built from the recipe of the commit |
 | `push-container.sh` | Pushes images to GHCR and Docker Hub |
 | `test-pushed-images.sh` | Starts and tests the images a bake build pushed, before their publication |
 | `bake-merge-manifests.sh` | Publishes the final tags of the bake images that passed their test |

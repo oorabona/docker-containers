@@ -66,12 +66,13 @@ An edited Dockerfile or source repository is now picked up on its own, without t
 form. Since this change, the build gives each extension image the label `io.github.oorabona.extension.recipe`, a hash
 of the bytes of its Dockerfile and of its declared repository. An image published earlier has no label until it is
 built again. In a run on `master` that builds extensions, `scripts/extension-recipes.sh` compares the label with the
-commit twice: before the builds, for the extensions that the run does not already build again, and after the merge, for
-each extension, or for those that a manual run is limited to (#2597).
+commit twice, at the configured version of each extension: before the builds, for the extensions that the run does not
+already build again, and after the merge, for all of them, or for those that a manual run is limited to (#2597).
 
 The label covers less than the declared-input record of step 1. It leaves out the source commit behind a tag, the base
-image, the Alpine packages, `build_deps` and the retained older versions of an extension. As the name is shared, two
-runs can still write one over the other: when that happens before the check after the merge, PostgreSQL is held back.
+image, the Alpine packages and `build_deps`. The older versions that an extension retains have the label too, but it is
+not read. As the name is shared, two runs can still write one over the other: when that happens to a configured version
+before the check after the merge, PostgreSQL is held back.
 
 ## Precondition: `build_deps` is not yet an authoritative input
 
@@ -111,7 +112,8 @@ the ordinary prefilter does not (it decides on tag presence — `_image_needs_bu
 in `scripts/build-extensions.sh` — against a tag carrying no recipe input:
 `ghcr.io/<owner>/ext-<name>:pg<major>-<version>`, from `ext_image_name`; the
 main-container `compute_build_digest` is never called for extension images). `FORCE`,
-an absent tag or architecture, and on `master` another recipe label still build.
+an absent tag or architecture, and on `master` another recipe label at the configured
+version still build.
 Make `build_deps` authoritative and enforced afterwards, and only then hash it.
 
 ## Consequences

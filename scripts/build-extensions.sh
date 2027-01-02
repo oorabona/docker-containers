@@ -1878,7 +1878,8 @@ _image_present_3state() {
 # build-input content.  An image built from another Dockerfile, source repository or
 # toolchain is reused, unless FORCE=true or STALE_EXTENSIONS names the extension: both
 # build its whole retained version window.  On master, scripts/extension-recipes.sh
-# gives STALE_EXTENSIONS, from the Dockerfile and the repository only.
+# gives STALE_EXTENSIONS, from the Dockerfile and the repository only, and from the image
+# of the configured version only.
 _should_build_extension() {
     local ext="$1" config_file="$2" major_ver="$3" container_dir="$4"
     local FORCE="$FORCE"

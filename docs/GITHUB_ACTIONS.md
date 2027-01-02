@@ -132,17 +132,17 @@ Fix the extension, or choose "Re-run failed jobs" for a passing problem: the lis
 - `rebuild=sync` does not read these lists: it can still copy a PostgreSQL image of GHCR to Docker Hub.
 
 The build gives each extension image a label that says which Dockerfile and source repository built it. A run on
-`master` that selects PostgreSQL reads the labels of the published images, except with `skip_extensions`,
-`rebuild=sync` or in a dry run. The weekly run of system updates uses `skip_extensions`: it publishes PostgreSQL with
-the extension images that it finds.
+`master` that selects PostgreSQL reads the label of the published image of each extension, at its configured version,
+except with `skip_extensions`, `rebuild=sync` or in a dry run. The weekly run of system updates uses
+`skip_extensions`: it publishes PostgreSQL with the extension images that it finds.
 - Before the builds, in `plan-extension-legs`, for the extensions that the run does not already build again. With
   `rebuild=force` or `rebuild=all`, none is read. An extension whose published image was built from something else, or
   has no label, is built again, whatever the run changes. An image that cannot be read gives a warning.
-- After the merge, in `merge-extension-manifests`. An image built from something else, or that cannot be read, makes
-  the job red: no PostgreSQL image is published.
+- After the merge, in `merge-extension-manifests`. When one of these images was built from something else, or cannot
+  be read, the job is red: no PostgreSQL image is published.
 
-The configured version of each extension is read. A manual run limited by `scope_versions` or `scope_extensions`
-reads only what it is limited to, and the older versions that an extension keeps are not read. See
+A manual run limited by `scope_versions` or `scope_extensions` reads only what it is limited to. The older versions that
+an extension keeps are not read: PostgreSQL can take one that an earlier recipe built. See
 [PostgreSQL is held back](WORKFLOW_ARCHITECTURE.md#postgresql-is-held-back) for what to do then.
 
 In a re-run, `plan-extension-legs`, `build-and-push` and `create-manifest` read the branch or tag of the run once, when

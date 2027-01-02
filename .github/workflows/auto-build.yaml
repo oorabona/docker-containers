@@ -44,7 +44,7 @@ on:
         type: string
         default: ''
       scope_extensions:
-        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when another Dockerfile or source repository built it). Empty = all.'
+        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when another Dockerfile or source repository built the image of the configured version). Empty = all.'
         required: false
         type: string
         default: ''
@@ -147,7 +147,7 @@ on:
         type: string
         default: ''
       scope_extensions:
-        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when another Dockerfile or source repository built it). Empty = all.'
+        description: 'Comma-separated extensions to consider for build (an existing image is not built again, except with rebuild `force` or `all`, or on `master` when another Dockerfile or source repository built the image of the configured version). Empty = all.'
         required: false
         type: string
         default: ''
@@ -463,11 +463,12 @@ jobs:
       github.event.inputs.skip_extensions != 'true' && inputs.skip_extensions != true && inputs.skip_extensions != 'true'
     permissions: { contents: read, packages: read }
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     outputs:
       majors: ${{ steps.plan.outputs.majors }}
       container_scopes: ${{ steps.recipes.outputs.container_scopes || needs.detect-containers.outputs.container_scopes }}
-      # The extensions whose published image has another recipe than this commit.
+      # The extensions whose published image, at the configured version, has another
+      # recipe than this commit.
       stale_extensions: ${{ steps.recipes.outputs.stale_extensions }}
     steps:
       - name: Checkout repository
@@ -519,7 +520,7 @@ jobs:
 
       - name: Log in to container registries
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && inputs.rebuild != 'sync' && env.DRY_RUN != 'true'
-        continue-on-error: true  # then no image can be read, and the next step says so
+        continue-on-error: true
         timeout-minutes: 2
         uses: ./.github/actions/docker-login
         with:
